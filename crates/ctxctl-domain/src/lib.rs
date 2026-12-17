@@ -1,5 +1,15 @@
+pub mod archive;
+pub mod redaction;
+pub mod usage;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+pub use archive::{
+    InspectDetail, InspectEventItem, InspectReport, ReadCursor, ReadPage, SearchHit, SearchMode, SearchQuery,
+};
+pub use redaction::{REDACTOR_VERSION, RedactedText, Redactor};
+pub use usage::{MeterSnapshot, ModelCatalog, ModelSpec, UsageSnapshot};
 
 /// Harness that owns a session transcript and lifecycle hooks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -8,6 +18,16 @@ pub enum Harness {
     Claude,
     Codex,
     Agy,
+}
+
+impl Harness {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Harness::Claude => "claude",
+            Harness::Codex => "codex",
+            Harness::Agy => "agy",
+        }
+    }
 }
 
 /// Operating mode of ctxctl. "Tier" is reserved exclusively for evaluations.
@@ -33,6 +53,28 @@ pub enum SessionKey {
     },
 }
 
+impl SessionKey {
+    pub fn harness(&self) -> Harness {
+        match self {
+            SessionKey::Claude { .. } => Harness::Claude,
+            SessionKey::Codex { .. } => Harness::Codex,
+            SessionKey::Agy { .. } => Harness::Agy,
+        }
+    }
+
+    /// Stable canonical string key used in `registry.db` and for deriving the per-session DB filename.
+    pub fn canonical_id(&self) -> String {
+        match self {
+            SessionKey::Claude { session_id, agent_id } => match agent_id {
+                Some(agent) => format!("claude:{session_id}:{agent}"),
+                None => format!("claude:{session_id}"),
+            },
+            SessionKey::Codex { thread_id } => format!("codex:{thread_id}"),
+            SessionKey::Agy { conversation_id } => format!("agy:{conversation_id}"),
+        }
+    }
+}
+
 /// Monotonic 1-based sequence number for an event inside one session archive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct EventSeq(pub u64);
@@ -52,6 +94,39 @@ pub enum Provenance {
     Checkpoint,
     Peer,
     Unattributed,
+}
+
+impl Provenance {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Provenance::Human => "human",
+            Provenance::Assistant => "assistant",
+            Provenance::ToolResult => "tool_result",
+            Provenance::System => "system",
+            Provenance::Reminder => "reminder",
+            Provenance::HookInjected => "hook_injected",
+            Provenance::CompactSummary => "compact_summary",
+            Provenance::Checkpoint => "checkpoint",
+            Provenance::Peer => "peer",
+            Provenance::Unattributed => "unattributed",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "human" => Some(Provenance::Human),
+            "assistant" => Some(Provenance::Assistant),
+            "tool_result" => Some(Provenance::ToolResult),
+            "system" => Some(Provenance::System),
+            "reminder" => Some(Provenance::Reminder),
+            "hook_injected" => Some(Provenance::HookInjected),
+            "compact_summary" => Some(Provenance::CompactSummary),
+            "checkpoint" => Some(Provenance::Checkpoint),
+            "peer" => Some(Provenance::Peer),
+            "unattributed" => Some(Provenance::Unattributed),
+            _ => None,
+        }
+    }
 }
 
 /// Discriminated payload kind returned by `context_read`.
@@ -157,16 +232,6 @@ pub enum IngestState {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompactionGeneration(pub u32);
 
-/// Harness-normalized token accounting snapshot.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UsageSnapshot {
-    pub context_tokens: u64,
-    pub input_tokens: u64,
-    pub cache_read_tokens: u64,
-    pub cache_write_tokens: u64,
-    pub output_tokens: u64,
-}
-
 /// Centralized behavioral limits and budgets (single source of truth across crates).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PolicyLimits {
@@ -194,6 +259,11 @@ impl Default for PolicyLimits {
     }
 }
 
+/// Rough token estimate (~4 bytes per token) used only when provider usage is absent.
+pub fn estimate_tokens(char_len: usize) -> u64 {
+    (char_len as u64).div_ceil(4)
+}
+
 /// Injected clock trait so time-dependent rules (retention, elapsed meter, snapshots) stay deterministic in tests.
 pub trait Clock: Send + Sync {
     fn now_unix_secs(&self) -> u64;
@@ -217,6 +287,8 @@ pub enum ReadError {
     InvalidCursor,
     #[error("underlying transcript file is unavailable")]
     SourceUnavailable,
+    #[error("literal search query must be at least {0} characters")]
+    LiteralQueryTooShort(usize),
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]

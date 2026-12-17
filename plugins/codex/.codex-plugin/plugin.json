@@ -1,0 +1,19 @@
+{
+  "description": "Self-managed context inspection, archive search, and post-compaction recall for Codex",
+  "hooks": "./hooks/hooks.json",
+  "mcpServers": {
+    "ctxctl": {
+      "args": [
+        "mcp"
+      ],
+      "command": "ctxctl",
+      "env_vars": [
+        "CTXCTL_STATE_DIR",
+        "XDG_STATE_HOME",
+        "CODEX_HOME"
+      ]
+    }
+  },
+  "name": "ctxctl",
+  "version": "0.1.0"
+}

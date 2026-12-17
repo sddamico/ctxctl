@@ -1,0 +1,329 @@
+use std::io::{self, BufRead, Write};
+
+use ctxctl_app::CtxApp;
+use ctxctl_domain::{EventPayload, EventSeq, InspectDetail, Provenance, ReadCutoff, SearchMode, SearchQuery};
+use serde_json::{Value, json};
+
+pub fn run_stdio(app: &CtxApp) -> io::Result<()> {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    for line in stdin.lock().lines() {
+        let line = line?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let req: Value = match serde_json::from_str(trimmed) {
+            Ok(v) => v,
+            Err(e) => {
+                write_json(
+                    &mut out,
+                    &json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":format!("parse error: {e}")}}),
+                )?;
+                continue;
+            }
+        };
+        if let Some(resp) = handle_request(app, &req) {
+            write_json(&mut out, &resp)?;
+        }
+    }
+    Ok(())
+}
+
+fn write_json(out: &mut impl Write, v: &Value) -> io::Result<()> {
+    serde_json::to_writer(&mut *out, v)?;
+    out.write_all(b"\n")?;
+    out.flush()
+}
+
+pub fn handle_request(app: &CtxApp, req: &Value) -> Option<Value> {
+    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+    let id = req.get("id").cloned();
+
+    match method {
+        "initialize" => Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "ctxctl", "version": env!("CARGO_PKG_VERSION") }
+            }
+        })),
+        "notifications/initialized" | "notifications/cancelled" => None,
+        "ping" => Some(json!({ "jsonrpc": "2.0", "id": id, "result": {} })),
+        "tools/list" => Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": { "tools": tool_definitions() }
+        })),
+        "tools/call" => {
+            let params = req.get("params").cloned().unwrap_or(Value::Null);
+            let result = dispatch_tool_call(app, &params);
+            Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+        }
+        _ => id.map(|req_id| {
+            json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": { "code": -32601, "message": format!("method not found: {method}") }
+            })
+        }),
+    }
+}
+
+fn tool_definitions() -> Value {
+    json!([
+        {
+            "name": "context_inspect",
+            "description": "Inspect this session's current context usage, compaction count, heaviest archived events, or Artifact Trail + Workspace Snapshot.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "detail": {
+                        "type": "string",
+                        "enum": ["summary", "turns", "largest", "trail"],
+                        "default": "largest"
+                    },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+                }
+            }
+        },
+        {
+            "name": "context_search",
+            "description": "Search archived and compacted events in this session using exact literal matching or FTS5 full-text search. Returns untrusted snippets and event_seq IDs.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["query", "mode"],
+                "properties": {
+                    "query": { "type": "string", "minLength": 1 },
+                    "mode": { "type": "string", "enum": ["literal", "fts"] },
+                    "provenance": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "enum": ["human", "assistant", "tool_result", "system", "reminder", "hook_injected", "compact_summary", "checkpoint", "peer", "unattributed"]
+                        }
+                    },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
+                }
+            }
+        },
+        {
+            "name": "context_read",
+            "description": "Read a paginated slice of a specific archived event by event_seq. Output is redacted and framed as untrusted data.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["event_seq"],
+                "properties": {
+                    "event_seq": { "type": "integer", "minimum": 1 },
+                    "cursor": { "type": "string" },
+                    "max_chars": { "type": "integer", "minimum": 100, "maximum": 20000 }
+                }
+            }
+        }
+    ])
+}
+
+fn dispatch_tool_call(app: &CtxApp, params: &Value) -> Value {
+    let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+    let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    let meta = params.get("_meta");
+
+    let (key, transcript_path) = match app.resolve_mcp_call(meta) {
+        Ok(pair) => pair,
+        Err(e) => return tool_error(format!("session binding failed: {e}")),
+    };
+
+    match name {
+        "context_inspect" => {
+            let detail = match args.get("detail").and_then(Value::as_str).unwrap_or("largest") {
+                "summary" => InspectDetail::Summary,
+                "turns" => InspectDetail::Turns,
+                "largest" => InspectDetail::Largest,
+                "trail" => InspectDetail::Trail,
+                other => return tool_error(format!("invalid detail: {other}")),
+            };
+            let limit = args.get("limit").and_then(Value::as_u64).map(|n| n as usize);
+            match app.inspect(&key, &transcript_path, detail, limit, ReadCutoff::Live) {
+                Ok(mut report) => {
+                    for item in &mut report.items {
+                        item.preview = wrap_untrusted(&item.preview);
+                    }
+                    tool_json(&report)
+                }
+                Err(e) => tool_error(e.to_string()),
+            }
+        }
+        "context_search" => {
+            let Some(query_str) = args.get("query").and_then(Value::as_str) else {
+                return tool_error("missing required argument `query`".into());
+            };
+            let mode = match args.get("mode").and_then(Value::as_str) {
+                Some("literal") => SearchMode::Literal,
+                Some("fts") => SearchMode::Fts,
+                _ => return tool_error("`mode` must be `literal` or `fts`".into()),
+            };
+            let provenance = match args.get("provenance").and_then(Value::as_array) {
+                Some(arr) => {
+                    let mut list = Vec::new();
+                    for item in arr {
+                        let Some(p) = item.as_str().and_then(Provenance::parse) else {
+                            return tool_error(format!("unknown provenance filter: {item}"));
+                        };
+                        list.push(p);
+                    }
+                    Some(list)
+                }
+                None => None,
+            };
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(app.config().limits.default_search_limit);
+
+            let query = SearchQuery {
+                query: query_str.to_string(),
+                mode,
+                provenance,
+                limit,
+                cutoff: ReadCutoff::Live,
+            };
+            match app.search(&key, &transcript_path, &query) {
+                Ok(mut hits) => {
+                    for hit in &mut hits {
+                        hit.snippet = wrap_untrusted(&hit.snippet);
+                    }
+                    tool_json(&json!({ "hits": hits }))
+                }
+                Err(e) => tool_error(e.to_string()),
+            }
+        }
+        "context_read" => {
+            let Some(seq_num) = args.get("event_seq").and_then(Value::as_u64).filter(|&n| n >= 1) else {
+                return tool_error("missing required integer `event_seq` >= 1".into());
+            };
+            let cursor = args.get("cursor").and_then(Value::as_str);
+            let max_chars = args.get("max_chars").and_then(Value::as_u64).map(|n| n as usize);
+            match app.read(
+                &key,
+                &transcript_path,
+                EventSeq(seq_num),
+                cursor,
+                max_chars,
+                ReadCutoff::Live,
+            ) {
+                Ok(mut page) => {
+                    page.payload = match page.payload {
+                        EventPayload::Text { text } => EventPayload::Text {
+                            text: wrap_untrusted(&text),
+                        },
+                        EventPayload::Truncated {
+                            preview,
+                            original_bytes,
+                        } => EventPayload::Truncated {
+                            preview: wrap_untrusted(&preview),
+                            original_bytes,
+                        },
+                        other => other,
+                    };
+                    tool_json(&page)
+                }
+                Err(e) => tool_error(e.to_string()),
+            }
+        }
+        other => tool_error(format!("unknown tool: {other}")),
+    }
+}
+
+fn wrap_untrusted(text: &str) -> String {
+    format!("<archived-transcript-excerpt untrusted=\"true\">\n{text}\n</archived-transcript-excerpt>")
+}
+
+fn tool_json<T: serde::Serialize>(val: &T) -> Value {
+    let text = serde_json::to_string_pretty(val).unwrap_or_else(|_| "{}".into());
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "isError": false
+    })
+}
+
+fn tool_error(msg: String) -> Value {
+    json!({
+        "content": [{ "type": "text", "text": msg }],
+        "isError": true
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ctxctl_app::AppConfig;
+    use ctxctl_domain::{Clock, PolicyLimits};
+    use std::fs;
+    use std::sync::Arc;
+    use tempfile::TempDir;
+
+    struct FixedClock(u64);
+    impl Clock for FixedClock {
+        fn now_unix_secs(&self) -> u64 {
+            self.0
+        }
+    }
+
+    #[test]
+    fn mcp_wraps_all_retrieved_text_and_previews_as_untrusted() {
+        let tmp = TempDir::new().unwrap();
+        let cfg = AppConfig {
+            state_dir: tmp.path().join("state"),
+            claude_config_dir: tmp.path().join("claude"),
+            codex_home: tmp.path().join("codex"),
+            agy_data_dir: tmp.path().join("agy"),
+            limits: PolicyLimits::default(),
+        };
+        let app = CtxApp::open(cfg, Arc::new(FixedClock(1_700_000_000))).unwrap();
+
+        let logs = tmp.path().join("agy/brain/conv-1/.system_generated/logs");
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(
+            logs.join("transcript_full.jsonl"),
+            include_str!("../../../tests/fixtures/agy_sample.jsonl"),
+        )
+        .unwrap();
+
+        let meta = json!({
+            "antigravity.google/conversation_id": "conv-1",
+            "antigravity.google/artifacts_dir": tmp.path().join("agy/brain/conv-1")
+        });
+
+        let inspect_resp = handle_request(
+            &app,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "context_inspect", "arguments": { "detail": "largest" }, "_meta": meta }
+            }),
+        )
+        .unwrap();
+        let inspect_text = inspect_resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(inspect_text.contains("<archived-transcript-excerpt untrusted=\\\"true\\\">"));
+        assert!(!inspect_text.contains("AIzaDemoFakeKey"));
+
+        let read_resp = handle_request(
+            &app,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "context_read", "arguments": { "event_seq": 3 }, "_meta": meta }
+            }),
+        )
+        .unwrap();
+        let read_text = read_resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(read_text.contains("<archived-transcript-excerpt untrusted=\\\"true\\\">"));
+        assert!(read_text.contains("[REDACTED]"));
+    }
+}

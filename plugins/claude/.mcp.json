@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "ctxctl": {
+      "alwaysLoad": true,
+      "args": [
+        "mcp"
+      ],
+      "command": "ctxctl"
+    }
+  }
+}

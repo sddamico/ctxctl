@@ -1,0 +1,294 @@
+use ctxctl_domain::{EffectStatus, EventPayload, Provenance, ToolEffect, UsageSnapshot};
+use serde_json::Value;
+
+use crate::{ParseError, ParsedEvent, ToolConfirmation};
+
+const SKIPPED_TYPES: &[&str] = &[
+    "data-flow-records",
+    "api-request-blob",
+    "api-request",
+    "attachment",
+    "queue-operation",
+    "last-prompt",
+    "session-owner",
+    "atis-latch",
+    "bridge-session",
+    "mode",
+    "custom-title",
+    "agent-name",
+    "permission-mode",
+    "repl-mode",
+    "progress",
+    "file-history-snapshot",
+];
+
+pub fn parse_claude_line(line: &str) -> Result<Option<ParsedEvent>, ParseError> {
+    let v: Value = serde_json::from_str(line)?;
+    let Some(obj) = v.as_object() else {
+        return Ok(None);
+    };
+    let kind = obj.get("type").and_then(Value::as_str).unwrap_or("");
+    if SKIPPED_TYPES.contains(&kind) {
+        return Ok(None);
+    }
+
+    match kind {
+        "system" => parse_system(obj),
+        "user" => parse_user(obj),
+        "assistant" => parse_assistant(obj),
+        _ => Ok(None),
+    }
+}
+
+fn parse_system(obj: &serde_json::Map<String, Value>) -> Result<Option<ParsedEvent>, ParseError> {
+    let subtype = obj.get("subtype").and_then(Value::as_str).unwrap_or("");
+    let content = obj.get("content").and_then(Value::as_str).unwrap_or("").to_string();
+    if subtype == "compact_boundary" || subtype == "microcompact_boundary" {
+        return Ok(Some(ParsedEvent {
+            provenance: Provenance::CompactSummary,
+            payload: EventPayload::Text { text: content.clone() },
+            text_for_index: content,
+            tool_name: None,
+            tool_call_ids: Vec::new(),
+            tool_effects: Vec::new(),
+            confirmations: Vec::new(),
+            is_compaction_boundary: true,
+            model: None,
+            usage: None,
+            context_window: None,
+        }));
+    }
+    if content.is_empty() {
+        return Ok(None);
+    }
+    let provenance = if content.starts_with("[ctx] ") {
+        Provenance::HookInjected
+    } else {
+        Provenance::System
+    };
+    Ok(Some(ParsedEvent {
+        provenance,
+        payload: EventPayload::Text { text: content.clone() },
+        text_for_index: content,
+        tool_name: None,
+        tool_call_ids: Vec::new(),
+        tool_effects: Vec::new(),
+        confirmations: Vec::new(),
+        is_compaction_boundary: false,
+        model: None,
+        usage: None,
+        context_window: None,
+    }))
+}
+
+fn parse_user(obj: &serde_json::Map<String, Value>) -> Result<Option<ParsedEvent>, ParseError> {
+    let is_compact_summary = obj.get("isCompactSummary").and_then(Value::as_bool).unwrap_or(false);
+    let origin_kind = obj.get("origin").and_then(|o| o.get("kind")).and_then(Value::as_str);
+    let content_val = obj.get("message").and_then(|m| m.get("content"));
+
+    let mut texts = Vec::new();
+    let mut confirmations = Vec::new();
+    let mut saw_tool_result = false;
+    let mut saw_image = None;
+    let mut tool_name = None;
+
+    match content_val {
+        Some(Value::String(s)) => texts.push(s.clone()),
+        Some(Value::Array(blocks)) => {
+            for block in blocks {
+                let btype = block.get("type").and_then(Value::as_str).unwrap_or("");
+                match btype {
+                    "text" => {
+                        if let Some(t) = block.get("text").and_then(Value::as_str) {
+                            texts.push(t.to_string());
+                        }
+                    }
+                    "tool_result" => {
+                        saw_tool_result = true;
+                        if let Some(id) = block.get("tool_use_id").and_then(Value::as_str) {
+                            let is_error = block.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+                            confirmations.push(ToolConfirmation {
+                                call_id: id.to_string(),
+                                is_error,
+                            });
+                        }
+                        match block.get("content") {
+                            Some(Value::String(s)) => texts.push(s.clone()),
+                            Some(Value::Array(parts)) => {
+                                for p in parts {
+                                    if let Some(t) = p.get("text").and_then(Value::as_str) {
+                                        texts.push(t.to_string());
+                                    } else if p.get("type").and_then(Value::as_str) == Some("image") {
+                                        saw_image = Some(
+                                            p.get("source")
+                                                .and_then(|s| s.get("media_type"))
+                                                .and_then(Value::as_str)
+                                                .map(str::to_string),
+                                        );
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                        if tool_name.is_none() {
+                            tool_name = block.get("name").and_then(Value::as_str).map(str::to_string);
+                        }
+                    }
+                    "image" => {
+                        saw_image = Some(
+                            block
+                                .get("source")
+                                .and_then(|s| s.get("media_type"))
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => return Ok(None),
+    }
+
+    let joined = texts.join("\n");
+    let provenance = if is_compact_summary {
+        Provenance::CompactSummary
+    } else if saw_tool_result {
+        Provenance::ToolResult
+    } else if joined.trim_start().starts_with("[ctx] ") {
+        Provenance::HookInjected
+    } else if joined.trim_start().starts_with("<system-reminder>") {
+        Provenance::Reminder
+    } else {
+        match origin_kind {
+            Some("human") => Provenance::Human,
+            Some("peer") => Provenance::Peer,
+            Some("task-notification") => Provenance::Reminder,
+            _ => Provenance::Unattributed,
+        }
+    };
+
+    let payload = if joined.is_empty() {
+        if let Some(media_type) = saw_image {
+            EventPayload::Image {
+                media_type,
+                description: None,
+            }
+        } else {
+            return Ok(None);
+        }
+    } else {
+        EventPayload::Text { text: joined.clone() }
+    };
+
+    Ok(Some(ParsedEvent {
+        provenance,
+        payload,
+        text_for_index: joined,
+        tool_name,
+        tool_call_ids: Vec::new(),
+        tool_effects: Vec::new(),
+        confirmations,
+        is_compaction_boundary: false,
+        model: None,
+        usage: None,
+        context_window: None,
+    }))
+}
+
+fn parse_assistant(obj: &serde_json::Map<String, Value>) -> Result<Option<ParsedEvent>, ParseError> {
+    let Some(msg) = obj.get("message").and_then(Value::as_object) else {
+        return Ok(None);
+    };
+    let model = msg.get("model").and_then(Value::as_str).map(str::to_string);
+    let usage = msg.get("usage").and_then(Value::as_object).map(|u| {
+        UsageSnapshot::from_claude(
+            u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0),
+            u.get("cache_creation_input_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            u.get("cache_read_input_tokens").and_then(Value::as_u64).unwrap_or(0),
+            u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0),
+        )
+    });
+
+    let mut texts = Vec::new();
+    let mut tool_call_ids = Vec::new();
+    let mut tool_effects = Vec::new();
+    let mut first_tool_name = None;
+
+    if let Some(Value::Array(blocks)) = msg.get("content") {
+        for block in blocks {
+            let btype = block.get("type").and_then(Value::as_str).unwrap_or("");
+            match btype {
+                "text" => {
+                    if let Some(t) = block.get("text").and_then(Value::as_str) {
+                        texts.push(t.to_string());
+                    }
+                }
+                "tool_use" => {
+                    let name = block.get("name").and_then(Value::as_str).unwrap_or("");
+                    if first_tool_name.is_none() && !name.is_empty() {
+                        first_tool_name = Some(name.to_string());
+                    }
+                    if let Some(id) = block.get("id").and_then(Value::as_str) {
+                        tool_call_ids.push(id.to_string());
+                    }
+                    let input = block.get("input");
+                    if let Some(eff) = extract_claude_tool_effect(name, input) {
+                        tool_effects.push((block.get("id").and_then(Value::as_str).map(str::to_string), eff));
+                    }
+                    if let Some(inp) = input {
+                        texts.push(format!("[tool_use:{name}] {inp}"));
+                    }
+                }
+                _ => {}
+            }
+        }
+    } else if let Some(Value::String(s)) = msg.get("content") {
+        texts.push(s.clone());
+    }
+
+    let joined = texts.join("\n");
+    if joined.is_empty() && usage.is_none() && tool_effects.is_empty() {
+        return Ok(None);
+    }
+
+    Ok(Some(ParsedEvent {
+        provenance: Provenance::Assistant,
+        payload: EventPayload::Text { text: joined.clone() },
+        text_for_index: joined,
+        tool_name: first_tool_name,
+        tool_call_ids,
+        tool_effects,
+        confirmations: Vec::new(),
+        is_compaction_boundary: false,
+        model,
+        usage,
+        context_window: None,
+    }))
+}
+
+fn extract_claude_tool_effect(name: &str, input: Option<&Value>) -> Option<ToolEffect> {
+    let obj = input?.as_object()?;
+    let path = obj.get("file_path").or_else(|| obj.get("path")).and_then(Value::as_str);
+    match name {
+        "Read" => path.map(|p| ToolEffect::Read {
+            path: p.to_string(),
+            status: EffectStatus::Attempted,
+        }),
+        "Edit" | "MultiEdit" | "NotebookEdit" => path.map(|p| ToolEffect::Edit {
+            path: p.to_string(),
+            status: EffectStatus::Attempted,
+        }),
+        "Write" => path.map(|p| ToolEffect::Create {
+            path: p.to_string(),
+            status: EffectStatus::Attempted,
+        }),
+        "Bash" => obj.get("command").and_then(Value::as_str).map(|cmd| ToolEffect::Exec {
+            summary: cmd.chars().take(120).collect(),
+            status: EffectStatus::Attempted,
+        }),
+        _ => None,
+    }
+}

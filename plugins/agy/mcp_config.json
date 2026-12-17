@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "ctxctl": {
+      "args": [
+        "mcp"
+      ],
+      "command": "ctxctl"
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "ctxctl-meter": {
+    "PreInvocation": [
+      {
+        "command": "ctxctl hook agy pre-invocation",
+        "timeout": 5,
+        "type": "command"
+      }
+    ]
+  }
+}

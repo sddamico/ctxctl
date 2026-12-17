@@ -1,0 +1,10 @@
+{
+  "author": {
+    "name": "Stephen D'Amico"
+  },
+  "description": "Self-managed context inspection, archive search, and post-compaction recall for Claude Code",
+  "hooks": "./hooks/hooks.json",
+  "license": "MIT",
+  "name": "ctxctl",
+  "version": "0.1.0"
+}

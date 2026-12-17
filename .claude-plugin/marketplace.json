@@ -1,0 +1,16 @@
+{
+  "description": "Cross-harness context metering, confirmed session Artifact Trail, and post-compaction archive search for Claude Code, Codex, and Antigravity",
+  "name": "ctxctl",
+  "owner": {
+    "name": "Stephen D'Amico",
+    "url": "https://github.com/sddamico"
+  },
+  "plugins": [
+    {
+      "description": "Cross-harness context metering, confirmed session Artifact Trail, and post-compaction archive search for Claude Code, Codex, and Antigravity",
+      "name": "ctxctl",
+      "source": "./plugin",
+      "version": "0.1.0"
+    }
+  ]
+}

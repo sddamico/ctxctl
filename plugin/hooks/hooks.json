@@ -31,7 +31,7 @@
             "type": "command"
           }
         ],
-        "matcher": "mcp__ctxctl__.*"
+        "matcher": "mcp__(plugin_ctxctl_)?ctxctl__.*"
       }
     ],
     "SessionStart": [

@@ -15,7 +15,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Generate or verify the three native harness plugin trees (claude, codex, agy).
+    /// Generate or verify the unified multi-harness plugin tree and marketplace manifest.
     Plugins {
         #[arg(long)]
         check: bool,
@@ -72,7 +72,7 @@ fn run_plugins(root: &Path, check: bool) -> Result<(), String> {
         }
     } else {
         println!(
-            "xtask plugins: generated {} files under plugins/{{claude,codex,agy}}",
+            "xtask plugins: generated {} files under .claude-plugin/ and plugin/",
             files.len()
         );
         Ok(())
@@ -82,21 +82,50 @@ fn run_plugins(root: &Path, check: bool) -> Result<(), String> {
 fn build_plugin_files() -> BTreeMap<&'static str, String> {
     let mut files = BTreeMap::new();
     let version = env!("CARGO_PKG_VERSION");
+    let description = "Cross-harness context metering, confirmed session Artifact Trail, and post-compaction archive search for Claude Code, Codex, and Antigravity";
+    let repo = "https://github.com/sddamico/ctxctl";
+    let author = json!({
+        "name": "Stephen D'Amico",
+        "url": "https://github.com/sddamico"
+    });
+    let keywords = json!(["context", "compaction", "mcp", "claude-code", "codex", "antigravity"]);
 
-    // --- Claude Code plugin tree ---
+    // --- Marketplace manifest (consumed by Claude Code and Codex) ---
     files.insert(
-        "plugins/claude/.claude-plugin/plugin.json",
+        ".claude-plugin/marketplace.json",
+        pretty(&json!({
+            "name": "ctxctl",
+            "description": description,
+            "owner": author,
+            "plugins": [
+                {
+                    "name": "ctxctl",
+                    "source": "./plugin",
+                    "version": version,
+                    "description": description
+                }
+            ]
+        })),
+    );
+
+    // --- Claude Code plugin manifest, MCP config, and hooks ---
+    files.insert(
+        "plugin/.claude-plugin/plugin.json",
         pretty(&json!({
             "name": "ctxctl",
             "version": version,
-            "description": "Self-managed context inspection, archive search, and post-compaction recall for Claude Code",
-            "author": { "name": "Stephen D'Amico" },
+            "description": description,
+            "author": author,
+            "homepage": repo,
+            "repository": repo,
             "license": "MIT",
+            "keywords": keywords,
+            "skills": "./skills/",
             "hooks": "./hooks/hooks.json"
         })),
     );
     files.insert(
-        "plugins/claude/.mcp.json",
+        "plugin/.mcp.json",
         pretty(&json!({
             "mcpServers": {
                 "ctxctl": {
@@ -108,11 +137,11 @@ fn build_plugin_files() -> BTreeMap<&'static str, String> {
         })),
     );
     files.insert(
-        "plugins/claude/hooks/hooks.json",
+        "plugin/hooks/hooks.json",
         pretty(&json!({
             "hooks": {
                 "PreToolUse": [{
-                    "matcher": "mcp__ctxctl__.*",
+                    "matcher": "mcp__(plugin_ctxctl_)?ctxctl__.*",
                     "hooks": [{ "type": "command", "command": "ctxctl hook claude pre-tool-use", "timeout": 5 }]
                 }],
                 "PostToolBatch": [{
@@ -130,16 +159,34 @@ fn build_plugin_files() -> BTreeMap<&'static str, String> {
             }
         })),
     );
-    files.insert("plugins/claude/skills/ctxctl/SKILL.md", claude_skill().to_string());
 
-    // --- Codex plugin tree ---
+    // --- Codex plugin manifest and hooks ---
     files.insert(
-        "plugins/codex/.codex-plugin/plugin.json",
+        "plugin/.codex-plugin/plugin.json",
         pretty(&json!({
             "name": "ctxctl",
             "version": version,
-            "description": "Self-managed context inspection, archive search, and post-compaction recall for Codex",
-            "hooks": "./hooks/hooks.json",
+            "description": description,
+            "author": author,
+            "homepage": repo,
+            "repository": repo,
+            "license": "MIT",
+            "keywords": keywords,
+            "skills": "./skills/",
+            "hooks": "./codex/hooks.json",
+            "interface": {
+                "capabilities": ["Skills", "MCP"],
+                "category": "Developer Tools",
+                "defaultPrompt": [
+                    "Inspect my current session context usage and Artifact Trail.",
+                    "Search earlier compacted turns in this session for the exact file path."
+                ],
+                "developerName": "Stephen D'Amico",
+                "displayName": "ctxctl",
+                "longDescription": description,
+                "shortDescription": "Session context meter and post-compaction archive search",
+                "websiteURL": repo
+            },
             "mcpServers": {
                 "ctxctl": {
                     "command": "ctxctl",
@@ -150,7 +197,7 @@ fn build_plugin_files() -> BTreeMap<&'static str, String> {
         })),
     );
     files.insert(
-        "plugins/codex/.codex-plugin/hooks/hooks.json",
+        "plugin/codex/hooks.json",
         pretty(&json!({
             "hooks": {
                 "UserPromptSubmit": [{
@@ -162,19 +209,24 @@ fn build_plugin_files() -> BTreeMap<&'static str, String> {
             }
         })),
     );
-    files.insert("plugins/codex/skills/ctxctl/SKILL.md", codex_skill().to_string());
 
-    // --- Antigravity (agy) plugin tree ---
+    // --- Antigravity (agy) plugin manifest, MCP config, and opt-in hook ---
     files.insert(
-        "plugins/agy/plugin.json",
+        "plugin/.antigravity-plugin/plugin.json",
         pretty(&json!({
             "name": "ctxctl",
             "version": version,
-            "description": "Session context inspection and post-compaction archive search for Antigravity"
+            "displayName": "ctxctl",
+            "description": description,
+            "author": author,
+            "homepage": repo,
+            "repository": repo,
+            "license": "MIT",
+            "keywords": keywords
         })),
     );
     files.insert(
-        "plugins/agy/mcp_config.json",
+        "plugin/mcp_config.json",
         pretty(&json!({
             "mcpServers": {
                 "ctxctl": {
@@ -185,9 +237,10 @@ fn build_plugin_files() -> BTreeMap<&'static str, String> {
         })),
     );
     files.insert(
-        "plugins/agy/hooks.json",
+        "plugin/hooks.json",
         pretty(&json!({
             "ctxctl-meter": {
+                "enabled": true,
                 "PreInvocation": [{
                     "type": "command",
                     "command": "ctxctl hook agy pre-invocation",
@@ -196,7 +249,9 @@ fn build_plugin_files() -> BTreeMap<&'static str, String> {
             }
         })),
     );
-    files.insert("plugins/agy/skills/ctxctl/SKILL.md", agy_skill().to_string());
+
+    // --- Shared cross-harness skill ---
+    files.insert("plugin/skills/ctxctl/SKILL.md", unified_skill().to_string());
 
     files
 }
@@ -207,54 +262,18 @@ fn pretty(v: &serde_json::Value) -> String {
     s
 }
 
-fn claude_skill() -> &'static str {
+fn unified_skill() -> &'static str {
     "---\n\
 name: ctxctl\n\
-description: Inspect context usage, search earlier or compacted turns, and read archived events in this Claude Code session.\n\
+description: Inspect context usage, search earlier or compacted turns, and read archived events in this session.\n\
 ---\n\
 \n\
 # ctxctl\n\
 \n\
-A factual `[ctx]` meter shows your last observed turn count, context size, cumulative tokens, cache read rate, and estimated API-equivalent cost.\n\
+Use these read-only archive tools to inspect session context or recover exact details dropped by compaction:\n\
+- `context_inspect`: view last observed context usage, compaction count, heaviest events (`detail: \"largest\"` | `\"turns\"` | `\"summary\"`), or the confirmed session Artifact Trail + shared Workspace Snapshot (`detail: \"trail\"`)\n\
+- `context_search`: search earlier or compacted events (`mode: \"literal\"` for exact paths/ticket keys/SHAs, `mode: \"fts\"` for keywords)\n\
+- `context_read`: retrieve a cursor-paginated slice of any archived event by `event_seq`\n\
 \n\
-You have three read-only archive tools for this session:\n\
-- `context_inspect`: view context usage, compaction count, heaviest events, or your session Artifact Trail + shared Workspace Snapshot\n\
-- `context_search`: search earlier or compacted events (`mode: \"literal\"` for exact paths/SHAs/identifiers, `mode: \"fts\"` for keywords)\n\
-- `context_read`: retrieve a paginated slice of any archived event by `event_seq`\n\
-\n\
-Earlier turns remain searchable after compaction — look up exact paths, decisions, or outputs instead of guessing.\n"
-}
-
-fn codex_skill() -> &'static str {
-    "---\n\
-name: ctxctl\n\
-description: Inspect context usage, search earlier or compacted turns, and read archived events in this Codex thread.\n\
----\n\
-\n\
-# ctxctl\n\
-\n\
-A factual `[ctx]` meter on prompt boundaries shows your last observed turn count, context size, cumulative tokens, cache read rate, and estimated API-equivalent cost.\n\
-\n\
-You have three read-only archive tools for this thread:\n\
-- `context_inspect`: view context usage, compaction count, heaviest events, or your thread Artifact Trail + shared Workspace Snapshot\n\
-- `context_search`: search earlier or compacted events (`mode: \"literal\"` for exact paths/SHAs/identifiers, `mode: \"fts\"` for keywords)\n\
-- `context_read`: retrieve a paginated slice of any archived event by `event_seq`\n\
-\n\
-Earlier turns remain searchable after compaction — look up exact paths, decisions, or outputs instead of guessing.\n"
-}
-
-fn agy_skill() -> &'static str {
-    "---\n\
-name: ctxctl\n\
-description: Inspect context usage, search earlier or compacted steps, and read archived events in this Antigravity conversation.\n\
----\n\
-\n\
-# ctxctl\n\
-\n\
-You have three read-only archive tools for this conversation:\n\
-- `context_inspect`: view last observed token usage, heaviest steps, or your conversation Artifact Trail\n\
-- `context_search`: search earlier or compacted steps (`mode: \"literal\"` for exact paths/SHAs/identifiers, `mode: \"fts\"` for keywords)\n\
-- `context_read`: retrieve a paginated slice of any archived step by `event_seq`\n\
-\n\
-Earlier steps remain searchable in `transcript_full.jsonl` even after `/compact` or auto-compaction — look up exact paths, decisions, or outputs instead of guessing.\n"
+Earlier turns remain searchable after compaction — look up exact paths, identifiers, decisions, or tool outputs instead of guessing.\n"
 }

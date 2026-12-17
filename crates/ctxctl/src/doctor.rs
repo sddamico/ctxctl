@@ -108,7 +108,7 @@ fn check_agy(app: &CtxApp) {
         println!("  [ok] agy plugin manifests present at {}", plugin_dir.display());
     } else {
         println!(
-            "  [info] agy plugin not yet installed at {} (install plugins/agy with `agy plugin install`)",
+            "  [info] agy plugin not yet installed at {} (install plugin/ with `agy plugin install`)",
             plugin_dir.display()
         );
     }

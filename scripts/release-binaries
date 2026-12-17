@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Builds ctxctl for every release target on this machine and attaches the
+# archives to the GitHub release of the tag HEAD carries, creating the release
+# if it doesn't exist yet. Run it after pushing the tag and waiting for CI to
+# pass on the tagged commit. Needs the tools in mise.toml and an authenticated gh.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+targets=(x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-apple-darwin aarch64-apple-darwin)
+
+tag=$(git describe --exact-match --tags HEAD) || { echo "HEAD has no tag" >&2; exit 1; }
+for tool in zig cargo-zigbuild gh strings; do
+  if ! command -v "$tool" >/dev/null; then
+    echo "missing required tool: $tool" >&2
+    exit 1
+  fi
+done
+
+package_id=$(cargo pkgid --locked -p ctxctl)
+version=${package_id##*#}
+version=${version##*@}
+if [ "$tag" != "v$version" ]; then
+  echo "HEAD is tagged $tag, but Cargo.toml says $version" >&2
+  exit 1
+fi
+if [ -n "$(git status --porcelain)" ]; then
+  echo "the checkout has uncommitted changes, which the binaries would include" >&2
+  exit 1
+fi
+
+commit=$(git rev-parse HEAD)
+conclusion=$(gh run list --commit "$commit" --workflow CI --status success --limit 1 \
+  --json conclusion --jq '.[0].conclusion // ""')
+if [ "$conclusion" != success ]; then
+  echo "CI has no successful run for tagged commit $commit ($tag)" >&2
+  exit 1
+fi
+
+# Panic locations and bundled sqlite3.c carry builder source paths,
+# which would put the builder's home directory into every binary.
+export RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$PWD=."
+export CFLAGS="-ffile-prefix-map=${CARGO_HOME:-$HOME/.cargo}=/cargo -ffile-prefix-map=$PWD=."
+
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+for target in "${targets[@]}"; do
+  cargo zigbuild --locked --release -p ctxctl --bin ctxctl --target "$target"
+  binary="target/$target/release/ctxctl"
+  # Scanned from a file: grep -q quitting early would SIGPIPE strings, and
+  # under pipefail that reads as no match.
+  strings -a "$binary" > "$out/strings"
+  if grep -qF -- "$HOME" "$out/strings"; then
+    echo "$binary still contains $HOME" >&2
+    exit 1
+  fi
+  staged="$out/$target"
+  mkdir "$staged"
+  cp "$binary" README.md LICENSE "$staged/"
+  tar -C "$staged" -czf "$out/ctxctl-$tag-$target.tar.gz" ctxctl README.md LICENSE
+done
+(
+  cd "$out"
+  if command -v sha256sum >/dev/null; then sha256sum ./*.tar.gz; else shasum -a 256 ./*.tar.gz; fi
+) > "$out/SHA256SUMS"
+
+if ! gh release view "$tag" >/dev/null 2>&1; then
+  if previous=$(git describe --tags --abbrev=0 "$tag^" 2>/dev/null); then
+    notes=$(git log --format='- %s' "$previous..$tag")
+  else
+    notes=$(git log --format='- %s' "$tag")
+  fi
+  gh release create "$tag" --verify-tag --title "$tag" --notes "$notes"
+fi
+gh release upload "$tag" "$out"/*.tar.gz "$out/SHA256SUMS" --clobber

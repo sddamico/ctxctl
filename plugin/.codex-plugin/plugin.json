@@ -1,0 +1,51 @@
+{
+  "author": {
+    "name": "Stephen D'Amico",
+    "url": "https://github.com/sddamico"
+  },
+  "description": "Cross-harness context metering, confirmed session Artifact Trail, and post-compaction archive search for Claude Code, Codex, and Antigravity",
+  "homepage": "https://github.com/sddamico/ctxctl",
+  "hooks": "./codex/hooks.json",
+  "interface": {
+    "capabilities": [
+      "Skills",
+      "MCP"
+    ],
+    "category": "Developer Tools",
+    "defaultPrompt": [
+      "Inspect my current session context usage and Artifact Trail.",
+      "Search earlier compacted turns in this session for the exact file path."
+    ],
+    "developerName": "Stephen D'Amico",
+    "displayName": "ctxctl",
+    "longDescription": "Cross-harness context metering, confirmed session Artifact Trail, and post-compaction archive search for Claude Code, Codex, and Antigravity",
+    "shortDescription": "Session context meter and post-compaction archive search",
+    "websiteURL": "https://github.com/sddamico/ctxctl"
+  },
+  "keywords": [
+    "context",
+    "compaction",
+    "mcp",
+    "claude-code",
+    "codex",
+    "antigravity"
+  ],
+  "license": "MIT",
+  "mcpServers": {
+    "ctxctl": {
+      "args": [
+        "mcp"
+      ],
+      "command": "ctxctl",
+      "env_vars": [
+        "CTXCTL_STATE_DIR",
+        "XDG_STATE_HOME",
+        "CODEX_HOME"
+      ]
+    }
+  },
+  "name": "ctxctl",
+  "repository": "https://github.com/sddamico/ctxctl",
+  "skills": "./skills/",
+  "version": "0.1.0"
+}

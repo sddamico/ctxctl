@@ -1,0 +1,21 @@
+{
+  "author": {
+    "name": "Stephen D'Amico",
+    "url": "https://github.com/sddamico"
+  },
+  "description": "Cross-harness context metering, confirmed session Artifact Trail, and post-compaction archive search for Claude Code, Codex, and Antigravity",
+  "displayName": "ctxctl",
+  "homepage": "https://github.com/sddamico/ctxctl",
+  "keywords": [
+    "context",
+    "compaction",
+    "mcp",
+    "claude-code",
+    "codex",
+    "antigravity"
+  ],
+  "license": "MIT",
+  "name": "ctxctl",
+  "repository": "https://github.com/sddamico/ctxctl",
+  "version": "0.1.0"
+}

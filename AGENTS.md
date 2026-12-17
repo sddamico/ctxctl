@@ -24,7 +24,7 @@ ctxctl-app          Use cases & ports (Ingest, Search, Read, Inspect, BindCall, 
 ctxctl       ctxctl-eval (separate binary: Tier 1 replay/drift + Tier 2 staged A/B)
 ```
 
-`xtask` generates the three native harness plugin trees (`plugins/{claude,codex,agy}/`) and verifies them with `cargo run -p xtask -- plugins --check`.
+`xtask` generates the unified marketplace manifest and multi-harness plugin tree (`.claude-plugin/marketplace.json` and `plugin/`) and verifies them with `cargo run -p xtask -- plugins --check`.
 
 ## Non-Negotiable Architectural Rules
 

@@ -1,5 +1,0 @@
-{
-  "description": "Session context inspection and post-compaction archive search for Antigravity",
-  "name": "ctxctl",
-  "version": "0.1.0"
-}

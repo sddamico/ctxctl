@@ -1,0 +1,7 @@
+{"type":"user","uuid":"u1","sessionId":"sess-demo-1","timestamp":"2026-12-16T01:00:00Z","origin":{"kind":"human"},"message":{"role":"user","content":"Check auth token refresh in src/auth/token.rs"}}
+{"type":"assistant","uuid":"a1","sessionId":"sess-demo-1","timestamp":"2026-12-16T01:00:03Z","message":{"role":"assistant","model":"claude-opus-5-5","usage":{"input_tokens":1200,"cache_creation_input_tokens":18000,"cache_read_input_tokens":0,"output_tokens":240},"content":[{"type":"tool_use","id":"toolu_01read","name":"Read","input":{"file_path":"src/auth/token.rs"}}]}}
+{"type":"user","uuid":"u2","sessionId":"sess-demo-1","timestamp":"2026-12-16T01:00:04Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01read","content":"fn refresh() { /* BEARER_FAKE_SECRET_1234567890 */ }"}]}}
+{"type":"system","uuid":"s1","sessionId":"sess-demo-1","timestamp":"2026-12-16T01:05:00Z","subtype":"compact_boundary","compactMetadata":{"trigger":"auto","preTokens":142000},"content":"Conversation compacted"}
+{"type":"user","uuid":"u3","sessionId":"sess-demo-1","timestamp":"2026-12-16T01:05:01Z","isCompactSummary":true,"message":{"role":"user","content":"Compacted summary of earlier auth work."}}
+{"type":"user","uuid":"u4","sessionId":"sess-demo-1","timestamp":"2026-12-16T01:06:00Z","origin":{"kind":"peer"},"message":{"role":"user","content":"[from @reviewer] looks good"}}
+{"type":"data-flow-records","sessionId":"sess-demo-1","records":[]}

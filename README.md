@@ -6,21 +6,24 @@ When a long coding session compacts, native compaction summaries drop exact file
 
 No HTTP proxy, no `ANTHROPIC_BASE_URL` hijack, and no broken prompt caching.
 
-## Why no proxy?
+## What you gain
 
-`ctxctl` includes a replay evaluation harness (`ctxctl-eval`) built to test whether replacing native compaction with a clean-slate proxy reset beat native compaction + archive lookup on real multi-compaction sessions (`opus`, frozen lineage-split held-out set of 12 Claude + Codex sessions, 36 deterministic probes strictly `<= t_cut`):
+On a frozen held-out replay benchmark of 12 real multi-compaction coding sessions (Claude Code and Codex, 36 deterministic probes strictly `<= t_cut`, evaluated on `opus` via `ctxctl-eval`), adding `ctxctl` raises post-compaction recall from **32.2% to 92.6%** (**`+60.4 pp`**, 95% CI `[+51.9, +68.5]`):
 
-| Arm | Overall | Artifact Trail | Exact ID | Human Ask | Total $ |
+| Setup | Overall | Artifact Trail | Exact ID | Human Ask | Total $ |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `native-compact` (baseline) | 32.2% | 28.9% | 0.0% | 75.0% | $4.344 |
-| `native+lookup` (`ctxctl` Stage 1) | **92.6%** | **100.0%** | **93.3%** | 86.1% | $6.435 |
-| `clear-no-lookup` | 56.9% | 100.0% | 6.7% | 87.5% | $5.807 |
-| `clear+lookup` (Stage 2 proxy reset) | 87.5% | 100.0% | 80.0% | 87.5% | $6.533 |
+| Native compaction alone (baseline) | 32.2% | 28.9% | 0.0% | 75.0% | $4.344 |
+| **Native compaction + `ctxctl`** | **92.6%** | **100.0%** | **93.3%** | 86.1% | $6.435 |
+| Clean-slate checkpoint, no lookup | 56.9% | 100.0% | 6.7% | 87.5% | $5.807 |
+| Clean-slate checkpoint + lookup (proxy reset) | 87.5% | 100.0% | 80.0% | 87.5% | $6.533 |
 
-- Stage 1 vs. baseline: **`+60.4 pp`** (95% CI `[+51.9, +68.5]`, `93.3%` exact identifier accuracy)
-- Stage 2 vs. Stage 1: **`-5.1 pp`** overall (`-1.9 pp` at `k >= 3`), higher cost
+- **Complete file trail after compaction**: `ArtifactTrail` recovery jumps from `28.9%` to `100.0%` (`+71.1 pp`), with confirmed `Edit`/`Write` tracking scoped strictly to the session
+- **Exact identifiers stop disappearing**: paths, ticket keys, and earlier details dropped from compaction summaries jump from `0.0%` to `93.3%` via `context_search` and `context_read`
+- **Original user goals survive repeated compactions**: recall of the initial request improves from `75.0%` to `86.1%`
+- **Live context awareness**: a one-line `[ctx]` meter tracks active window %, cache read rate, and estimated API-equivalent cost without manual `/context` checks
+- **No proxy required**: we also benchmarked replacing native compaction with a clean-slate proxy reset (`clear+lookup`); native compaction + `ctxctl` beat it by `+5.1 pp` at lower cost without breaking prompt caching or `ANTHROPIC_BASE_URL`
 
-See [docs/phase2-eval-report.md](docs/phase2-eval-report.md) for the full report and predeclared decision gates.
+See [docs/phase2-eval-report.md](docs/phase2-eval-report.md) for the full evaluation report and predeclared decision gates.
 
 ## What it provides
 

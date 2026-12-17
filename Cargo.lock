@@ -157,6 +157,14 @@ name = "ctxctl-eval"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "ctxctl-app",
+ "ctxctl-domain",
+ "ctxctl-store",
+ "ctxctl-transcript",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]

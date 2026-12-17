@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use ctxctl_domain::{
     ArtifactTrail, Clock, EventSeq, Harness, InspectDetail, InspectReport, MeterSnapshot, ModelCatalog, ReadCutoff,
-    ReadPage, SearchHit, SearchQuery, SessionBindingError, SessionKey, ToolEffect, WorkspaceSnapshot,
+    ReadPage, SearchHit, SearchQuery, SessionBindingError, SessionKey, WorkspaceSnapshot,
 };
 use ctxctl_store::{ArchiveStore, IngestOutcome, SessionRecord, StoreError};
 use serde_json::Value;
@@ -244,9 +244,7 @@ impl CtxApp {
         lines.push("[ctxctl post-compaction state]".to_string());
         if !trail.entries.is_empty() {
             lines.push("Session Artifact Trail (tool effects from this session only):".to_string());
-            for entry in trail.entries.iter().rev().take(25).rev() {
-                lines.push(format!("- {}", format_effect(entry)));
-            }
+            lines.extend(trail.render_lines(40, 10, 5));
         }
         if let Some(snap) = ws {
             lines.push(format!(
@@ -279,15 +277,6 @@ impl CtxApp {
 
     pub fn artifact_trail(&self, key: &SessionKey, cutoff: ReadCutoff) -> Result<ArtifactTrail, AppError> {
         Ok(self.store.artifact_trail(key, cutoff)?)
-    }
-}
-
-fn format_effect(eff: &ToolEffect) -> String {
-    match eff {
-        ToolEffect::Read { path, status } => format!("read ({status:?}) {path}"),
-        ToolEffect::Edit { path, status } => format!("edit ({status:?}) {path}"),
-        ToolEffect::Create { path, status } => format!("create ({status:?}) {path}"),
-        ToolEffect::Exec { summary, status } => format!("exec ({status:?}) {summary}"),
     }
 }
 
@@ -344,7 +333,7 @@ fn find_file_containing(root: &Path, needle: &str, ext: &str) -> Option<PathBuf>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ctxctl_domain::{EffectStatus, PolicyLimits, SearchMode};
+    use ctxctl_domain::{EffectStatus, PolicyLimits, SearchMode, ToolEffect};
     use serde_json::json;
     use std::process::Command;
     use tempfile::TempDir;

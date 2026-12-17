@@ -1,4 +1,5 @@
 pub mod archive;
+pub mod checkpoint;
 pub mod redaction;
 pub mod usage;
 
@@ -7,6 +8,10 @@ use thiserror::Error;
 
 pub use archive::{
     InspectDetail, InspectEventItem, InspectReport, ReadCursor, ReadPage, SearchHit, SearchMode, SearchQuery,
+};
+pub use checkpoint::{
+    CHECKPOINT_SCHEMA_VERSION, CheckpointInput, CheckpointOutcome, CitedEvent, EvalGates, GateDecision, HumanQuote,
+    build_checkpoint,
 };
 pub use redaction::{REDACTOR_VERSION, RedactedText, Redactor};
 pub use usage::{MeterSnapshot, ModelCatalog, ModelSpec, UsageSnapshot};
@@ -170,6 +175,35 @@ pub enum ToolEffect {
     Exec { summary: String, status: EffectStatus },
 }
 
+impl ToolEffect {
+    pub fn is_mutation(&self) -> bool {
+        matches!(self, Self::Create { .. } | Self::Edit { .. })
+    }
+
+    pub fn render_line(&self) -> String {
+        match self {
+            Self::Read { path, status } => format!("read ({status:?}) {path}"),
+            Self::Edit { path, status } => format!("edit ({status:?}) {path}"),
+            Self::Create { path, status } => format!("create ({status:?}) {path}"),
+            Self::Exec { summary, status } => format!("exec ({status:?}) {summary}"),
+        }
+    }
+}
+
+/// Counts of trail entries omitted when an `ArtifactTrail` is bounded for prompt or MCP output.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrailOmitted {
+    pub mutations: usize,
+    pub reads: usize,
+    pub execs: usize,
+}
+
+impl TrailOmitted {
+    pub fn is_empty(self) -> bool {
+        self.mutations == 0 && self.reads == 0 && self.execs == 0
+    }
+}
+
 /// Pure session-scoped fold of `ToolEffect`s up to a `ReadCutoff`.
 /// Never merged with shared-checkout `WorkspaceSnapshot` state.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,10 +212,116 @@ pub struct ArtifactTrail {
 }
 
 impl ArtifactTrail {
+    /// Pure session-scoped fold deduplicating repeated touches of the same path/command
+    /// and upgrading `Attempted` -> `Confirmed` when any confirmation succeeded.
     pub fn fold(effects: impl IntoIterator<Item = ToolEffect>) -> Self {
-        Self {
-            entries: effects.into_iter().collect(),
+        let mut entries: Vec<ToolEffect> = Vec::new();
+        for eff in effects {
+            if let Some(existing) = entries.iter_mut().find(|e| same_effect_target(e, &eff)) {
+                if effect_status(&eff) == EffectStatus::Confirmed {
+                    set_effect_status(existing, EffectStatus::Confirmed);
+                }
+            } else {
+                entries.push(eff);
+            }
         }
+        Self { entries }
+    }
+
+    /// Return a mutation-prioritized bounded trail (Create/Edit first, then recent Reads and Execs)
+    /// so neither checkpoints nor `context_inspect(detail="trail")` blow up tool-output limits.
+    pub fn bounded(&self, max_mutations: usize, max_reads: usize, max_execs: usize) -> (Self, TrailOmitted) {
+        let mut mutations = Vec::new();
+        let mut reads = Vec::new();
+        let mut execs = Vec::new();
+        for eff in &self.entries {
+            match eff {
+                ToolEffect::Create { .. } | ToolEffect::Edit { .. } => mutations.push(eff.clone()),
+                ToolEffect::Read { .. } => reads.push(eff.clone()),
+                ToolEffect::Exec { .. } => execs.push(eff.clone()),
+            }
+        }
+
+        let omitted = TrailOmitted {
+            mutations: mutations.len().saturating_sub(max_mutations),
+            reads: reads.len().saturating_sub(max_reads),
+            execs: execs.len().saturating_sub(max_execs),
+        };
+
+        let mut kept = Vec::new();
+        // Keep earliest+latest mutations up to cap? Keep chronological slice up to `max_mutations`.
+        kept.extend(mutations.into_iter().take(max_mutations));
+        let read_skip = reads.len().saturating_sub(max_reads);
+        kept.extend(reads.into_iter().skip(read_skip));
+        let exec_skip = execs.len().saturating_sub(max_execs);
+        kept.extend(execs.into_iter().skip(exec_skip));
+
+        (Self { entries: kept }, omitted)
+    }
+
+    /// Canonical markdown bullet rendering shared by Stage 1 post-compaction injection,
+    /// Stage 2 checkpoints, and `ctxctl-eval`.
+    pub fn render_lines(&self, max_mutations: usize, max_reads: usize, max_execs: usize) -> Vec<String> {
+        let (bounded, omitted) = self.bounded(max_mutations, max_reads, max_execs);
+        let mut lines = Vec::new();
+        let mut emitted_mut_note = false;
+        let mut emitted_read_note = false;
+
+        for eff in &bounded.entries {
+            if !eff.is_mutation() && !emitted_mut_note && omitted.mutations > 0 {
+                lines.push(format!(
+                    "- (+{} more edited/created files in archive)",
+                    omitted.mutations
+                ));
+                emitted_mut_note = true;
+            }
+            if matches!(eff, ToolEffect::Exec { .. }) && !emitted_read_note && omitted.reads > 0 {
+                lines.push(format!("- (+{} more read files in archive)", omitted.reads));
+                emitted_read_note = true;
+            }
+            lines.push(format!("- {}", eff.render_line()));
+        }
+        if !emitted_mut_note && omitted.mutations > 0 {
+            lines.push(format!(
+                "- (+{} more edited/created files in archive)",
+                omitted.mutations
+            ));
+        }
+        if !emitted_read_note && omitted.reads > 0 {
+            lines.push(format!("- (+{} more read files in archive)", omitted.reads));
+        }
+        if omitted.execs > 0 {
+            lines.push(format!("- (+{} earlier exec commands in archive)", omitted.execs));
+        }
+        lines
+    }
+}
+
+fn same_effect_target(a: &ToolEffect, b: &ToolEffect) -> bool {
+    match (a, b) {
+        (ToolEffect::Read { path: p1, .. }, ToolEffect::Read { path: p2, .. }) => p1 == p2,
+        (ToolEffect::Edit { path: p1, .. }, ToolEffect::Edit { path: p2, .. }) => p1 == p2,
+        (ToolEffect::Create { path: p1, .. }, ToolEffect::Create { path: p2, .. }) => p1 == p2,
+        (ToolEffect::Exec { summary: s1, .. }, ToolEffect::Exec { summary: s2, .. }) => s1 == s2,
+        _ => false,
+    }
+}
+
+fn effect_status(eff: &ToolEffect) -> EffectStatus {
+    match eff {
+        ToolEffect::Read { status, .. }
+        | ToolEffect::Edit { status, .. }
+        | ToolEffect::Create { status, .. }
+        | ToolEffect::Exec { status, .. } => *status,
+    }
+}
+
+fn set_effect_status(eff: &mut ToolEffect, new_status: EffectStatus) {
+    match eff {
+        ToolEffect::Read { status, .. }
+        | ToolEffect::Edit { status, .. }
+        | ToolEffect::Create { status, .. }
+        | ToolEffect::Exec { status, .. } => *status = new_status,
     }
 }
 

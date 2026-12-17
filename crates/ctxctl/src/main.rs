@@ -2,12 +2,13 @@ mod doctor;
 mod hooks;
 mod mcp;
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use ctxctl_app::{AppConfig, CtxApp, SystemClock};
-use ctxctl_domain::Harness;
+use ctxctl_domain::{EventSeq, Harness, ReadCutoff, SessionKey};
 
 #[derive(Parser)]
 #[command(name = "ctxctl", version, about = "Cross-harness self-managed context tools")]
@@ -19,7 +20,17 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Run the stdio MCP server (boots without ingesting so alwaysLoad never blocks startup).
-    Mcp,
+    Mcp {
+        /// Lock this MCP instance to one frozen session for Tier 1 replay evaluation.
+        #[arg(long, requires_all = ["eval_transcript", "eval_cutoff"])]
+        eval_session: Option<String>,
+        /// Transcript path paired with --eval-session.
+        #[arg(long, requires_all = ["eval_session", "eval_cutoff"])]
+        eval_transcript: Option<PathBuf>,
+        /// Strict upper-bound EventSeq cutoff enforced on every retrieval call.
+        #[arg(long, requires_all = ["eval_session", "eval_transcript"])]
+        eval_cutoff: Option<u64>,
+    },
     /// Lifecycle hook entrypoints for Claude Code, Codex, and Antigravity.
     Hook {
         #[command(subcommand)]
@@ -76,7 +87,21 @@ fn main() -> ExitCode {
     };
 
     let result = match cli.command {
-        Command::Mcp => mcp::run_stdio(&app).map_err(|e| e.to_string()),
+        Command::Mcp {
+            eval_session,
+            eval_transcript,
+            eval_cutoff,
+        } => match (eval_session, eval_transcript, eval_cutoff) {
+            (Some(cid), Some(tpath), Some(seq)) => parse_canonical_session_key(&cid).and_then(|key| {
+                let lock = mcp::EvalLock {
+                    session_key: key,
+                    transcript_path: tpath,
+                    cutoff: ReadCutoff::At(EventSeq(seq)),
+                };
+                mcp::run_stdio(&app, Some(&lock)).map_err(|e| e.to_string())
+            }),
+            _ => mcp::run_stdio(&app, None).map_err(|e| e.to_string()),
+        },
         Command::Hook { harness } => hooks::run_hook(&app, harness).map_err(|e| e.to_string()),
         Command::Inspect { json } => run_inspect(&app, json),
         Command::Purge {
@@ -158,4 +183,21 @@ fn run_purge(app: &CtxApp, session: Option<String>, older_than: Option<u32>, all
         return Ok(());
     }
     Err("specify --session <id>, --older-than <days>, or --all".into())
+}
+
+fn parse_canonical_session_key(cid: &str) -> Result<SessionKey, String> {
+    let mut parts = cid.splitn(3, ':');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some("claude"), Some(sid), agent) => Ok(SessionKey::Claude {
+            session_id: sid.to_string(),
+            agent_id: agent.filter(|a| !a.is_empty()).map(str::to_string),
+        }),
+        (Some("codex"), Some(tid), None) => Ok(SessionKey::Codex {
+            thread_id: tid.to_string(),
+        }),
+        (Some("agy"), Some(cid), None) => Ok(SessionKey::Agy {
+            conversation_id: cid.to_string(),
+        }),
+        _ => Err(format!("invalid canonical session key `{cid}`")),
+    }
 }

@@ -174,6 +174,10 @@ fn parse_user(obj: &serde_json::Map<String, Value>) -> Result<Option<ParsedEvent
                 media_type,
                 description: None,
             }
+        } else if !confirmations.is_empty() {
+            // Claude Code emits empty-string tool_result bodies on silent Write/Edit success;
+            // keep the parsed event so the store correlates confirmations back to Attempted effects.
+            EventPayload::Text { text: String::new() }
         } else {
             return Ok(None);
         }

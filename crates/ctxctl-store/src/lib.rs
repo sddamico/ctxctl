@@ -9,7 +9,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use ctxctl_domain::{
-    ArtifactTrail, Clock, CompactionGeneration, EffectStatus, EventPayload, EventSeq, Harness, IngestState,
+    ArtifactTrail, Clock, CompactionGeneration, EffectStatus, EventPayload, EventSeq, Harness, HumanQuote, IngestState,
     InspectDetail, InspectEventItem, InspectReport, ModelCatalog, PolicyLimits, Provenance, REDACTOR_VERSION,
     ReadCursor, ReadCutoff, ReadError, ReadPage, RedactedText, Redactor, SearchHit, SearchMode, SearchQuery,
     SessionKey, ToolEffect, UsageSnapshot, WorkspaceSnapshot, estimate_tokens,
@@ -48,6 +48,15 @@ pub struct CallBinding {
     pub session_key: SessionKey,
     pub transcript_path: PathBuf,
     pub created_at: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct StoredRedactedEvent {
+    pub seq: EventSeq,
+    pub provenance: Provenance,
+    pub tool_name: Option<String>,
+    pub text: RedactedText,
+    pub is_compaction_boundary: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -870,6 +879,7 @@ impl ArchiveStore {
                 estimated_cost_usd: None,
                 items: Vec::new(),
                 artifact_trail: None,
+                trail_omitted: None,
                 workspace_snapshot: None,
             });
         };
@@ -886,6 +896,7 @@ impl ArchiveStore {
                 estimated_cost_usd: None,
                 items: Vec::new(),
                 artifact_trail: None,
+                trail_omitted: None,
                 workspace_snapshot: None,
             });
         }
@@ -974,13 +985,21 @@ impl ArchiveStore {
             InspectDetail::Summary | InspectDetail::Trail => Vec::new(),
         };
 
-        let (artifact_trail, workspace_snapshot) = if detail == InspectDetail::Trail {
+        let (artifact_trail, trail_omitted, workspace_snapshot) = if detail == InspectDetail::Trail {
+            let full_trail = self.artifact_trail(key, cutoff)?;
+            // Prioritize all mutations (up to max(limit, 200)) while bounding high-volume reads/execs
+            // so `context_inspect(detail="trail")` stays compact under harness tool-output caps.
+            let max_mutations = limit.max(200);
+            let max_reads = limit.min(30);
+            let max_execs = limit.min(15);
+            let (bounded, omitted) = full_trail.bounded(max_mutations, max_reads, max_execs);
             (
-                Some(self.artifact_trail(key, cutoff)?),
+                Some(bounded),
+                (!omitted.is_empty()).then_some(omitted),
                 self.latest_workspace_snapshot(key, None)?,
             )
         } else {
-            (None, None)
+            (None, None, None)
         };
 
         Ok(InspectReport {
@@ -994,8 +1013,88 @@ impl ArchiveStore {
             estimated_cost_usd,
             items,
             artifact_trail,
+            trail_omitted,
             workspace_snapshot,
         })
+    }
+
+    pub fn load_human_quotes(&self, key: &SessionKey, cutoff: ReadCutoff) -> Result<Vec<HumanQuote>, StoreError> {
+        let Some(rec) = self.get_session(key)? else {
+            return Ok(Vec::new());
+        };
+        let db_path = self.session_db_path(&rec.db_file);
+        if !db_path.exists() {
+            return Ok(Vec::new());
+        }
+        let conn = Self::open_conn(&db_path)?;
+        let max_seq = cutoff_max_seq(cutoff);
+        let mut stmt = conn.prepare(
+            "SELECT seq, source_offset, source_len FROM events
+             WHERE provenance = 'human' AND seq <= ?1 ORDER BY seq ASC",
+        )?;
+        let rows = stmt.query_map(params![max_seq], |r| {
+            Ok((
+                r.get::<_, i64>(0)? as u64,
+                r.get::<_, i64>(1)? as u64,
+                r.get::<_, i64>(2)? as u64,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (seq, off, len) = row?;
+            if let Ok((text, _)) = Self::read_redacted_event(&rec.transcript_path, rec.harness, off, len) {
+                out.push(HumanQuote {
+                    seq: EventSeq(seq),
+                    text,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn load_redacted_events(
+        &self,
+        key: &SessionKey,
+        cutoff: ReadCutoff,
+    ) -> Result<Vec<StoredRedactedEvent>, StoreError> {
+        let Some(rec) = self.get_session(key)? else {
+            return Ok(Vec::new());
+        };
+        let db_path = self.session_db_path(&rec.db_file);
+        if !db_path.exists() {
+            return Ok(Vec::new());
+        }
+        let conn = Self::open_conn(&db_path)?;
+        let max_seq = cutoff_max_seq(cutoff);
+        let mut stmt = conn.prepare(
+            "SELECT seq, source_offset, source_len, provenance, tool_name, is_compaction_boundary
+             FROM events WHERE seq <= ?1 ORDER BY seq ASC",
+        )?;
+        let rows = stmt.query_map(params![max_seq], |r| {
+            Ok((
+                r.get::<_, i64>(0)? as u64,
+                r.get::<_, i64>(1)? as u64,
+                r.get::<_, i64>(2)? as u64,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, i64>(5)? != 0,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (seq, off, len, prov_s, tool_name, is_compact) = row?;
+            let prov = Provenance::parse(&prov_s).unwrap_or(Provenance::Unattributed);
+            if let Ok((text, _)) = Self::read_redacted_event(&rec.transcript_path, rec.harness, off, len) {
+                out.push(StoredRedactedEvent {
+                    seq: EventSeq(seq),
+                    provenance: prov,
+                    tool_name,
+                    text,
+                    is_compaction_boundary: is_compact,
+                });
+            }
+        }
+        Ok(out)
     }
 
     pub fn load_meter_inputs(&self, key: &SessionKey) -> Result<Option<MeterInputs>, StoreError> {
@@ -1498,5 +1597,39 @@ mod tests {
         assert!(store.purge_session(&rec.canonical_id).unwrap());
         assert!(!db_path.exists());
         assert!(store.get_session(&key).unwrap().is_none());
+    }
+
+    #[test]
+    fn empty_claude_tool_result_confirms_write_and_trail_inspect_bounds_reads_execs() {
+        let tmp = TempDir::new().unwrap();
+        let transcript = tmp.path().join("claude_confirm.jsonl");
+        let mut lines = String::new();
+        lines.push_str("{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"repl_1\",\"name\":\"Write\",\"input\":{\"file_path\":\"src/new_file.rs\"}}]}}\n");
+        lines.push_str("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"repl_1\",\"content\":\"\",\"is_error\":false}]}}\n");
+        for i in 0..45 {
+            lines.push_str(&format!(
+                "{{\"type\":\"assistant\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"tool_use\",\"id\":\"r_{i}\",\"name\":\"Read\",\"input\":{{\"file_path\":\"src/r_{i}.rs\"}}}}]}}}}\n"
+            ));
+        }
+        fs::write(&transcript, lines).unwrap();
+
+        let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
+        let key = SessionKey::Claude {
+            session_id: "s-confirm".into(),
+            agent_id: None,
+        };
+        store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
+
+        let report = store
+            .inspect(&key, InspectDetail::Trail, 10, ReadCutoff::Live, &ModelCatalog)
+            .unwrap();
+        let trail = report.artifact_trail.unwrap();
+        assert!(trail.entries.contains(&ToolEffect::Create {
+            path: "src/new_file.rs".into(),
+            status: EffectStatus::Confirmed,
+        }));
+        let omitted = report.trail_omitted.expect("expected read omissions");
+        assert_eq!(omitted.mutations, 0);
+        assert_eq!(omitted.reads, 35);
     }
 }

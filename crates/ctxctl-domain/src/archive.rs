@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ArtifactTrail, CompactionGeneration, EventPayload, EventSeq, Provenance, ReadCutoff, ReadError, UsageSnapshot,
-    WorkspaceSnapshot,
+    ArtifactTrail, CompactionGeneration, EventPayload, EventSeq, Provenance, ReadCutoff, ReadError, TrailOmitted,
+    UsageSnapshot, WorkspaceSnapshot,
 };
 
 /// Explicit search mode (no punctuation auto-sniffing).
@@ -99,6 +99,8 @@ pub struct InspectReport {
     pub estimated_cost_usd: Option<f64>,
     pub items: Vec<InspectEventItem>,
     pub artifact_trail: Option<ArtifactTrail>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trail_omitted: Option<TrailOmitted>,
     pub workspace_snapshot: Option<WorkspaceSnapshot>,
 }
 

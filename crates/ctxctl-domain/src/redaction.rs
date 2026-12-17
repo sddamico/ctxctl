@@ -260,8 +260,15 @@ fn redact_assignments_in_line(line: &str) -> String {
             out.push_str(REDACTED_MARKER);
             pos = value_abs_end;
         } else {
-            out.push_str(&line[pos..value_abs_end.max(val_start + 1)]);
-            pos = value_abs_end.max(val_start + 1);
+            let next = if value_abs_end > pos {
+                value_abs_end
+            } else if val_start < line.len() {
+                val_start + line[val_start..].chars().next().map_or(0, char::len_utf8)
+            } else {
+                line.len()
+            };
+            out.push_str(&line[pos..next]);
+            pos = next;
         }
     }
     out
@@ -305,6 +312,14 @@ mod tests {
         assert!(!s.contains("AIzaDemoFakeKey"));
         assert!(!s.contains("MIIEpAIBAAKCAQEA"));
         assert!(s.contains("src/auth/token.rs:88 stays intact"));
+    }
+
+    #[test]
+    fn redacts_empty_and_multibyte_assignments_without_panicking() {
+        for edge in ["token=", "api_key:", "secret=🚀", "password=\"\"", "token=abc"] {
+            let r = Redactor.redact(edge);
+            assert_eq!(r.as_str(), edge);
+        }
     }
 
     #[test]

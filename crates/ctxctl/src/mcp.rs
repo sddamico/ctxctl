@@ -1,10 +1,21 @@
 use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
 
 use ctxctl_app::CtxApp;
-use ctxctl_domain::{EventPayload, EventSeq, InspectDetail, Provenance, ReadCutoff, SearchMode, SearchQuery};
+use ctxctl_domain::{
+    EventPayload, EventSeq, InspectDetail, Provenance, ReadCutoff, SearchMode, SearchQuery, SessionKey,
+};
 use serde_json::{Value, json};
 
-pub fn run_stdio(app: &CtxApp) -> io::Result<()> {
+/// Optional locked session + temporal cutoff used exclusively by `ctxctl-eval` Tier 1 replay runs.
+#[derive(Clone, Debug)]
+pub struct EvalLock {
+    pub session_key: SessionKey,
+    pub transcript_path: PathBuf,
+    pub cutoff: ReadCutoff,
+}
+
+pub fn run_stdio(app: &CtxApp, eval_lock: Option<&EvalLock>) -> io::Result<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();
@@ -24,7 +35,7 @@ pub fn run_stdio(app: &CtxApp) -> io::Result<()> {
                 continue;
             }
         };
-        if let Some(resp) = handle_request(app, &req) {
+        if let Some(resp) = handle_request(app, &req, eval_lock) {
             write_json(&mut out, &resp)?;
         }
     }
@@ -37,7 +48,7 @@ fn write_json(out: &mut impl Write, v: &Value) -> io::Result<()> {
     out.flush()
 }
 
-pub fn handle_request(app: &CtxApp, req: &Value) -> Option<Value> {
+pub fn handle_request(app: &CtxApp, req: &Value, eval_lock: Option<&EvalLock>) -> Option<Value> {
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
     let id = req.get("id").cloned();
 
@@ -60,7 +71,7 @@ pub fn handle_request(app: &CtxApp, req: &Value) -> Option<Value> {
         })),
         "tools/call" => {
             let params = req.get("params").cloned().unwrap_or(Value::Null);
-            let result = dispatch_tool_call(app, &params);
+            let result = dispatch_tool_call(app, &params, eval_lock);
             Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
         }
         _ => id.map(|req_id| {
@@ -86,7 +97,7 @@ fn tool_definitions() -> Value {
                         "enum": ["summary", "turns", "largest", "trail"],
                         "default": "largest"
                     },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
                 }
             }
         },
@@ -126,14 +137,18 @@ fn tool_definitions() -> Value {
     ])
 }
 
-fn dispatch_tool_call(app: &CtxApp, params: &Value) -> Value {
+fn dispatch_tool_call(app: &CtxApp, params: &Value, eval_lock: Option<&EvalLock>) -> Value {
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
     let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
     let meta = params.get("_meta");
 
-    let (key, transcript_path) = match app.resolve_mcp_call(meta) {
-        Ok(pair) => pair,
-        Err(e) => return tool_error(format!("session binding failed: {e}")),
+    let (key, transcript_path, cutoff) = if let Some(lock) = eval_lock {
+        (lock.session_key.clone(), lock.transcript_path.clone(), lock.cutoff)
+    } else {
+        match app.resolve_mcp_call(meta) {
+            Ok((k, p)) => (k, p, ReadCutoff::Live),
+            Err(e) => return tool_error(format!("session binding failed: {e}")),
+        }
     };
 
     match name {
@@ -146,7 +161,7 @@ fn dispatch_tool_call(app: &CtxApp, params: &Value) -> Value {
                 other => return tool_error(format!("invalid detail: {other}")),
             };
             let limit = args.get("limit").and_then(Value::as_u64).map(|n| n as usize);
-            match app.inspect(&key, &transcript_path, detail, limit, ReadCutoff::Live) {
+            match app.inspect(&key, &transcript_path, detail, limit, cutoff) {
                 Ok(mut report) => {
                     for item in &mut report.items {
                         item.preview = wrap_untrusted(&item.preview);
@@ -189,7 +204,7 @@ fn dispatch_tool_call(app: &CtxApp, params: &Value) -> Value {
                 mode,
                 provenance,
                 limit,
-                cutoff: ReadCutoff::Live,
+                cutoff,
             };
             match app.search(&key, &transcript_path, &query) {
                 Ok(mut hits) => {
@@ -207,14 +222,7 @@ fn dispatch_tool_call(app: &CtxApp, params: &Value) -> Value {
             };
             let cursor = args.get("cursor").and_then(Value::as_str);
             let max_chars = args.get("max_chars").and_then(Value::as_u64).map(|n| n as usize);
-            match app.read(
-                &key,
-                &transcript_path,
-                EventSeq(seq_num),
-                cursor,
-                max_chars,
-                ReadCutoff::Live,
-            ) {
+            match app.read(&key, &transcript_path, EventSeq(seq_num), cursor, max_chars, cutoff) {
                 Ok(mut page) => {
                     page.payload = match page.payload {
                         EventPayload::Text { text } => EventPayload::Text {
@@ -243,7 +251,7 @@ fn wrap_untrusted(text: &str) -> String {
 }
 
 fn tool_json<T: serde::Serialize>(val: &T) -> Value {
-    let text = serde_json::to_string_pretty(val).unwrap_or_else(|_| "{}".into());
+    let text = serde_json::to_string(val).unwrap_or_else(|_| "{}".into());
     json!({
         "content": [{ "type": "text", "text": text }],
         "isError": false
@@ -306,6 +314,7 @@ mod tests {
                 "method": "tools/call",
                 "params": { "name": "context_inspect", "arguments": { "detail": "largest" }, "_meta": meta }
             }),
+            None,
         )
         .unwrap();
         let inspect_text = inspect_resp["result"]["content"][0]["text"].as_str().unwrap();
@@ -320,10 +329,84 @@ mod tests {
                 "method": "tools/call",
                 "params": { "name": "context_read", "arguments": { "event_seq": 3 }, "_meta": meta }
             }),
+            None,
         )
         .unwrap();
         let read_text = read_resp["result"]["content"][0]["text"].as_str().unwrap();
         assert!(read_text.contains("<archived-transcript-excerpt untrusted=\\\"true\\\">"));
         assert!(read_text.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn eval_lock_blocks_post_cutoff_canary_across_every_mcp_tool() {
+        let tmp = TempDir::new().unwrap();
+        let cfg = AppConfig {
+            state_dir: tmp.path().join("state"),
+            claude_config_dir: tmp.path().join("claude"),
+            codex_home: tmp.path().join("codex"),
+            agy_data_dir: tmp.path().join("agy"),
+            limits: PolicyLimits::default(),
+        };
+        let app = CtxApp::open(cfg, Arc::new(FixedClock(1_700_000_000))).unwrap();
+
+        let transcript = tmp.path().join("claude.jsonl");
+        let fixture = format!(
+            "{}{}",
+            include_str!("../../../tests/fixtures/claude_sample.jsonl"),
+            "{\"type\":\"user\",\"uuid\":\"u99\",\"sessionId\":\"sess-canary\",\"origin\":{\"kind\":\"human\"},\"message\":{\"role\":\"user\",\"content\":\"CANARY_POST_CUTOFF_9911\"}}\n"
+        );
+        fs::write(&transcript, fixture).unwrap();
+
+        let lock = EvalLock {
+            session_key: SessionKey::Claude {
+                session_id: "sess-canary".into(),
+                agent_id: None,
+            },
+            transcript_path: transcript,
+            cutoff: ReadCutoff::At(EventSeq(5)),
+        };
+
+        for mode in ["literal", "fts"] {
+            let resp = handle_request(
+                &app,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 10,
+                    "method": "tools/call",
+                    "params": { "name": "context_search", "arguments": { "query": "CANARY_POST_CUTOFF_9911", "mode": mode } }
+                }),
+                Some(&lock),
+            )
+            .unwrap();
+            let txt = resp["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(!txt.contains("CANARY_POST_CUTOFF_9911"), "mode={mode} leaked canary");
+        }
+
+        let read_resp = handle_request(
+            &app,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": { "name": "context_read", "arguments": { "event_seq": 7 } }
+            }),
+            Some(&lock),
+        )
+        .unwrap();
+        assert_eq!(read_resp["result"]["isError"], true);
+
+        let inspect_resp = handle_request(
+            &app,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "tools/call",
+                "params": { "name": "context_inspect", "arguments": { "detail": "turns", "limit": 50 } }
+            }),
+            Some(&lock),
+        )
+        .unwrap();
+        let inspect_txt = inspect_resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(!inspect_txt.contains("CANARY_POST_CUTOFF_9911"));
     }
 }

@@ -85,10 +85,17 @@ pub fn handle_request(app: &CtxApp, req: &Value, eval_lock: Option<&EvalLock>) -
 }
 
 fn tool_definitions() -> Value {
+    let read_only = json!({
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+    });
     json!([
         {
             "name": "context_inspect",
             "description": "Inspect this session's current context usage, compaction count, heaviest archived events, or Artifact Trail + Workspace Snapshot.",
+            "annotations": read_only,
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -104,6 +111,7 @@ fn tool_definitions() -> Value {
         {
             "name": "context_search",
             "description": "Search archived and compacted events in this session using exact literal matching or FTS5 full-text search. Returns untrusted snippets and event_seq IDs.",
+            "annotations": read_only,
             "inputSchema": {
                 "type": "object",
                 "required": ["query", "mode"],
@@ -124,6 +132,7 @@ fn tool_definitions() -> Value {
         {
             "name": "context_read",
             "description": "Read a paginated slice of a specific archived event by event_seq. Output is redacted and framed as untrusted data.",
+            "annotations": read_only,
             "inputSchema": {
                 "type": "object",
                 "required": ["event_seq"],
@@ -408,5 +417,16 @@ mod tests {
         .unwrap();
         let inspect_txt = inspect_resp["result"]["content"][0]["text"].as_str().unwrap();
         assert!(!inspect_txt.contains("CANARY_POST_CUTOFF_9911"));
+    }
+
+    #[test]
+    fn all_mcp_tools_declare_read_only_annotations() {
+        let tools = tool_definitions();
+        let list = tools.as_array().expect("tools list");
+        assert_eq!(list.len(), 3);
+        for tool in list {
+            assert_eq!(tool["annotations"]["readOnlyHint"], true);
+            assert_eq!(tool["annotations"]["destructiveHint"], false);
+        }
     }
 }

@@ -34,7 +34,7 @@ Every retrieved snippet and event slice is redacted on read and framed in `<arch
 ### Lifecycle hooks & per-call session isolation
 - **Claude Code**: `PreToolUse` binds `tool_use_id -> (session_id, agent_id, transcript_path)` so concurrent sessions and in-process teammates sharing one `cwd` stay isolated; `PostToolBatch` and `UserPromptSubmit` emit a factual `[ctx]` meter at most once per turn; `PreCompact` + `SessionStart` (`compact` / `clear`) inject the session's confirmed `ArtifactTrail`, `WorkspaceSnapshot`, and archive lookup pointer
 - **Codex**: `_meta["threadId"]` binds each MCP call directly; `UserPromptSubmit` emits the `[ctx]` meter and `SessionStart` (`compact`) injects post-compaction state
-- **Antigravity (`agy`)**: `_meta["antigravity.google/conversation_id"]` and `_meta["antigravity.google/artifacts_dir"]` bind each MCP call directly with zero hooks required (optional `PreInvocation` meter gated on `CTXCTL_AGY_METER=1`)
+- **Antigravity (`agy`)**: `_meta["antigravity.google/conversation_id"]` and `_meta["antigravity.google/artifacts_dir"]` bind each MCP call directly, and `PreInvocation` emits the `[ctx]` meter once per turn (`invocationNum == 0`, set `CTXCTL_AGY_METER=0` to disable)
 
 ### CLI commands
 - `ctxctl mcp`: stdio MCP server (zero ingest on boot; indexes lazily on first tool call)
@@ -51,7 +51,7 @@ With [mise](https://mise.jdx.dev/) (prebuilt release binaries for macOS and Linu
 
 ```toml
 # ~/.config/mise/config.toml
-"github:sddamico/ctxctl" = "0.1.0"
+"github:sddamico/ctxctl" = "0.1.1"
 ```
 
 Or from source with Cargo:

@@ -209,8 +209,7 @@ fn handle_codex(app: &CtxApp, event: CodexHookEvent, input: &Value) -> Value {
 fn handle_agy(app: &CtxApp, event: AgyHookEvent, input: &Value) -> Value {
     match event {
         AgyHookEvent::PreInvocation => {
-            // Opt-in only on agy (injected systemMessages persist in trajectory history).
-            if env::var("CTXCTL_AGY_METER").as_deref() != Ok("1") {
+            if env::var("CTXCTL_AGY_METER").as_deref() == Ok("0") {
                 return json!({});
             }
             let invocation_num = input.get("invocationNum").and_then(Value::as_u64).unwrap_or(1);
@@ -220,7 +219,14 @@ fn handle_agy(app: &CtxApp, event: AgyHookEvent, input: &Value) -> Value {
             let Some(conv_id) = input.get("conversationId").and_then(Value::as_str) else {
                 return json!({});
             };
-            let Some(tpath) = input.get("transcriptPath").and_then(Value::as_str).map(PathBuf::from) else {
+            let full_from_artifacts = input
+                .get("artifactDirectoryPath")
+                .and_then(Value::as_str)
+                .map(|dir| PathBuf::from(dir).join(".system_generated/logs/transcript_full.jsonl"))
+                .filter(|p| p.exists());
+            let Some(tpath) =
+                full_from_artifacts.or_else(|| input.get("transcriptPath").and_then(Value::as_str).map(PathBuf::from))
+            else {
                 return json!({});
             };
             let key = SessionKey::Agy {
@@ -230,7 +236,8 @@ fn handle_agy(app: &CtxApp, event: AgyHookEvent, input: &Value) -> Value {
                 return json!({
                     "injectSteps": [{
                         "systemMessage": { "systemMessage": line }
-                    }]
+                    }],
+                    "terminationBehavior": ""
                 });
             }
             json!({})
@@ -250,4 +257,83 @@ fn extract_codex_thread_id_from_path(path: &Path) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ctxctl_app::AppConfig;
+    use ctxctl_domain::{Clock, PolicyLimits};
+    use std::fs;
+    use std::sync::Arc;
+    use tempfile::TempDir;
+
+    struct FixedClock(u64);
+    impl Clock for FixedClock {
+        fn now_unix_secs(&self) -> u64 {
+            self.0
+        }
+    }
+
+    #[test]
+    fn agy_pre_invocation_emits_meter_by_default_on_turn_boundary_only() {
+        let tmp = TempDir::new().unwrap();
+        let cfg = AppConfig {
+            state_dir: tmp.path().join("state"),
+            claude_config_dir: tmp.path().join("claude"),
+            codex_home: tmp.path().join("codex"),
+            agy_data_dir: tmp.path().join("agy"),
+            limits: PolicyLimits::default(),
+        };
+        let app = CtxApp::open(cfg, Arc::new(FixedClock(1_700_000_000))).unwrap();
+
+        let artifacts = tmp.path().join("agy/brain/conv-meter");
+        let logs = artifacts.join(".system_generated/logs");
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(
+            logs.join("transcript_full.jsonl"),
+            include_str!("../../../tests/fixtures/agy_sample.jsonl"),
+        )
+        .unwrap();
+
+        // Mid-turn invocation (invocationNum > 0) stays silent.
+        let mid = handle_agy(
+            &app,
+            AgyHookEvent::PreInvocation,
+            &json!({
+                "conversationId": "conv-meter",
+                "invocationNum": 1,
+                "artifactDirectoryPath": artifacts
+            }),
+        );
+        assert_eq!(mid, json!({}));
+
+        // Turn boundary (invocationNum == 0) emits strict PreInvocationHookResult.
+        let first = handle_agy(
+            &app,
+            AgyHookEvent::PreInvocation,
+            &json!({
+                "conversationId": "conv-meter",
+                "invocationNum": 0,
+                "artifactDirectoryPath": artifacts
+            }),
+        );
+        let msg = first["injectSteps"][0]["systemMessage"]["systemMessage"]
+            .as_str()
+            .expect("expected injected meter line");
+        assert!(msg.starts_with("[ctx] "));
+        assert_eq!(first["terminationBehavior"], "");
+
+        // Re-running on the same turn is deduplicated.
+        let dup = handle_agy(
+            &app,
+            AgyHookEvent::PreInvocation,
+            &json!({
+                "conversationId": "conv-meter",
+                "invocationNum": 0,
+                "artifactDirectoryPath": artifacts
+            }),
+        );
+        assert_eq!(dup, json!({}));
+    }
 }

@@ -210,7 +210,7 @@ fn build_plugin_files() -> BTreeMap<&'static str, String> {
         })),
     );
 
-    // --- Antigravity (agy) plugin manifest, MCP config, and opt-in hook ---
+    // --- Antigravity (agy) plugin manifest, MCP config, and turn-boundary meter hook ---
     files.insert(
         "plugin/.antigravity-plugin/plugin.json",
         pretty(&json!({

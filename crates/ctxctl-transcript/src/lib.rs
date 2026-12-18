@@ -120,4 +120,13 @@ mod tests {
         assert_eq!(events[3].provenance, Provenance::System);
         assert_eq!(events[4].usage.unwrap().context_tokens, 44_265);
     }
+
+    #[test]
+    fn agy_checkpoint_marks_compaction_boundary() {
+        let line = r##"{"step_index":433,"source":"SYSTEM","type":"CHECKPOINT","status":"DONE","content":"# Resuming from a compaction\nSummary body."}"##;
+        let ev = parse_line(Harness::Agy, line).unwrap().unwrap();
+        assert!(ev.is_compaction_boundary);
+        assert_eq!(ev.provenance, Provenance::CompactSummary);
+        assert!(ev.text_for_index.contains("Resuming from a compaction"));
+    }
 }

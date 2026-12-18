@@ -12,10 +12,8 @@ ctxctl-store.workspace = true
 ctxctl-transcript.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
-
-[dev-dependencies]
 tempfile.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true

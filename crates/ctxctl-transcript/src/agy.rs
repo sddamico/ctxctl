@@ -125,6 +125,24 @@ pub fn parse_agy_line(line: &str) -> Result<Option<ParsedEvent>, ParseError> {
                 context_window: None,
             }))
         }
+        "CHECKPOINT" => {
+            if content.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(ParsedEvent {
+                provenance: Provenance::CompactSummary,
+                payload: make_payload(&content, truncated),
+                text_for_index: content,
+                tool_name: None,
+                tool_call_ids: Vec::new(),
+                tool_effects: Vec::new(),
+                confirmations: Vec::new(),
+                is_compaction_boundary: true,
+                model: None,
+                usage: None,
+                context_window: None,
+            }))
+        }
         _ => Ok(None),
     }
 }

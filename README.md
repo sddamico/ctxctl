@@ -6,18 +6,17 @@ When a long coding session compacts, native compaction summaries drop exact file
 
 ## Benchmark
 
-Evaluated on a frozen held-out replay set of 12 real multi-compaction coding sessions (Claude Code and Codex, 36 deterministic probes at events `<= t_cut`, run on `opus` via `ctxctl-eval`). Adding `ctxctl` to native compaction raises overall post-compaction recall from 32.2% to 92.6% (`+60.4 pp`, 95% CI `[+51.9, +68.5]`):
+Evaluated on a frozen held-out replay set of 12 real multi-compaction coding sessions (36 deterministic probes at events `<= t_cut`, via `ctxctl-eval`) across all three supported harnesses using standard-tier models. Adding `ctxctl` to native compaction raises overall post-compaction recall by `+45.6 pp` to `+60.4 pp`:
 
-| Setup | Overall | Artifact Trail | Exact ID | Human Ask | Total $ |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Native compaction alone (baseline) | 32.2% | 28.9% | 0.0% | 75.0% | $4.344 |
-| Native compaction + `ctxctl` | 92.6% | 100.0% | 93.3% | 86.1% | $6.435 |
-| Clean-slate checkpoint, no lookup | 56.9% | 100.0% | 6.7% | 87.5% | $5.807 |
-| Clean-slate checkpoint + lookup (proxy reset) | 87.5% | 100.0% | 80.0% | 87.5% | $6.533 |
+| Harness (Model) | Native Only | Native + `ctxctl` | Lift (95% CI) | Artifact Trail | Exact ID | Human Ask | Proxy Reset (`clear+lookup`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Claude Code (`opus`) | 32.2% | 92.6% | +60.4 pp `[+51.9, +68.5]` | 28.9% -> 100.0% | 0.0% -> 93.3% | 75.0% -> 86.1% | 87.5% (`-5.1 pp`) |
+| Antigravity (`gemini-4-neon-medium`) | 32.2% | 89.7% | +57.5 pp `[+48.7, +65.7]` | 28.9% -> 97.8% | 0.0% -> 93.3% | 75.0% -> 79.2% | 90.3% (`+0.6 pp`) |
+| Codex (`gpt-6.2-sol`) | 37.2% | 82.8% | +45.6 pp `[+37.2, +53.9]` | 48.9% -> 97.8% | 0.0% -> 80.0% | 75.0% -> 75.0% | 82.8% (`+0.0 pp`) |
 
-Session-scoped `Edit`/`Write` tracking brings `ArtifactTrail` recovery to 100.0% (`+71.1 pp` over baseline), and archive lookup via `context_search` and `context_read` recovers paths, ticket keys, and earlier details dropped from compaction summaries (0.0% to 93.3%). Recall of the initial user request moves from 75.0% to 86.1%. Replacing native compaction with a clean-slate proxy reset (`clear+lookup`) scored `5.1 pp` lower at higher cost ($6.533 vs. $6.435), so `ctxctl` keeps native compaction intact.
+Session-scoped `Edit`/`Write` tracking brings `ArtifactTrail` recovery to 97.8%-100.0% across all three harnesses, and archive lookup via `context_search` and `context_read` recovers paths, ticket keys, and earlier details dropped from compaction summaries (0.0% baseline on all three harnesses -> 80.0%-93.3%). Replacing native compaction with a clean-slate proxy reset (`clear+lookup`) produced no gain at `k >= 3` on any harness (`-1.9 pp` on Claude Code, `+0.0 pp` on Antigravity, `+0.0 pp` on Codex), so `ctxctl` keeps native compaction intact.
 
-See [docs/phase2-eval-report.md](docs/phase2-eval-report.md) for the full evaluation report and predeclared decision criteria.
+See [docs/phase2-eval-report.md](docs/phase2-eval-report.md) for the full 4-arm per-harness tables, cost numbers, isolation setup, and predeclared decision criteria.
 
 ## What it provides
 

@@ -9,12 +9,12 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use ctxctl_app::{AppConfig, SystemClock};
-use ctxctl_domain::Clock;
+use ctxctl_domain::{Clock, Harness};
 use ctxctl_store::ArchiveStore;
 
 use crate::corpus::{CorpusManifest, Split, scan_local_corpus, summarize_manifest};
 use crate::probes::{ReplayWindow, extract_windows};
-use crate::runner::{EvalArm, EvalRunReport, aggregate_report, default_ctxctl_bin, execute_probe_claude};
+use crate::runner::{EvalArm, EvalRunReport, aggregate_report, default_ctxctl_bin, execute_probe};
 
 #[derive(Parser)]
 #[command(
@@ -58,20 +58,24 @@ enum ReplayAction {
         #[arg(long, default_value_t = 6)]
         max_probes_per_window: usize,
     },
-    /// Execute paired single-probe turns via `claude -p` and score against predeclared gates.
+    /// Execute paired single-probe turns via `claude`, `codex`, or `agy` and score against predeclared gates.
     Run {
         #[arg(long)]
         corpus_dir: Option<PathBuf>,
         #[arg(long, value_enum, default_value = "dev")]
         split: SplitArg,
-        #[arg(long, default_value = "sonnet")]
-        model: String,
+        #[arg(long, value_enum, default_value = "claude")]
+        harness: HarnessArg,
+        #[arg(long)]
+        model: Option<String>,
         #[arg(long, default_value_t = 12)]
         max_probes: usize,
         #[arg(long, default_value_t = 4)]
         concurrency: usize,
         #[arg(long)]
         ctxctl_bin: Option<PathBuf>,
+        #[arg(long)]
+        output: Option<PathBuf>,
     },
     /// Print a summary table and Stage 1/2 gate verdict from a saved results file.
     Report {
@@ -84,6 +88,31 @@ enum ReplayAction {
 enum SplitArg {
     Dev,
     HeldOut,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum HarnessArg {
+    Claude,
+    Codex,
+    Agy,
+}
+
+impl From<HarnessArg> for Harness {
+    fn from(h: HarnessArg) -> Self {
+        match h {
+            HarnessArg::Claude => Harness::Claude,
+            HarnessArg::Codex => Harness::Codex,
+            HarnessArg::Agy => Harness::Agy,
+        }
+    }
+}
+
+fn default_model_for(harness: Harness) -> &'static str {
+    match harness {
+        Harness::Claude => "opus",
+        Harness::Codex => "gpt-6.2-sol",
+        Harness::Agy => "gemini-4-neon-medium",
+    }
 }
 
 impl From<SplitArg> for Split {
@@ -194,13 +223,17 @@ fn run_replay(cfg: &AppConfig, action: ReplayAction) -> Result<(), String> {
         ReplayAction::Run {
             corpus_dir,
             split,
+            harness,
             model,
             max_probes,
             concurrency,
             ctxctl_bin,
+            output,
         } => {
             let dir = default_corpus_dir(cfg, corpus_dir);
             let target_split: Split = split.into();
+            let target_harness: Harness = harness.into();
+            let model = model.unwrap_or_else(|| default_model_for(target_harness).to_string());
             let win_path = dir.join(format!("windows-{}.json", split_slug(target_split)));
             let windows: Vec<ReplayWindow> =
                 serde_json::from_str(&fs::read_to_string(&win_path).map_err(|e| e.to_string())?)
@@ -243,12 +276,13 @@ fn run_replay(cfg: &AppConfig, action: ReplayAction) -> Result<(), String> {
                                 break;
                             };
                             eprintln!(
-                                "[eval] probe {probe_num}/{probes_selected} ({}, k={}) arm={}",
+                                "[eval:{}] probe {probe_num}/{probes_selected} ({}, k={}) arm={}",
+                                target_harness.as_str(),
                                 p.probe_id,
                                 w.compaction_k,
                                 arm.as_str()
                             );
-                            match execute_probe_claude(&bin, &eval_state_dir, &model, w, p, arm) {
+                            match execute_probe(target_harness, &bin, &eval_state_dir, &model, w, p, arm) {
                                 Ok(rec) => records.lock().unwrap().push(rec),
                                 Err(err) => eprintln!("  [warn] skipped due to error: {err}"),
                             }
@@ -258,8 +292,15 @@ fn run_replay(cfg: &AppConfig, action: ReplayAction) -> Result<(), String> {
             });
             let records = records.into_inner().unwrap();
 
-            let report = aggregate_report(model, records);
-            let res_path = dir.join(format!("results-{}.json", split_slug(target_split)));
+            let report = aggregate_report(target_harness, model, records);
+            let res_path = output.unwrap_or_else(|| match target_harness {
+                Harness::Claude => dir.join(format!("results-{}.json", split_slug(target_split))),
+                Harness::Codex | Harness::Agy => dir.join(format!(
+                    "results-{}-{}.json",
+                    split_slug(target_split),
+                    target_harness.as_str()
+                )),
+            });
             fs::write(
                 &res_path,
                 serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?,
@@ -281,7 +322,11 @@ fn run_replay(cfg: &AppConfig, action: ReplayAction) -> Result<(), String> {
 fn print_report(r: &EvalRunReport) {
     use crate::probes::ProbeCategory;
 
-    println!("=== ctxctl Tier 1 Replay Report (model: {}) ===", r.model);
+    let harness_label = r.harness.map(Harness::as_str).unwrap_or("claude");
+    println!(
+        "=== ctxctl Tier 1 Replay Report (harness: {harness_label}, model: {}) ===",
+        r.model
+    );
     println!(
         "{:<20} {:>10} {:>10} {:>10} {:>10} {:>10}",
         "Arm", "Overall", "Trail", "ExactID", "HumanAsk", "Total $"

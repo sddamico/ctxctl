@@ -16,7 +16,9 @@ Evaluated on a frozen held-out replay set of 12 real multi-compaction coding ses
 
 Session-scoped `Edit`/`Write` tracking brings `ArtifactTrail` recovery to 97.8%-100.0% across all three harnesses, and archive lookup via `context_search` and `context_read` recovers paths, ticket keys, and earlier details dropped from compaction summaries (0.0% baseline on all three harnesses -> 80.0%-93.3%). Replacing native compaction with a clean-slate proxy reset (`clear+lookup`) produced no gain at `k >= 3` on any harness (`-1.9 pp` on Claude Code, `+0.0 pp` on Antigravity, `+0.0 pp` on Codex), so `ctxctl` keeps native compaction intact.
 
-See [docs/phase2-eval-report.md](docs/phase2-eval-report.md) for the full 4-arm per-harness tables, cost numbers, isolation setup, and predeclared decision criteria.
+In paired live-coding runs via Harbor (`gpt-6.2-sol`), `ctxctl` showed zero regressions or overhead across 12 tasks that stayed below Codex's 475k compaction threshold (`hard12` + `swe-marathon`). When compaction was forced at 30k tokens across 4 multi-file tasks (`sqlfmt`, `helm`, `stripe-clone`, `zstd-decoder`), `ctxctl`'s post-compaction hook fired on all 16 compactions and improved every pair on tokens and speed (`-7.9%` input tokens, `-10.6%` output tokens, `-9.4%` wall time, `4/4` vs. `3/4` pass; small `N = 4` sample).
+
+See [docs/phase2-eval-report.md](docs/phase2-eval-report.md) for the full 4-arm per-harness tables, Harbor coding results, cost numbers, isolation setup, and predeclared decision criteria.
 
 ## What it provides
 

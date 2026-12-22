@@ -34,7 +34,7 @@ Every retrieved snippet and event slice is redacted on read and wrapped in `<arc
 
 #### Claude Code
 
-`PreToolUse` binds `tool_use_id -> (session_id, agent_id, transcript_path)` so concurrent sessions and in-process teammates sharing one `cwd` stay isolated. `PostToolBatch` and `UserPromptSubmit` emit the `[ctx]` meter at most once per turn. For a model that `ctxctl` doesn't know, such as a gateway alias or a local model, the meter shows the window that `CLAUDE_CODE_MAX_CONTEXT_TOKENS` declares. For every model, `CLAUDE_CODE_AUTO_COMPACT_WINDOW` lowers it to where the session compacts; `ctxctl` doesn't read windows set with `/autocompact`, `--autocompact` or in settings files. `PreCompact` plus `SessionStart` (`compact` / `clear`) inject the session's confirmed `ArtifactTrail`, `WorkspaceSnapshot`, and archive lookup pointer.
+`PreToolUse` binds `tool_use_id -> (session_id, agent_id, transcript_path)` so concurrent sessions and in-process teammates sharing one `cwd` stay isolated. `PostToolBatch` and `UserPromptSubmit` emit the `[ctx]` meter at most once per turn. `PreCompact` plus `SessionStart` (`compact` / `clear`) inject the session's confirmed `ArtifactTrail`, `WorkspaceSnapshot`, and archive lookup pointer.
 
 #### Codex
 
@@ -43,6 +43,18 @@ Every retrieved snippet and event slice is redacted on read and wrapped in `<arc
 #### Antigravity (`agy`)
 
 `_meta["antigravity.google/conversation_id"]` and `_meta["antigravity.google/artifacts_dir"]` bind each MCP call directly. `PreInvocation` emits the `[ctx]` meter once per turn (`invocationNum == 0`; set `CTXCTL_AGY_METER=0` to disable).
+
+#### Compaction limits
+
+The meter and `context_inspect` measure a session against its model's window, or against the point where it compacts if you set a lower one:
+
+| Harness | Setting |
+|---|---|
+| Claude Code | `CLAUDE_CODE_AUTO_COMPACT_WINDOW`. For a model that Claude Code doesn't recognize, such as a gateway alias or a local model, `CLAUDE_CODE_MAX_CONTEXT_TOKENS` is the window |
+| Codex | `model_auto_compact_token_limit` in `$CODEX_HOME/config.toml` |
+| Antigravity | `AGY_CLI_AUTO_COMPACT_OVERRIDE` |
+
+Limits set elsewhere aren't visible to `ctxctl`: Claude Code's `/autocompact`, `--autocompact` and settings files, and Codex's `-c` flags, profiles and project config.
 
 ### CLI commands
 
@@ -60,7 +72,7 @@ With [mise](https://mise.jdx.dev/) (prebuilt release binaries for macOS and Linu
 
 ```toml
 # ~/.config/mise/config.toml
-"github:sddamico/ctxctl" = "0.1.5"
+"github:sddamico/ctxctl" = "0.1.6"
 ```
 
 Or from source with Cargo:

@@ -1,6 +1,7 @@
 //! Application use cases and port orchestration (`Ingest`, `Search`, `Read`, `Inspect`, `BindCall`).
 
 pub mod config;
+mod context_limits;
 pub mod git;
 
 use std::fs;
@@ -16,7 +17,8 @@ use ctxctl_store::{ArchiveStore, IngestOutcome, SessionRecord, StoreError};
 use serde_json::Value;
 use thiserror::Error;
 
-pub use config::{AppConfig, ClaudeLimits};
+pub use config::AppConfig;
+pub use context_limits::{CompactAt, ContextLimits};
 
 #[derive(Debug, Error)]
 pub enum AppError {
@@ -164,16 +166,8 @@ impl CtxApp {
         self.store.ingest_session(key, transcript_path, self.clock.as_ref())?;
         let lim = limit.unwrap_or(self.config.limits.default_inspect_limit);
         let mut report = self.store.inspect(key, detail, lim, cutoff, &self.catalog)?;
-        report.context_window = self.context_limit(key, report.context_window);
+        report.context_window = self.config.context_limits.limit(key.harness(), report.context_window);
         Ok(report)
-    }
-
-    /// How full a session gets, whose window is `known` from its transcript or the catalog.
-    fn context_limit(&self, key: &SessionKey, known: Option<u64>) -> Option<u64> {
-        match key {
-            SessionKey::Claude { .. } => self.config.claude_limits.limit(known),
-            SessionKey::Codex { .. } | SessionKey::Agy { .. } => known,
-        }
     }
 
     pub fn search(
@@ -220,7 +214,7 @@ impl CtxApp {
         }
         let spec = inputs.model.as_deref().and_then(|m| self.catalog.lookup(m));
         let known = inputs.context_window.or_else(|| spec.map(|s| s.context_window));
-        let context_window = self.context_limit(key, known);
+        let context_window = self.config.context_limits.limit(key.harness(), known);
         let estimated_cost_usd = spec.map(|s| s.estimate_cost_usd(inputs.cumulative_usage));
         let elapsed_secs = self.clock.now_unix_secs().saturating_sub(inputs.started_at);
         let snap = MeterSnapshot {
@@ -362,9 +356,9 @@ mod tests {
             claude_config_dir: tmp.path().join("claude"),
             codex_home: tmp.path().join("codex"),
             agy_data_dir: tmp.path().join("agy"),
-            claude_limits: ClaudeLimits {
-                unknown_model_window: Some(262_144),
-                compact_window: None,
+            context_limits: ContextLimits {
+                claude_unknown_model_window: Some(262_144),
+                ..Default::default()
             },
             limits: PolicyLimits::default(),
         };

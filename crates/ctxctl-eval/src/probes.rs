@@ -175,7 +175,12 @@ fn build_stage1_injection(trail: &ArtifactTrail, cutoff_seq: EventSeq) -> String
     let mut out = String::from("[ctxctl post-compaction state]\n");
     if !trail.entries.is_empty() {
         out.push_str("Session Artifact Trail (tool effects from this session only):\n");
-        for line in trail.render_lines(40, 10, 5) {
+        let limits = PolicyLimits::default();
+        for line in trail.render_within(
+            limits.post_compact_max_bytes,
+            limits.post_compact_max_reads,
+            limits.post_compact_max_execs,
+        ) {
             out.push_str(&line);
             out.push('\n');
         }

@@ -204,23 +204,22 @@ pub struct ArtifactTrail {
 }
 
 impl ArtifactTrail {
-    /// Pure session-scoped fold deduplicating repeated touches of the same path/command
-    /// and upgrading `Attempted` -> `Confirmed` when any confirmation succeeded.
+    /// Pure session-scoped fold, ordered by most recent touch. Each file changed, file read and
+    /// command gets one entry: a `Confirmed` effect wins over an attempt, then `Create` over `Edit`.
     pub fn fold(effects: impl IntoIterator<Item = ToolEffect>) -> Self {
         let mut entries: Vec<ToolEffect> = Vec::new();
         for eff in effects {
-            if let Some(existing) = entries.iter_mut().find(|e| same_effect_target(e, &eff)) {
-                if effect_status(&eff) == EffectStatus::Confirmed {
-                    set_effect_status(existing, EffectStatus::Confirmed);
-                }
-            } else {
-                entries.push(eff);
-            }
+            let earlier = entries.iter().rposition(|e| same_effect_target(e, &eff));
+            let entry = match earlier.map(|at| entries.remove(at)) {
+                Some(earlier) if effect_rank(&earlier) > effect_rank(&eff) => earlier,
+                _ => eff,
+            };
+            entries.push(entry);
         }
         Self { entries }
     }
 
-    /// Return a mutation-prioritized bounded trail (Create/Edit first, then recent Reads and Execs)
+    /// Return a mutation-prioritized trail of the latest effects (Create/Edit first, then Reads and Execs)
     /// so neither checkpoints nor `context_inspect(detail="trail")` blow up tool-output limits.
     pub fn bounded(&self, max_mutations: usize, max_reads: usize, max_execs: usize) -> (Self, TrailOmitted) {
         let mut mutations = Vec::new();
@@ -240,15 +239,33 @@ impl ArtifactTrail {
             execs: execs.len().saturating_sub(max_execs),
         };
 
-        let mut kept = Vec::new();
-        // Keep earliest+latest mutations up to cap? Keep chronological slice up to `max_mutations`.
-        kept.extend(mutations.into_iter().take(max_mutations));
-        let read_skip = reads.len().saturating_sub(max_reads);
-        kept.extend(reads.into_iter().skip(read_skip));
-        let exec_skip = execs.len().saturating_sub(max_execs);
-        kept.extend(execs.into_iter().skip(exec_skip));
+        let entries = mutations
+            .into_iter()
+            .skip(omitted.mutations)
+            .chain(reads.into_iter().skip(omitted.reads))
+            .chain(execs.into_iter().skip(omitted.execs))
+            .collect();
 
-        (Self { entries: kept }, omitted)
+        (Self { entries }, omitted)
+    }
+
+    /// Render as many of the latest file changes as fit in `max_bytes` alongside the latest reads and execs.
+    pub fn render_within(&self, max_bytes: usize, max_reads: usize, max_execs: usize) -> Vec<String> {
+        let line_bytes = |line: &str| line.len() + 1;
+        let without_mutations = self.render_lines(0, max_reads, max_execs);
+        let mut left = max_bytes.saturating_sub(without_mutations.iter().map(|l| line_bytes(l)).sum());
+        let fitting = self
+            .entries
+            .iter()
+            .rev()
+            .filter(|eff| eff.is_mutation())
+            .take_while(|eff| {
+                let rest = left.checked_sub(line_bytes(&render_bullet(eff)));
+                left = rest.unwrap_or(0);
+                rest.is_some()
+            })
+            .count();
+        self.render_lines(fitting, max_reads, max_execs)
     }
 
     /// Canonical markdown bullet rendering shared by post-compaction injection and eval checkpoints.
@@ -261,25 +278,25 @@ impl ArtifactTrail {
         for eff in &bounded.entries {
             if !eff.is_mutation() && !emitted_mut_note && omitted.mutations > 0 {
                 lines.push(format!(
-                    "- (+{} more edited/created files in archive)",
+                    "- (+{} earlier edited/created files in archive)",
                     omitted.mutations
                 ));
                 emitted_mut_note = true;
             }
             if matches!(eff, ToolEffect::Exec { .. }) && !emitted_read_note && omitted.reads > 0 {
-                lines.push(format!("- (+{} more read files in archive)", omitted.reads));
+                lines.push(format!("- (+{} earlier read files in archive)", omitted.reads));
                 emitted_read_note = true;
             }
-            lines.push(format!("- {}", eff.render_line()));
+            lines.push(render_bullet(eff));
         }
         if !emitted_mut_note && omitted.mutations > 0 {
             lines.push(format!(
-                "- (+{} more edited/created files in archive)",
+                "- (+{} earlier edited/created files in archive)",
                 omitted.mutations
             ));
         }
         if !emitted_read_note && omitted.reads > 0 {
-            lines.push(format!("- (+{} more read files in archive)", omitted.reads));
+            lines.push(format!("- (+{} earlier read files in archive)", omitted.reads));
         }
         if omitted.execs > 0 {
             lines.push(format!("- (+{} earlier exec commands in archive)", omitted.execs));
@@ -288,32 +305,31 @@ impl ArtifactTrail {
     }
 }
 
+fn render_bullet(eff: &ToolEffect) -> String {
+    format!("- {}", eff.render_line())
+}
+
 fn same_effect_target(a: &ToolEffect, b: &ToolEffect) -> bool {
     match (a, b) {
-        (ToolEffect::Read { path: p1, .. }, ToolEffect::Read { path: p2, .. }) => p1 == p2,
-        (ToolEffect::Edit { path: p1, .. }, ToolEffect::Edit { path: p2, .. }) => p1 == p2,
-        (ToolEffect::Create { path: p1, .. }, ToolEffect::Create { path: p2, .. }) => p1 == p2,
+        (
+            ToolEffect::Edit { path: p1, .. } | ToolEffect::Create { path: p1, .. },
+            ToolEffect::Edit { path: p2, .. } | ToolEffect::Create { path: p2, .. },
+        )
+        | (ToolEffect::Read { path: p1, .. }, ToolEffect::Read { path: p2, .. }) => p1 == p2,
         (ToolEffect::Exec { summary: s1, .. }, ToolEffect::Exec { summary: s2, .. }) => s1 == s2,
         _ => false,
     }
 }
 
-fn effect_status(eff: &ToolEffect) -> EffectStatus {
-    match eff {
-        ToolEffect::Read { status, .. }
-        | ToolEffect::Edit { status, .. }
-        | ToolEffect::Create { status, .. }
-        | ToolEffect::Exec { status, .. } => *status,
-    }
-}
-
-fn set_effect_status(eff: &mut ToolEffect, new_status: EffectStatus) {
-    match eff {
-        ToolEffect::Read { status, .. }
-        | ToolEffect::Edit { status, .. }
-        | ToolEffect::Create { status, .. }
-        | ToolEffect::Exec { status, .. } => *status = new_status,
-    }
+fn effect_rank(eff: &ToolEffect) -> (bool, bool) {
+    let (ToolEffect::Read { status, .. }
+    | ToolEffect::Edit { status, .. }
+    | ToolEffect::Create { status, .. }
+    | ToolEffect::Exec { status, .. }) = eff;
+    (
+        *status == EffectStatus::Confirmed,
+        matches!(eff, ToolEffect::Create { .. }),
+    )
 }
 
 /// Timestamped git observation of a shared working tree (never attributed to a single session).
@@ -373,6 +389,9 @@ pub struct PolicyLimits {
     pub snippet_radius_chars: usize,
     pub default_read_max_chars: usize,
     pub checkpoint_max_chars: usize,
+    pub post_compact_max_bytes: usize,
+    pub post_compact_max_reads: usize,
+    pub post_compact_max_execs: usize,
 }
 
 impl Default for PolicyLimits {
@@ -386,6 +405,11 @@ impl Default for PolicyLimits {
             default_read_max_chars: 4_000,
             // Kept below Claude Code's 50,000-character spill-to-file threshold.
             checkpoint_max_chars: 40_000,
+            // Above 10,000 characters (Claude Code) or 2,500 tokens at 4 bytes each (Codex),
+            // hook output goes to a file and the agent sees only a preview.
+            post_compact_max_bytes: 9_500,
+            post_compact_max_reads: 10,
+            post_compact_max_execs: 5,
         }
     }
 }
@@ -445,6 +469,78 @@ mod tests {
             },
         ]);
         assert_eq!(trail.entries.len(), 2);
+    }
+
+    #[test]
+    fn a_full_trail_keeps_the_files_touched_last() {
+        let edit = |path: &str, status| ToolEffect::Edit {
+            path: path.into(),
+            status,
+        };
+        let trail = ArtifactTrail::fold([
+            edit("reworked.rs", EffectStatus::Confirmed),
+            edit("old.rs", EffectStatus::Confirmed),
+            edit("recent.rs", EffectStatus::Confirmed),
+            edit("reworked.rs", EffectStatus::Attempted),
+        ]);
+
+        let (bounded, omitted) = trail.bounded(2, 0, 0);
+
+        assert_eq!(
+            bounded.entries,
+            [
+                edit("recent.rs", EffectStatus::Confirmed),
+                edit("reworked.rs", EffectStatus::Confirmed),
+            ]
+        );
+        assert_eq!(omitted.mutations, 1);
+    }
+
+    #[test]
+    fn a_changed_file_has_one_entry_that_says_what_happened_to_it() {
+        let create = |status| ToolEffect::Create {
+            path: "a.rs".into(),
+            status,
+        };
+        let edit = |status| ToolEffect::Edit {
+            path: "a.rs".into(),
+            status,
+        };
+        use EffectStatus::{Attempted, Confirmed};
+
+        let cases = [
+            ([create(Confirmed), edit(Confirmed)], create(Confirmed)),
+            ([create(Attempted), edit(Confirmed)], edit(Confirmed)),
+            ([edit(Confirmed), create(Attempted)], edit(Confirmed)),
+        ];
+        for (effects, entry) in cases {
+            assert_eq!(ArtifactTrail::fold(effects).entries, [entry]);
+        }
+    }
+
+    #[test]
+    fn a_byte_budget_drops_the_earliest_changes_first() {
+        let edit = |i: usize| ToolEffect::Edit {
+            path: format!("src/é{i:03}.rs"),
+            status: EffectStatus::Confirmed,
+        };
+        let read = ToolEffect::Read {
+            path: "README.md".into(),
+            status: EffectStatus::Confirmed,
+        };
+        let trail = ArtifactTrail::fold((0..100).map(edit).chain([read.clone()]));
+        let all = trail.render_lines(usize::MAX, 10, 5);
+        let bytes = |lines: &[String]| lines.iter().map(|l| l.len() + 1).sum::<usize>();
+
+        assert_eq!(trail.render_within(bytes(&all) + 100, 10, 5), all);
+
+        let budget = 1_000;
+        let lines = trail.render_within(budget, 10, 5);
+        assert!(bytes(&lines) <= budget);
+        assert!(lines.contains(&render_bullet(&edit(99))));
+        assert!(!lines.contains(&render_bullet(&edit(0))));
+        assert!(lines.contains(&render_bullet(&read)));
+        assert!(lines.iter().any(|l| l.contains("earlier edited/created files")));
     }
 
     #[test]

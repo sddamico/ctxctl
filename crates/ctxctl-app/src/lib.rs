@@ -245,22 +245,30 @@ impl CtxApp {
             None => self.store.latest_workspace_snapshot(key, None)?,
         };
 
-        let mut lines = Vec::new();
-        lines.push("[ctxctl post-compaction state]".to_string());
-        if !trail.entries.is_empty() {
-            lines.push("Session Artifact Trail (tool effects from this session only):".to_string());
-            lines.extend(trail.render_lines(40, 10, 5));
-        }
+        let mut footer = Vec::new();
         if let Some(snap) = ws {
-            lines.push(format!(
+            footer.push(format!(
                 "Workspace Snapshot (shared checkout, not attributed to this session): {}",
                 format_workspace(&snap)
             ));
         }
-        lines.push(
+        footer.push(
             "Earlier turns remain searchable in your session archive — use context_search and context_read instead of guessing."
                 .to_string(),
         );
+
+        let mut lines = vec!["[ctxctl post-compaction state]".to_string()];
+        if !trail.entries.is_empty() {
+            lines.push("Session Artifact Trail (tool effects from this session only):".to_string());
+            let limits = self.config.limits;
+            let used: usize = lines.iter().chain(&footer).map(|l| l.len() + 1).sum();
+            lines.extend(trail.render_within(
+                limits.post_compact_max_bytes.saturating_sub(used),
+                limits.post_compact_max_reads,
+                limits.post_compact_max_execs,
+            ));
+        }
+        lines.extend(footer);
         Ok(lines.join("\n"))
     }
 

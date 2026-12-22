@@ -8,7 +8,7 @@
 
 **Tool Effect**: a harness-neutral workspace action extracted from a tool call and its correlated result (`Read`, `Edit`, `Create`, `Exec`), marked `Attempted` or `Confirmed`. Harness tool schemas stop inside `ctxctl-transcript`.
 
-**Artifact Trail**: the pure session-scoped fold of this session's `ToolEffect`s up to a `ReadCutoff`. Never merged with working-tree-global git state.
+**Artifact Trail**: the pure session-scoped fold of this session's `ToolEffect`s up to a `ReadCutoff`, one entry per changed file, read file or command, ordered by most recent touch. When it is capped, the earliest entries are left out. Never merged with working-tree-global git state.
 
 **Workspace Snapshot**: a timestamped git observation of a working tree (`Clean`, `Dirty`, `Detached`, `OperationInProgress`, `NotARepo`, `Unavailable`), labeled as shared checkout state and never attributed to one session. Captured at `SessionStart` on Claude Code and Codex, and at `PreCompact` on Claude Code.
 

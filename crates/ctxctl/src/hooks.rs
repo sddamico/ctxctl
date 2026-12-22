@@ -283,7 +283,7 @@ mod tests {
             claude_config_dir: tmp.path().join("claude"),
             codex_home: tmp.path().join("codex"),
             agy_data_dir: tmp.path().join("agy"),
-            claude_unknown_model_window: None,
+            claude_limits: Default::default(),
             limits: PolicyLimits::default(),
         };
         let app = CtxApp::open(cfg, Arc::new(FixedClock(1_700_000_000))).unwrap();

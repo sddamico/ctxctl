@@ -16,7 +16,7 @@ use ctxctl_store::{ArchiveStore, IngestOutcome, SessionRecord, StoreError};
 use serde_json::Value;
 use thiserror::Error;
 
-pub use config::AppConfig;
+pub use config::{AppConfig, ClaudeLimits};
 
 #[derive(Debug, Error)]
 pub enum AppError {
@@ -164,16 +164,15 @@ impl CtxApp {
         self.store.ingest_session(key, transcript_path, self.clock.as_ref())?;
         let lim = limit.unwrap_or(self.config.limits.default_inspect_limit);
         let mut report = self.store.inspect(key, detail, lim, cutoff, &self.catalog)?;
-        report.context_window = report.context_window.or_else(|| self.unknown_model_window(key));
+        report.context_window = self.context_limit(key, report.context_window);
         Ok(report)
     }
 
-    /// The window of a session whose transcript doesn't state one and whose model
-    /// isn't in the catalog.
-    fn unknown_model_window(&self, key: &SessionKey) -> Option<u64> {
+    /// How full a session gets, whose window is `known` from its transcript or the catalog.
+    fn context_limit(&self, key: &SessionKey, known: Option<u64>) -> Option<u64> {
         match key {
-            SessionKey::Claude { .. } => self.config.claude_unknown_model_window,
-            SessionKey::Codex { .. } | SessionKey::Agy { .. } => None,
+            SessionKey::Claude { .. } => self.config.claude_limits.limit(known),
+            SessionKey::Codex { .. } | SessionKey::Agy { .. } => known,
         }
     }
 
@@ -220,10 +219,8 @@ impl CtxApp {
             return Ok(None);
         }
         let spec = inputs.model.as_deref().and_then(|m| self.catalog.lookup(m));
-        let context_window = inputs
-            .context_window
-            .or_else(|| spec.map(|s| s.context_window))
-            .or_else(|| self.unknown_model_window(key));
+        let known = inputs.context_window.or_else(|| spec.map(|s| s.context_window));
+        let context_window = self.context_limit(key, known);
         let estimated_cost_usd = spec.map(|s| s.estimate_cost_usd(inputs.cumulative_usage));
         let elapsed_secs = self.clock.now_unix_secs().saturating_sub(inputs.started_at);
         let snap = MeterSnapshot {
@@ -365,7 +362,10 @@ mod tests {
             claude_config_dir: tmp.path().join("claude"),
             codex_home: tmp.path().join("codex"),
             agy_data_dir: tmp.path().join("agy"),
-            claude_unknown_model_window: Some(262_144),
+            claude_limits: ClaudeLimits {
+                unknown_model_window: Some(262_144),
+                compact_window: None,
+            },
             limits: PolicyLimits::default(),
         };
         CtxApp::open(cfg, Arc::new(FixedClock(now))).unwrap()

@@ -34,7 +34,7 @@ Every retrieved snippet and event slice is redacted on read and wrapped in `<arc
 
 #### Claude Code
 
-`PreToolUse` binds `tool_use_id -> (session_id, agent_id, transcript_path)` so concurrent sessions and in-process teammates sharing one `cwd` stay isolated. `PostToolBatch` and `UserPromptSubmit` emit the `[ctx]` meter at most once per turn, and `PreCompact` plus `SessionStart` (`compact` / `clear`) inject the session's confirmed `ArtifactTrail`, `WorkspaceSnapshot`, and archive lookup pointer.
+`PreToolUse` binds `tool_use_id -> (session_id, agent_id, transcript_path)` so concurrent sessions and in-process teammates sharing one `cwd` stay isolated. `PostToolBatch` and `UserPromptSubmit` emit the `[ctx]` meter at most once per turn. For a model that `ctxctl` doesn't know, such as a gateway alias or a local model, the meter shows the window that `CLAUDE_CODE_MAX_CONTEXT_TOKENS` declares. `PreCompact` plus `SessionStart` (`compact` / `clear`) inject the session's confirmed `ArtifactTrail`, `WorkspaceSnapshot`, and archive lookup pointer.
 
 #### Codex
 
@@ -60,7 +60,7 @@ With [mise](https://mise.jdx.dev/) (prebuilt release binaries for macOS and Linu
 
 ```toml
 # ~/.config/mise/config.toml
-"github:sddamico/ctxctl" = "0.1.3"
+"github:sddamico/ctxctl" = "0.1.4"
 ```
 
 Or from source with Cargo:

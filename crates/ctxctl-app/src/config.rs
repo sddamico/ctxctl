@@ -10,6 +10,9 @@ pub struct AppConfig {
     pub claude_config_dir: PathBuf,
     pub codex_home: PathBuf,
     pub agy_data_dir: PathBuf,
+    /// The window that Claude Code assumes for a model it doesn't recognize, such as a
+    /// gateway alias or a local model.
+    pub claude_unknown_model_window: Option<u64>,
     pub limits: PolicyLimits,
 }
 
@@ -44,11 +47,17 @@ impl AppConfig {
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".gemini/antigravity-cli"));
 
+        let claude_unknown_model_window = env::var("CLAUDE_CODE_MAX_CONTEXT_TOKENS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .filter(|&tokens| tokens > 0);
+
         Self {
             state_dir,
             claude_config_dir,
             codex_home,
             agy_data_dir,
+            claude_unknown_model_window,
             limits: PolicyLimits::default(),
         }
     }

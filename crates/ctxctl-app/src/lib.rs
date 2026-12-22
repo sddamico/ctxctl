@@ -163,7 +163,18 @@ impl CtxApp {
     ) -> Result<InspectReport, AppError> {
         self.store.ingest_session(key, transcript_path, self.clock.as_ref())?;
         let lim = limit.unwrap_or(self.config.limits.default_inspect_limit);
-        Ok(self.store.inspect(key, detail, lim, cutoff, &self.catalog)?)
+        let mut report = self.store.inspect(key, detail, lim, cutoff, &self.catalog)?;
+        report.context_window = report.context_window.or_else(|| self.unknown_model_window(key));
+        Ok(report)
+    }
+
+    /// The window of a session whose transcript doesn't state one and whose model
+    /// isn't in the catalog.
+    fn unknown_model_window(&self, key: &SessionKey) -> Option<u64> {
+        match key {
+            SessionKey::Claude { .. } => self.config.claude_unknown_model_window,
+            SessionKey::Codex { .. } | SessionKey::Agy { .. } => None,
+        }
     }
 
     pub fn search(
@@ -209,7 +220,10 @@ impl CtxApp {
             return Ok(None);
         }
         let spec = inputs.model.as_deref().and_then(|m| self.catalog.lookup(m));
-        let context_window = inputs.context_window.or_else(|| spec.map(|s| s.context_window));
+        let context_window = inputs
+            .context_window
+            .or_else(|| spec.map(|s| s.context_window))
+            .or_else(|| self.unknown_model_window(key));
         let estimated_cost_usd = spec.map(|s| s.estimate_cost_usd(inputs.cumulative_usage));
         let elapsed_secs = self.clock.now_unix_secs().saturating_sub(inputs.started_at);
         let snap = MeterSnapshot {
@@ -351,9 +365,40 @@ mod tests {
             claude_config_dir: tmp.path().join("claude"),
             codex_home: tmp.path().join("codex"),
             agy_data_dir: tmp.path().join("agy"),
+            claude_unknown_model_window: Some(262_144),
             limits: PolicyLimits::default(),
         };
         CtxApp::open(cfg, Arc::new(FixedClock(now))).unwrap()
+    }
+
+    #[test]
+    fn only_models_that_claude_code_does_not_recognize_take_its_declared_window() {
+        let tmp = TempDir::new().unwrap();
+        let app = make_app(&tmp, 1_700_000_000);
+        for (model, window) in [("local", 262_144), ("claude-opus-5-6", 1_000_000)] {
+            let path = tmp.path().join(format!("{model}.jsonl"));
+            let turn = json!({
+                "type": "assistant",
+                "message": {
+                    "role": "assistant",
+                    "model": model,
+                    "content": [{"type": "text", "text": "done"}],
+                    "usage": {"input_tokens": 26_214, "output_tokens": 5}
+                }
+            });
+            fs::write(&path, format!("{turn}\n")).unwrap();
+            let key = SessionKey::Claude {
+                session_id: model.into(),
+                agent_id: None,
+            };
+            let line = app.emit_meter_if_new_turn(&key, &path).unwrap().unwrap();
+            let report = app
+                .inspect(&key, &path, InspectDetail::Summary, None, ReadCutoff::Live)
+                .unwrap();
+            assert_eq!(report.context_window, Some(window));
+            let percent = 26_214 * 100 / window;
+            assert!(line.contains(&format!("({percent}%)")), "{line}");
+        }
     }
 
     #[test]

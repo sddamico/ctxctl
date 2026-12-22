@@ -1,8 +1,6 @@
 # Glossary
 
-**Session**: one live conversation stream in a harness, identified by a `SessionKey` (`(session_id, optional agent_id)` on Claude Code, `thread_id` on Codex, `conversation_id` on Antigravity `agy`). Subagents are distinct sessions with isolated archive databases.
-
-**Mode**: the operating mode of `ctxctl` — `ProxyFree` (Stage 1: in-place transcript indexing, lookup tools, pure session trail, hooks) or `ResetProxy` (Stage 2, eval-gated: opt-in `claude-ctx` wrapper running a cloud-only stateless full-reset proxy). "Tier" refers exclusively to evaluations (`Tier 0a/0b/1/2`).
+**Session**: one live conversation stream in a harness, identified by a `SessionKey` (`(session_id, optional agent_id)` on Claude Code, `thread_id` on Codex, `conversation_id` on Antigravity `agy`). Subagents are distinct sessions with their own archive databases.
 
 **Source Event**: an immutable, ordered record (`EventSeq(u64)`) parsed from a harness transcript carrying `Provenance`, `EventPayload`, and optional normalized `ToolEffect`s.
 
@@ -12,7 +10,7 @@
 
 **Artifact Trail**: the pure session-scoped fold of this session's `ToolEffect`s up to a `ReadCutoff`. Never merged with working-tree-global git state.
 
-**Workspace Snapshot**: a timestamped git observation of a working tree (`Clean`, `Dirty`, `Detached`, `OperationInProgress`, `NotARepo`, `Unavailable`), explicitly labeled as shared checkout state not attributed to a single session, captured at `SessionStart` and `PreCompact`.
+**Workspace Snapshot**: a timestamped git observation of a working tree (`Clean`, `Dirty`, `Detached`, `OperationInProgress`, `NotARepo`, `Unavailable`), labeled as shared checkout state and never attributed to one session. Captured at `SessionStart` on Claude Code and Codex, and at `PreCompact` on Claude Code.
 
 **Archive**: `registry.db` (sessions, per-call bindings, workspace snapshots) plus per-session `sessions/<key>.db` (`0600`) holding contentless word + trigram FTS5 indexes over `RedactedText` and `IngestState` metadata.
 
@@ -24,14 +22,20 @@
 
 **Compaction Generation**: the transcript-derived count of compaction boundaries observed in a session.
 
-**Usage Snapshot**: normalized per-harness token accounting (`context_tokens`, `input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens`). Claude Code is additive (`input + cache_creation + cache_read`); Codex `input_tokens` already includes cached tokens; `agy` is verified empirically in Phase 0.
+**Usage Snapshot**: normalized per-harness token accounting (`context_tokens`, `input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens`). Claude Code is additive (`input + cache_creation + cache_read`), and so is `agy` (`input + cache_read`). Codex `input_tokens` already includes cached tokens.
 
-**Meter**: the 1-line factual telemetry line emitted through each harness's supported channel (`PostToolBatch` + `UserPromptSubmit` on Claude Code, `UserPromptSubmit` on Codex, off by default / opt-in `PreInvocation` at `invocationNum == 0` on `agy`).
+**Meter**: the one-line `[ctx]` telemetry emitted at most once per turn through each harness's hook: `PostToolBatch` and `UserPromptSubmit` on Claude Code, `UserPromptSubmit` on Codex, and `PreInvocation` at `invocationNum == 0` on `agy` (`CTXCTL_AGY_METER=0` turns it off). It states facts and never advises compacting.
 
-**Checkpoint** *(Stage 2)*: the self-contained replacement payload compiled by `clear_context` MCP (`handoff` + cumulative `ArtifactTrail` + cumulative `Human` quotes + `cite_ids` + archive lookup footer, hard-capped at ≤ 40,000 characters) and returned as `Committed { schema, checkpoint, archive_range }` or `Rejected(CheckpointError)`.
+**Context Window**: the most tokens a model accepts, read from the transcript or the `ModelCatalog`. For a Claude Code model that neither knows, it is `CLAUDE_CODE_MAX_CONTEXT_TOKENS`.
 
-**Projection** *(Stage 2)*: the outbound `messages[]` array produced by pure `project()` from incoming `messages[]` alone, preserving leading `CLAUDE.md` reminder blocks and pre-reset `role: "system"` turns and enforcing ≤ 4 `cache_control` breakpoints.
+**Compaction Limit**: how full a session gets before its harness compacts it, as set by the user in that harness (`ContextLimits`). The meter and `context_inspect` measure against this or the context window, whichever is smaller.
+
+**Checkpoint**: a self-contained replacement for a session's history (handoff, `ArtifactTrail`, `Human` quotes, cited events and an archive pointer, at most 40,000 characters), compiled by `build_checkpoint`. Only the `clear-*` arms of `ctxctl-eval` use it; `ctxctl` never replaces a live session's history. As a `Provenance`, it marks a checkpoint found in a transcript.
 
 **Replay Window**: a frozen pre-compaction history cut off strictly at `t_cut` for Tier 1 memory-retention evaluation.
 
 **Probe**: a ground-truth question derived strictly from events before `t_cut`, evaluated in an isolated single-turn conversation with `ReadCutoff::At(t_cut)` enforced on every retrieval path.
+
+**Replay Arm**: one of the four setups compared on every probe: `native-compact`, `native+lookup`, `clear-no-lookup` and `clear+lookup`.
+
+**Stage 1 / Stage 2**: names the evals use for the two designs they compared. Stage 1 is native compaction plus archive lookup, which is what `ctxctl` ships. Stage 2 replaced compaction with a full reset through a proxy (`claude-ctx`, `clear_context`); it failed its gate and was not built.

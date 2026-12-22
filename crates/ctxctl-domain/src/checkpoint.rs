@@ -32,7 +32,7 @@ pub struct CheckpointInput {
     pub workspace_snapshot: Option<WorkspaceSnapshot>,
 }
 
-/// Sealed Stage 2 commit contract shared between `ctxctl-eval` (Phase 2) and `ctxctl-proxy` (Phase 3).
+/// Result of compiling a checkpoint for the `clear-*` arms of `ctxctl-eval`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum CheckpointOutcome {

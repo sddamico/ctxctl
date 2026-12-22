@@ -35,14 +35,6 @@ impl Harness {
     }
 }
 
-/// Operating mode of ctxctl. "Tier" is reserved exclusively for evaluations.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    ProxyFree,
-    ResetProxy,
-}
-
 /// Globally unique session identifier scoped by harness.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SessionKey {
@@ -259,8 +251,7 @@ impl ArtifactTrail {
         (Self { entries: kept }, omitted)
     }
 
-    /// Canonical markdown bullet rendering shared by Stage 1 post-compaction injection,
-    /// Stage 2 checkpoints, and `ctxctl-eval`.
+    /// Canonical markdown bullet rendering shared by post-compaction injection and eval checkpoints.
     pub fn render_lines(&self, max_mutations: usize, max_reads: usize, max_execs: usize) -> Vec<String> {
         let (bounded, omitted) = self.bounded(max_mutations, max_reads, max_execs);
         let mut lines = Vec::new();
@@ -435,10 +426,6 @@ pub enum ReadError {
 pub enum CheckpointError {
     #[error("checkpoint size {projected_chars} chars exceeds hard limit {max_chars} chars")]
     BudgetExceeded { projected_chars: usize, max_chars: usize },
-    #[error("transcript archive is lagging behind the current tool call")]
-    ArchiveLagging,
-    #[error("clear_context must be the sole tool call in its turn")]
-    ParallelSiblingsNotAllowed,
 }
 
 #[cfg(test)]

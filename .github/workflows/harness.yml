@@ -1,0 +1,24 @@
+name: Harness tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # A harness release can change its tools or transcripts without any change here.
+  schedule:
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install --no-self-update
+      - run: cargo test --locked -p ctxctl --test harness --no-run
+      - uses: jdx/mise-action@v5
+        with:
+          install: false
+      - name: Run against the latest Claude Code, Codex and Antigravity
+        run: >
+          mise exec claude@latest codex@latest agy@latest --
+          sh -c 'claude --version; codex --version; agy --version;
+          exec cargo test --locked -p ctxctl --test harness -- --ignored'

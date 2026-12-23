@@ -1,7 +1,11 @@
-use ctxctl_domain::{EffectStatus, EventPayload, Provenance, ToolEffect, UsageSnapshot};
+use ctxctl_domain::{EffectStatus, EventPayload, Provenance, ReplyUsage, ToolEffect, UsageSnapshot};
 use serde_json::Value;
 
 use crate::{ParseError, ParsedEvent, ToolConfirmation};
+
+/// Model name on the rows Claude Code writes for tools that ran inside its `REPL`. No model replied,
+/// and their usage is all zeros.
+const SYNTHETIC_MODEL: &str = "<synthetic>";
 
 const SKIPPED_TYPES: &[&str] = &[
     "data-flow-records",
@@ -204,17 +208,30 @@ fn parse_assistant(obj: &serde_json::Map<String, Value>) -> Result<Option<Parsed
     let Some(msg) = obj.get("message").and_then(Value::as_object) else {
         return Ok(None);
     };
-    let model = msg.get("model").and_then(Value::as_str).map(str::to_string);
-    let usage = msg.get("usage").and_then(Value::as_object).map(|u| {
-        UsageSnapshot::from_claude(
-            u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0),
-            u.get("cache_creation_input_tokens")
-                .and_then(Value::as_u64)
-                .unwrap_or(0),
-            u.get("cache_read_input_tokens").and_then(Value::as_u64).unwrap_or(0),
-            u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0),
-        )
-    });
+    let model = msg
+        .get("model")
+        .and_then(Value::as_str)
+        .filter(|m| *m != SYNTHETIC_MODEL)
+        .map(str::to_string);
+    // Each content block gets its own row, and every one repeats the message's ID and usage.
+    let reply_id = msg.get("id").or_else(|| obj.get("uuid")).and_then(Value::as_str);
+    let usage = msg
+        .get("usage")
+        .and_then(Value::as_object)
+        .zip(reply_id)
+        .filter(|_| model.is_some())
+        .map(|(u, reply_id)| {
+            let tokens = |field: &str| u.get(field).and_then(Value::as_u64).unwrap_or(0);
+            ReplyUsage {
+                reply_id: reply_id.to_string(),
+                usage: UsageSnapshot::from_claude(
+                    tokens("input_tokens"),
+                    tokens("cache_creation_input_tokens"),
+                    tokens("cache_read_input_tokens"),
+                    tokens("output_tokens"),
+                ),
+            }
+        });
 
     let mut texts = Vec::new();
     let mut tool_call_ids = Vec::new();

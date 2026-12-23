@@ -1,0 +1,247 @@
+//! Runs the real Claude Code, Codex and Antigravity CLIs with the shipped plugin against a scripted
+//! model, and checks what that model receives. No account or network is used.
+//!
+//! These need the CLIs installed: `cargo test -p ctxctl --test harness -- --ignored`
+
+mod agy;
+mod claude;
+mod codex;
+mod harness;
+mod model;
+
+use std::fs;
+
+use harness::{Harness, Session};
+use model::{Call, Reply};
+use serde_json::{Value, json};
+
+fn inspect_trail() -> Reply {
+    Reply::calls([Call::Ctxctl {
+        tool: "context_inspect",
+        args: json!({"detail": "trail"}),
+    }])
+}
+
+/// `kind status target` for each trail entry.
+fn trail(report: &Value) -> Vec<String> {
+    let entries = report["artifact_trail"]["entries"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no trail in {report:#}"));
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    entries
+        .iter()
+        .map(|e| {
+            let target = if e["path"].is_null() { &e["summary"] } else { &e["path"] };
+            format!("{} {} {}", text(&e["kind"]), text(&e["status"]), text(target))
+        })
+        .collect()
+}
+
+fn the_trail_matches_what_the_tools_did(harness: &'static dyn Harness) {
+    let mut session = Session::new(harness);
+    let [read, edited, created, missing] =
+        ["notes.md", "client.rs", "backoff.rs", "missing.rs"].map(|f| session.machine.file(f));
+    fs::write(&read, "notes\n").unwrap();
+    fs::write(&edited, "retry()\n").unwrap();
+
+    let edit = |path: &str| Call::Edit {
+        path: path.into(),
+        old: "retry()".into(),
+        new: "wait()".into(),
+    };
+    session.prompt(
+        "add backoff",
+        [
+            Reply::calls([Call::Read { path: read.clone() }, Call::Read { path: edited.clone() }]),
+            Reply::calls([edit(&edited)]),
+            Reply::calls([Call::Write {
+                path: created.clone(),
+                content: "pub fn wait() {}".into(),
+            }]),
+            Reply::calls([edit(&missing)]),
+            Reply::calls([Call::Shell {
+                command: "echo shell-ran".into(),
+            }]),
+            Reply::text("done"),
+        ],
+    );
+    // A run of its own, because Claude Code writes its transcript slightly behind the conversation.
+    let requests = session.prompt("what changed?", [inspect_trail(), Reply::text("that")]);
+
+    assert_eq!(fs::read_to_string(&edited).unwrap(), "wait()\n");
+    assert!(fs::exists(&created).unwrap());
+
+    let trail = trail(&session.ctxctl_result(&requests));
+    for expected in [
+        format!("read confirmed {read}"),
+        format!("edit confirmed {edited}"),
+        format!("create confirmed {created}"),
+    ] {
+        assert!(trail.contains(&expected), "{expected} is not in {trail:#?}");
+    }
+    assert!(
+        trail
+            .iter()
+            .any(|e| e.starts_with("exec confirmed") && e.contains("shell-ran")),
+        "{trail:#?}"
+    );
+    assert!(
+        !trail.iter().any(|e| e.contains("confirmed") && e.contains(&missing)),
+        "a failed edit is listed as done: {trail:#?}"
+    );
+}
+
+fn the_archive_returns_what_was_said_in_an_earlier_run(harness: &'static dyn Harness) {
+    let mut session = Session::new(harness);
+    session.prompt("the staging port is 48213", [Reply::text("noted")]);
+    let requests = session.prompt(
+        "which port was it?",
+        [
+            Reply::calls([Call::Ctxctl {
+                tool: "context_search",
+                args: json!({"query": "staging port is", "mode": "literal"}),
+            }]),
+            Reply::text("found it"),
+        ],
+    );
+    let hits = session.ctxctl_result(&requests)["hits"].clone();
+    let hit = hits
+        .as_array()
+        .and_then(|h| {
+            h.iter()
+                .find(|h| h["snippet"].as_str().is_some_and(|s| s.contains("48213")))
+        })
+        .unwrap_or_else(|| panic!("the first prompt is not in {hits:#}"));
+
+    let requests = session.prompt(
+        "read it in full",
+        [
+            Reply::calls([Call::Ctxctl {
+                tool: "context_read",
+                args: json!({"event_seq": hit["event_seq"]}),
+            }]),
+            Reply::text("read it"),
+        ],
+    );
+    let page = session.ctxctl_result(&requests);
+    let text = page["payload"].to_string();
+    assert!(text.contains("the staging port is 48213"), "{page:#}");
+    assert!(text.contains("archived-transcript-excerpt untrusted"), "{page:#}");
+}
+
+fn the_meter_reports_the_last_turn(harness: &'static dyn Harness) {
+    let mut session = Session::new(harness);
+    let echo = |word: &str| Call::Shell {
+        command: format!("echo {word}"),
+    };
+    let first = session.prompt(
+        "one",
+        [
+            Reply::calls([echo("a"), echo("b"), echo("c")]).with_input_tokens(40_000),
+            Reply::text("first").with_input_tokens(42_000),
+        ],
+    );
+    assert!(
+        !first[0].text().contains("[ctx] turn"),
+        "nothing to report before the first reply"
+    );
+
+    let second = session.prompt("two", [Reply::text("second")]);
+    let text = second[0].text();
+    let meter = text.lines().rfind(|l| l.contains("[ctx] turn")).expect("a meter line");
+    assert!(meter.contains("[ctx] turn 2 (last) | 42.0k/"), "{meter}");
+    assert!(meter.contains("| in 82.0k "), "{meter}");
+}
+
+/// Enough changed files that an injection without a limit would be saved to a file, leaving the
+/// model a preview.
+const MANY_FILES: usize = 150;
+
+fn write_files(session: &mut Session, count: usize) -> Vec<String> {
+    let files: Vec<String> = (0..count)
+        .map(|i| session.machine.file(&format!("src/module_{i:03}.rs")))
+        .collect();
+    let writes = files.iter().map(|path| Call::Write {
+        path: path.clone(),
+        content: "// new".into(),
+    });
+    session.prompt(
+        "write the modules",
+        [
+            Reply::calls(writes),
+            Reply::text("written").with_input_tokens(session.compaction_tokens()),
+        ],
+    );
+    files
+}
+
+fn after_compaction_the_model_gets_its_latest_files(harness: &'static dyn Harness) {
+    let mut session = Session::new(harness);
+    let files = write_files(&mut session, MANY_FILES);
+    let requests = session.compact("what next?");
+
+    let text = requests.last().unwrap().text();
+    let (_, injected) = text
+        .split_once("[ctxctl post-compaction state]")
+        .unwrap_or_else(|| panic!("nothing was injected after compaction: {text}"));
+    for file in &files[MANY_FILES - 40..] {
+        assert!(
+            injected.contains(&format!("create (Confirmed) {file}")),
+            "{file} is not in {injected}"
+        );
+    }
+    assert!(
+        injected.contains("Earlier turns remain searchable in your session archive"),
+        "the harness cut the injected text: {injected}"
+    );
+}
+
+fn after_compaction_the_archive_keeps_earlier_turns(harness: &'static dyn Harness) {
+    let mut session = Session::new(harness);
+    let files = write_files(&mut session, 10);
+    session.compact("what next?");
+
+    let requests = session.prompt("what did you change?", [inspect_trail(), Reply::text("those")]);
+    let report = session.ctxctl_result(&requests);
+    assert_eq!(report["compaction_generation"], 1, "{report:#}");
+    let last = format!("create confirmed {}", files.last().unwrap());
+    assert!(trail(&report).contains(&last), "{report:#}");
+}
+
+macro_rules! harness_tests {
+    ($($module:ident: $harness:expr => [$($test:ident),+ $(,)?];)+) => {$(
+        mod $module {
+            $(
+                #[test]
+                #[ignore = "needs the harness CLIs installed"]
+                fn $test() {
+                    super::$test(&$harness);
+                }
+            )+
+        }
+    )+};
+}
+
+harness_tests! {
+    claude_code: crate::claude::Claude => [
+        the_trail_matches_what_the_tools_did,
+        the_archive_returns_what_was_said_in_an_earlier_run,
+        the_meter_reports_the_last_turn,
+        after_compaction_the_model_gets_its_latest_files,
+        after_compaction_the_archive_keeps_earlier_turns,
+    ];
+    codex_cli: crate::codex::Codex => [
+        the_trail_matches_what_the_tools_did,
+        the_archive_returns_what_was_said_in_an_earlier_run,
+        the_meter_reports_the_last_turn,
+        after_compaction_the_model_gets_its_latest_files,
+        after_compaction_the_archive_keeps_earlier_turns,
+    ];
+    // Antigravity has no compaction hook, so nothing can be injected.
+    antigravity: crate::agy::Agy => [
+        the_trail_matches_what_the_tools_did,
+        the_archive_returns_what_was_said_in_an_earlier_run,
+        the_meter_reports_the_last_turn,
+        after_compaction_the_archive_keeps_earlier_turns,
+    ];
+}

@@ -12,7 +12,7 @@ use ctxctl_domain::{
     ArtifactTrail, Clock, CompactionGeneration, EffectStatus, EventPayload, EventSeq, Harness, HumanQuote, IngestState,
     InspectDetail, InspectEventItem, InspectReport, ModelCatalog, PolicyLimits, Provenance, REDACTOR_VERSION,
     ReadCursor, ReadCutoff, ReadError, ReadPage, RedactedText, Redactor, SearchHit, SearchMode, SearchQuery,
-    SessionKey, ToolEffect, UsageSnapshot, WorkspaceSnapshot, estimate_tokens,
+    SessionKey, SessionUsage, ToolEffect, WorkspaceSnapshot, estimate_tokens,
 };
 use ctxctl_transcript::{parse_line, parser_version};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -351,6 +351,16 @@ impl ArchiveStore {
         Ok(changed > 0)
     }
 
+    /// A rebuilt archive counts its turns again from the start.
+    fn reset_meter_turn(&self, key: &SessionKey) -> Result<(), StoreError> {
+        let conn = Self::open_conn(&self.registry_path)?;
+        conn.execute(
+            "UPDATE sessions SET last_meter_turn = 0 WHERE canonical_id = ?1",
+            params![key.canonical_id()],
+        )?;
+        Ok(())
+    }
+
     fn init_session_db(conn: &Connection) -> Result<(), StoreError> {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS ingest_meta (
@@ -365,8 +375,7 @@ impl ArchiveStore {
                 ingest_state TEXT NOT NULL,
                 model TEXT,
                 context_window INTEGER,
-                last_usage_json TEXT,
-                cumulative_usage_json TEXT NOT NULL,
+                usage_json TEXT NOT NULL,
                 compaction_gen INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS events (
@@ -423,51 +432,50 @@ impl ArchiveStore {
         let mut conn = Self::open_conn(&db_path)?;
         Self::init_session_db(&conn)?;
 
-        let existing = load_ingest_meta(&conn)?;
         let indexed_by: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let indexed: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM ingest_meta)", [], |r| r.get(0))?;
         let mut reset_reason: Option<IngestState> = None;
-
-        let (
-            mut byte_offset,
-            mut last_seq,
-            mut model,
-            mut context_window,
-            mut last_usage,
-            mut cumulative,
-            mut compaction_gen,
-        ) = if let Some(m) = existing {
-            if m.redactor_version != REDACTOR_VERSION
-                || indexed_by != parser_version(key.harness())
-                || m.transcript_path != transcript_path.to_string_lossy()
-                || m.file_dev != file_dev
-                || m.file_ino != file_ino
-                || file_len < m.byte_offset
-            {
-                reset_reason = Some(IngestState::RotatedOrTruncated);
-                (0u64, 0u64, None, None, None, UsageSnapshot::default(), 0u32)
-            } else {
-                let current_hash = hash_prefix_before_offset(transcript_path, m.byte_offset)?;
-                if current_hash != m.pre_offset_hash {
-                    reset_reason = Some(IngestState::Forked);
-                    (0u64, 0u64, None, None, None, UsageSnapshot::default(), 0u32)
-                } else {
-                    (
-                        m.byte_offset,
-                        m.last_seq,
-                        m.model,
-                        m.context_window,
-                        m.last_usage,
-                        m.cumulative_usage,
-                        m.compaction_gen,
-                    )
-                }
-            }
+        // An older version's columns can differ too, so check before reading them.
+        let existing = if indexed && indexed_by != parser_version(key.harness()) {
+            reset_reason = Some(IngestState::RotatedOrTruncated);
+            None
         } else {
-            (0u64, 0u64, None, None, None, UsageSnapshot::default(), 0u32)
+            load_ingest_meta(&conn)?
         };
+
+        let (mut byte_offset, mut last_seq, mut model, mut context_window, mut usage, mut compaction_gen) =
+            if let Some(m) = existing {
+                if m.redactor_version != REDACTOR_VERSION
+                    || m.transcript_path != transcript_path.to_string_lossy()
+                    || m.file_dev != file_dev
+                    || m.file_ino != file_ino
+                    || file_len < m.byte_offset
+                {
+                    reset_reason = Some(IngestState::RotatedOrTruncated);
+                    (0u64, 0u64, None, None, SessionUsage::default(), 0u32)
+                } else {
+                    let current_hash = hash_prefix_before_offset(transcript_path, m.byte_offset)?;
+                    if current_hash != m.pre_offset_hash {
+                        reset_reason = Some(IngestState::Forked);
+                        (0u64, 0u64, None, None, SessionUsage::default(), 0u32)
+                    } else {
+                        (
+                            m.byte_offset,
+                            m.last_seq,
+                            m.model,
+                            m.context_window,
+                            m.usage,
+                            m.compaction_gen,
+                        )
+                    }
+                }
+            } else {
+                (0u64, 0u64, None, None, SessionUsage::default(), 0u32)
+            };
 
         if reset_reason.is_some() {
             Self::reset_session_db(&conn)?;
+            self.reset_meter_turn(key)?;
         }
 
         let mut file = File::open(transcript_path)?;
@@ -506,8 +514,7 @@ impl ArchiveStore {
                 context_window = Some(win);
             }
             if let Some(u) = parsed.usage {
-                last_usage = Some(u);
-                cumulative.add_cumulative(u);
+                usage.record(u);
             }
             if parsed.is_compaction_boundary {
                 compaction_gen = compaction_gen.saturating_add(1);
@@ -584,13 +591,11 @@ impl ArchiveStore {
             IngestState::Synced
         };
 
-        let last_usage_json = last_usage.map(|u| serde_json::to_string(&u)).transpose()?;
-        let cumulative_json = serde_json::to_string(&cumulative)?;
         tx.pragma_update(None, "user_version", parser_version(key.harness()))?;
         tx.execute(
             "INSERT OR REPLACE INTO ingest_meta
-             (id, transcript_path, file_dev, file_ino, byte_offset, pre_offset_hash, last_seq, redactor_version, ingest_state, model, context_window, last_usage_json, cumulative_usage_json, compaction_gen)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+             (id, transcript_path, file_dev, file_ino, byte_offset, pre_offset_hash, last_seq, redactor_version, ingest_state, model, context_window, usage_json, compaction_gen)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 transcript_path.to_string_lossy().to_string(),
                 file_dev as i64,
@@ -602,8 +607,7 @@ impl ArchiveStore {
                 ingest_state_str(final_state),
                 model,
                 context_window.map(|w| w as i64),
-                last_usage_json,
-                cumulative_json,
+                serde_json::to_string(&usage)?,
                 compaction_gen as i64
             ],
         )?;
@@ -937,8 +941,8 @@ impl ArchiveStore {
         let (model, context_window, last_usage, estimated_cost_usd) = if let Some(m) = meta {
             let spec = m.model.as_deref().and_then(|name| catalog.lookup(name));
             let win = m.context_window.or_else(|| spec.map(|s| s.context_window));
-            let cost = spec.map(|s| s.estimate_cost_usd(m.cumulative_usage));
-            (m.model, win, m.last_usage, cost)
+            let cost = spec.map(|s| s.estimate_cost_usd(m.usage.cumulative));
+            (m.model, win, m.usage.last(), cost)
         } else {
             (None, None, None, None)
         };
@@ -1112,16 +1116,11 @@ impl ArchiveStore {
         let Some(meta) = load_ingest_meta(&conn)? else {
             return Ok(None);
         };
-        let turns: u32 = conn.query_row("SELECT COUNT(*) FROM events WHERE provenance = 'assistant'", [], |r| {
-            r.get::<_, i64>(0)
-        })? as u32;
         Ok(Some(MeterInputs {
-            turns: turns.max(1),
             started_at: rec.started_at,
             model: meta.model,
             context_window: meta.context_window,
-            last_usage: meta.last_usage,
-            cumulative_usage: meta.cumulative_usage,
+            usage: meta.usage,
         }))
     }
 
@@ -1177,12 +1176,10 @@ impl ArchiveStore {
 
 #[derive(Clone, Debug)]
 pub struct MeterInputs {
-    pub turns: u32,
     pub started_at: u64,
     pub model: Option<String>,
     pub context_window: Option<u64>,
-    pub last_usage: Option<UsageSnapshot>,
-    pub cumulative_usage: UsageSnapshot,
+    pub usage: SessionUsage,
 }
 
 struct StoredIngestMeta {
@@ -1195,15 +1192,14 @@ struct StoredIngestMeta {
     redactor_version: u32,
     model: Option<String>,
     context_window: Option<u64>,
-    last_usage: Option<UsageSnapshot>,
-    cumulative_usage: UsageSnapshot,
+    usage: SessionUsage,
     compaction_gen: u32,
 }
 
 fn load_ingest_meta(conn: &Connection) -> Result<Option<StoredIngestMeta>, StoreError> {
     let row = conn
         .query_row(
-            "SELECT transcript_path, file_dev, file_ino, byte_offset, pre_offset_hash, last_seq, redactor_version, model, context_window, last_usage_json, cumulative_usage_json, compaction_gen
+            "SELECT transcript_path, file_dev, file_ino, byte_offset, pre_offset_hash, last_seq, redactor_version, model, context_window, usage_json, compaction_gen
              FROM ingest_meta WHERE id = 1",
             [],
             |r| {
@@ -1217,9 +1213,8 @@ fn load_ingest_meta(conn: &Connection) -> Result<Option<StoredIngestMeta>, Store
                     r.get::<_, i64>(6)? as u32,
                     r.get::<_, Option<String>>(7)?,
                     r.get::<_, Option<i64>>(8)?.map(|v| v as u64),
-                    r.get::<_, Option<String>>(9)?,
-                    r.get::<_, String>(10)?,
-                    r.get::<_, i64>(11)? as u32,
+                    r.get::<_, String>(9)?,
+                    r.get::<_, i64>(10)? as u32,
                 ))
             },
         )
@@ -1234,15 +1229,13 @@ fn load_ingest_meta(conn: &Connection) -> Result<Option<StoredIngestMeta>, Store
         redactor_version,
         model,
         context_window,
-        last_usage_json,
-        cumulative_json,
+        usage_json,
         compaction_gen,
     )) = row
     else {
         return Ok(None);
     };
-    let last_usage = last_usage_json.map(|j| serde_json::from_str(&j)).transpose()?;
-    let cumulative_usage: UsageSnapshot = serde_json::from_str(&cumulative_json)?;
+    let usage = serde_json::from_str(&usage_json)?;
     Ok(Some(StoredIngestMeta {
         transcript_path,
         file_dev,
@@ -1253,8 +1246,7 @@ fn load_ingest_meta(conn: &Connection) -> Result<Option<StoredIngestMeta>, Store
         redactor_version,
         model,
         context_window,
-        last_usage,
-        cumulative_usage,
+        usage,
         compaction_gen,
     }))
 }
@@ -1539,6 +1531,32 @@ mod tests {
     }
 
     #[test]
+    fn tools_claude_runs_from_its_repl_reach_the_trail_but_not_the_meter() {
+        let tmp = TempDir::new().unwrap();
+        let transcript = tmp.path().join("repl.jsonl");
+        fs::write(&transcript, include_str!("../../../tests/fixtures/claude_repl.jsonl")).unwrap();
+        let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
+        let key = SessionKey::Claude {
+            session_id: "sess-repl".into(),
+            agent_id: None,
+        };
+        store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
+
+        assert_eq!(
+            store.artifact_trail(&key, ReadCutoff::Live).unwrap().entries,
+            [ToolEffect::Edit {
+                path: "/repo/src/client.rs".into(),
+                status: EffectStatus::Confirmed
+            }]
+        );
+        let meter = store.load_meter_inputs(&key).unwrap().unwrap();
+        assert_eq!(meter.model.as_deref(), Some("claude-opus-5-6"));
+        assert_eq!(meter.usage.turns, 1);
+        assert_eq!(meter.usage.last().unwrap().context_tokens, 42_000);
+        assert_eq!(meter.usage.cumulative.output_tokens, 90);
+    }
+
+    #[test]
     fn an_archive_from_an_older_parser_is_rebuilt() {
         let tmp = TempDir::new().unwrap();
         let transcript = tmp.path().join("rollout.jsonl");
@@ -1558,15 +1576,26 @@ mod tests {
             0
         );
 
+        assert!(store.claim_meter_turn(&key, 500).unwrap());
+
         let rec = store.get_session(&key).unwrap().unwrap();
         let conn = Connection::open(store.session_db_path(&rec.db_file)).unwrap();
         conn.execute("UPDATE events SET effect_json = '[]'", []).unwrap();
+        conn.execute(
+            "ALTER TABLE ingest_meta RENAME COLUMN usage_json TO cumulative_usage_json",
+            [],
+        )
+        .unwrap();
         conn.pragma_update(None, "user_version", 0).unwrap();
         drop(conn);
 
         let rebuilt = store.ingest_session(&key, &transcript, &FixedClock(102)).unwrap();
         assert_eq!(rebuilt.new_events, first.new_events);
         assert_eq!(store.artifact_trail(&key, ReadCutoff::Live).unwrap().entries.len(), 4);
+        assert!(
+            store.claim_meter_turn(&key, 1).unwrap(),
+            "the meter stays silent after a rebuild"
+        );
     }
 
     #[test]

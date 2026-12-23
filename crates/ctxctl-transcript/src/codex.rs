@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use ctxctl_domain::{EffectStatus, EventPayload, Provenance, ToolEffect, UsageSnapshot};
+use ctxctl_domain::{EffectStatus, EventPayload, Provenance, ReplyUsage, ToolEffect, UsageSnapshot};
 use serde_json::Value;
 
 use crate::{ParseError, ParsedEvent, ToolConfirmation};
@@ -52,14 +52,21 @@ fn parse_event_msg(payload: Option<&serde_json::Map<String, Value>>) -> Result<O
     let Some(info) = p.get("info").and_then(Value::as_object) else {
         return Ok(None);
     };
-    let last = info.get("last_token_usage").and_then(Value::as_object);
-    let usage = last.map(|u| {
-        UsageSnapshot::from_codex(
-            u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0),
-            u.get("cached_input_tokens").and_then(Value::as_u64).unwrap_or(0),
-            u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0),
-        )
-    });
+    // Codex sometimes repeats a count. The session total only moves when the model replies.
+    let usage = info
+        .get("last_token_usage")
+        .zip(info.get("total_token_usage"))
+        .map(|(last, total)| {
+            let tokens = |field: &str| last.get(field).and_then(Value::as_u64).unwrap_or(0);
+            ReplyUsage {
+                reply_id: total.to_string(),
+                usage: UsageSnapshot::from_codex(
+                    tokens("input_tokens"),
+                    tokens("cached_input_tokens"),
+                    tokens("output_tokens"),
+                ),
+            }
+        });
     let context_window = info.get("model_context_window").and_then(Value::as_u64);
     if usage.is_none() && context_window.is_none() {
         return Ok(None);

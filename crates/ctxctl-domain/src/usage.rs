@@ -57,11 +57,49 @@ impl UsageSnapshot {
     }
 
     pub fn add_cumulative(&mut self, turn: UsageSnapshot) {
-        self.context_tokens = turn.context_tokens;
-        self.input_tokens = self.input_tokens.saturating_add(turn.input_tokens);
-        self.cache_read_tokens = self.cache_read_tokens.saturating_add(turn.cache_read_tokens);
-        self.cache_write_tokens = self.cache_write_tokens.saturating_add(turn.cache_write_tokens);
-        self.output_tokens = self.output_tokens.saturating_add(turn.output_tokens);
+        *self = self.combine(turn, u64::saturating_add);
+    }
+
+    fn combine(self, other: Self, op: impl Fn(u64, u64) -> u64) -> Self {
+        Self {
+            context_tokens: other.context_tokens,
+            input_tokens: op(self.input_tokens, other.input_tokens),
+            cache_read_tokens: op(self.cache_read_tokens, other.cache_read_tokens),
+            cache_write_tokens: op(self.cache_write_tokens, other.cache_write_tokens),
+            output_tokens: op(self.output_tokens, other.output_tokens),
+        }
+    }
+}
+
+/// Usage that a transcript row reports for one model reply. Several rows can report the same reply.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyUsage {
+    pub reply_id: String,
+    pub usage: UsageSnapshot,
+}
+
+/// A session's usage so far. One model reply is one turn, however many rows report it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionUsage {
+    pub turns: u32,
+    pub cumulative: UsageSnapshot,
+    last: Option<ReplyUsage>,
+}
+
+impl SessionUsage {
+    pub fn last(&self) -> Option<UsageSnapshot> {
+        self.last.as_ref().map(|reply| reply.usage)
+    }
+
+    pub fn record(&mut self, reply: ReplyUsage) {
+        match &self.last {
+            Some(last) if last.reply_id == reply.reply_id => {
+                self.cumulative = self.cumulative.combine(last.usage, u64::saturating_sub);
+            }
+            _ => self.turns += 1,
+        }
+        self.cumulative.add_cumulative(reply.usage);
+        self.last = Some(reply);
     }
 }
 
@@ -233,6 +271,30 @@ mod tests {
 
         let agy = UsageSnapshot::from_agy(2_843, 52_832, 335);
         assert_eq!(agy.context_tokens, 55_675);
+    }
+
+    #[test]
+    fn a_reply_reported_by_several_rows_counts_once() {
+        let row = |reply_id: &str, output| ReplyUsage {
+            reply_id: reply_id.into(),
+            usage: UsageSnapshot::from_claude(100, 0, 900, output),
+        };
+        let mut session = SessionUsage::default();
+        for reply in [row("a", 1), row("a", 1), row("a", 40), row("b", 10)] {
+            session.record(reply);
+        }
+        assert_eq!(session.turns, 2);
+        assert_eq!(
+            session.cumulative,
+            UsageSnapshot {
+                context_tokens: 1_000,
+                input_tokens: 200,
+                cache_read_tokens: 1_800,
+                cache_write_tokens: 0,
+                output_tokens: 50
+            }
+        );
+        assert_eq!(session.last().unwrap().output_tokens, 10);
     }
 
     #[test]

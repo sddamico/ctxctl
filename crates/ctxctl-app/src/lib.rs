@@ -206,22 +206,22 @@ impl CtxApp {
         let Some(inputs) = self.store.load_meter_inputs(key)? else {
             return Ok(None);
         };
-        let Some(last) = inputs.last_usage else {
+        let Some(last) = inputs.usage.last() else {
             return Ok(None);
         };
-        if !self.store.claim_meter_turn(key, inputs.turns)? {
+        if !self.store.claim_meter_turn(key, inputs.usage.turns)? {
             return Ok(None);
         }
         let spec = inputs.model.as_deref().and_then(|m| self.catalog.lookup(m));
         let known = inputs.context_window.or_else(|| spec.map(|s| s.context_window));
         let context_window = self.config.context_limits.limit(key.harness(), known);
-        let estimated_cost_usd = spec.map(|s| s.estimate_cost_usd(inputs.cumulative_usage));
+        let estimated_cost_usd = spec.map(|s| s.estimate_cost_usd(inputs.usage.cumulative));
         let elapsed_secs = self.clock.now_unix_secs().saturating_sub(inputs.started_at);
         let snap = MeterSnapshot {
-            turn: inputs.turns,
+            turn: inputs.usage.turns,
             context_tokens: last.context_tokens,
             context_window,
-            cumulative: inputs.cumulative_usage,
+            cumulative: inputs.usage.cumulative,
             estimated_cost_usd,
             elapsed_secs,
         };
@@ -382,6 +382,7 @@ mod tests {
             let turn = json!({
                 "type": "assistant",
                 "message": {
+                    "id": "msg_01",
                     "role": "assistant",
                     "model": model,
                     "content": [{"type": "text", "text": "done"}],

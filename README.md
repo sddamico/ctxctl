@@ -125,6 +125,7 @@ State lives under `$CTXCTL_STATE_DIR` (defaults to `$XDG_STATE_HOME/ctxctl` or `
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo test -p ctxctl --test harness -- --ignored   # real CLIs, scripted model; no account needed
 cargo run -p xtask -- plugins --check
 ```
 

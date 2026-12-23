@@ -14,7 +14,7 @@ pub use checkpoint::{
     build_checkpoint,
 };
 pub use redaction::{REDACTOR_VERSION, RedactedText, Redactor};
-pub use usage::{MeterSnapshot, ModelCatalog, ModelSpec, UsageSnapshot};
+pub use usage::{MeterSnapshot, ModelCatalog, ModelSpec, ReplyUsage, SessionUsage, UsageSnapshot};
 
 /// Harness that owns a session transcript and lifecycle hooks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

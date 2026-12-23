@@ -1,7 +1,7 @@
-use ctxctl_domain::{EffectStatus, EventPayload, Provenance, ToolEffect, UsageSnapshot};
+use ctxctl_domain::{EffectStatus, EventPayload, Provenance, ReplyUsage, ToolEffect, UsageSnapshot};
 use serde_json::Value;
 
-use crate::{ParseError, ParsedEvent};
+use crate::{ParseError, ParsedEvent, ToolConfirmation};
 
 pub fn parse_agy_line(line: &str) -> Result<Option<ParsedEvent>, ParseError> {
     let v: Value = serde_json::from_str(line)?;
@@ -11,6 +11,7 @@ pub fn parse_agy_line(line: &str) -> Result<Option<ParsedEvent>, ParseError> {
     let kind = obj.get("type").and_then(Value::as_str).unwrap_or("");
     let source = obj.get("source").and_then(Value::as_str).unwrap_or("");
     let content = obj.get("content").and_then(Value::as_str).unwrap_or("").to_string();
+    let step_index = obj.get("step_index").and_then(Value::as_u64);
     let truncated = obj
         .get("truncated_fields")
         .and_then(Value::as_array)
@@ -40,11 +41,15 @@ pub fn parse_agy_line(line: &str) -> Result<Option<ParsedEvent>, ParseError> {
         "PLANNER_RESPONSE" => {
             let model = obj.get("model").and_then(Value::as_str).map(str::to_string);
             let usage = if obj.contains_key("input_tokens") || obj.contains_key("cache_read_tokens") {
-                Some(UsageSnapshot::from_agy(
-                    obj.get("input_tokens").and_then(Value::as_u64).unwrap_or(0),
-                    obj.get("cache_read_tokens").and_then(Value::as_u64).unwrap_or(0),
-                    obj.get("output_tokens").and_then(Value::as_u64).unwrap_or(0),
-                ))
+                let tokens = |field: &str| obj.get(field).and_then(Value::as_u64).unwrap_or(0);
+                step_index.map(|step| ReplyUsage {
+                    reply_id: step.to_string(),
+                    usage: UsageSnapshot::from_agy(
+                        tokens("input_tokens"),
+                        tokens("cache_read_tokens"),
+                        tokens("output_tokens"),
+                    ),
+                })
             } else {
                 None
             };
@@ -55,14 +60,16 @@ pub fn parse_agy_line(line: &str) -> Result<Option<ParsedEvent>, ParseError> {
             let mut tool_effects = Vec::new();
             let mut first_tool_name = None;
             if let Some(Value::Array(calls)) = obj.get("tool_calls") {
-                for call in calls {
+                for (i, call) in calls.iter().enumerate() {
                     let name = call.get("name").and_then(Value::as_str).unwrap_or("");
                     if first_tool_name.is_none() && !name.is_empty() {
                         first_tool_name = Some(name.to_string());
                     }
                     let args = call.get("args");
                     if let Some(eff) = extract_agy_tool_effect(name, args) {
-                        tool_effects.push((None, eff));
+                        // Results carry no call ID. They take the steps right after the reply, in call order.
+                        let result_step = step_index.map(|step| (step + 1 + i as u64).to_string());
+                        tool_effects.push((result_step, eff));
                     }
                     if let Some(a) = args {
                         texts.push(format!("[tool_call:{name}] {a}"));
@@ -85,9 +92,20 @@ pub fn parse_agy_line(line: &str) -> Result<Option<ParsedEvent>, ParseError> {
             }))
         }
         "GENERIC" => {
-            if content.is_empty() {
-                return Ok(None);
-            }
+            let failed = matches!(
+                obj.get("status").and_then(Value::as_str),
+                Some("ERROR" | "INVALID" | "CANCELED")
+            ) || obj
+                .get("exit_code")
+                .and_then(Value::as_i64)
+                .is_some_and(|code| code != 0);
+            let confirmations = step_index
+                .map(|step| ToolConfirmation {
+                    call_id: step.to_string(),
+                    is_error: failed,
+                })
+                .into_iter()
+                .collect();
             Ok(Some(ParsedEvent {
                 provenance: Provenance::ToolResult,
                 payload: make_payload(&content, truncated),
@@ -95,7 +113,7 @@ pub fn parse_agy_line(line: &str) -> Result<Option<ParsedEvent>, ParseError> {
                 tool_name: None,
                 tool_call_ids: Vec::new(),
                 tool_effects: Vec::new(),
-                confirmations: Vec::new(),
+                confirmations,
                 is_compaction_boundary: false,
                 model: None,
                 usage: None,
@@ -168,22 +186,22 @@ fn extract_agy_tool_effect(name: &str, args: Option<&Value>) -> Option<ToolEffec
     match name {
         "read_file" | "view_file" => path.map(|p| ToolEffect::Read {
             path: p.to_string(),
-            status: EffectStatus::Confirmed,
+            status: EffectStatus::Attempted,
         }),
         "edit_file" | "replace_file_content" | "multi_replace_file_content" => path.map(|p| ToolEffect::Edit {
             path: p.to_string(),
-            status: EffectStatus::Confirmed,
+            status: EffectStatus::Attempted,
         }),
         "write_file" | "write_to_file" => path.map(|p| ToolEffect::Create {
             path: p.to_string(),
-            status: EffectStatus::Confirmed,
+            status: EffectStatus::Attempted,
         }),
         "run_command" => obj
             .get("CommandLine")
             .and_then(Value::as_str)
             .map(|cmd| ToolEffect::Exec {
                 summary: cmd.chars().take(120).collect(),
-                status: EffectStatus::Confirmed,
+                status: EffectStatus::Attempted,
             }),
         _ => None,
     }

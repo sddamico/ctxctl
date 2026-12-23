@@ -67,7 +67,21 @@ Schemas and `_meta` keys come from live captures in [docs/phase0-verification.md
 - Codex starts MCP servers with an empty env; forward variables through `env_vars` in its plugin manifest
 - Codex runs its tools from inside a script, so a tool call doesn't say what ran. Take effects from the `CommandExecution` and `FileChange` items in `item_completed` events
 - Codex hooks report the root session's `session_id`, so take the thread ID from the rollout filename
+- Claude Code writes one row per content block, and each repeats the whole message's ID and usage. Count a reply once, by its ID
+- Claude Code marks rows for tools run inside its `REPL` with the model `<synthetic>` and zero usage. Their edits are real; their usage isn't
+- `agy` tool results carry no call ID. They take the steps right after the reply that made the calls, in order
+- `agy` saves MCP results over about 10 KB to a file and gives the agent its path
 - `agy` records compaction as `type: "CHECKPOINT"` and has no compaction hook, so nothing is injected after it. Prefer `transcript_full.jsonl`, since `transcript.jsonl` truncates fields
+
+## Harness tests
+
+`crates/ctxctl/tests/harness` runs the real `claude`, `codex` and `agy` with the shipped plugin and an empty home. A local server plays the model from a script, so runs need no account and no network. CI runs them on every push and daily against the latest releases.
+
+- Assert on what the model receives, not on ctxctl's own output
+- Write a scenario once, against `Harness`, and list it for every harness that supports it
+- When a harness changes how it records something, reproduce it here before changing a parser
+- Read results in a later prompt than the calls that made them: Claude Code writes its transcript slightly behind the conversation
+- Claude Code's `REPL` can't be turned on against the mock, so `claude_repl.jsonl` covers it
 
 ## Evals
 
@@ -83,6 +97,7 @@ Schemas and `_meta` keys come from live captures in [docs/phase0-verification.md
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo test -p ctxctl --test harness -- --ignored   # needs claude, codex and agy installed
 cargo run -p xtask -- plugins --check
 ```
 

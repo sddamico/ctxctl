@@ -5,7 +5,7 @@ mod agy;
 mod claude;
 mod codex;
 
-use ctxctl_domain::{EventPayload, Harness, Provenance, ToolEffect, UsageSnapshot};
+use ctxctl_domain::{EventPayload, Harness, Provenance, ReplyUsage, ToolEffect};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -31,7 +31,7 @@ pub struct ParsedEvent {
     pub confirmations: Vec<ToolConfirmation>,
     pub is_compaction_boundary: bool,
     pub model: Option<String>,
-    pub usage: Option<UsageSnapshot>,
+    pub usage: Option<ReplyUsage>,
     pub context_window: Option<u64>,
 }
 
@@ -39,8 +39,8 @@ pub struct ParsedEvent {
 /// changes, so archives indexed by the old one are rebuilt.
 pub fn parser_version(harness: Harness) -> u32 {
     match harness {
-        Harness::Claude | Harness::Agy => 0,
-        Harness::Codex => 1,
+        Harness::Claude | Harness::Agy => 1,
+        Harness::Codex => 2,
     }
 }
 
@@ -77,7 +77,7 @@ mod tests {
         assert!(humans[0].text_for_index.contains("src/auth/token.rs"));
 
         assert_eq!(events[1].provenance, Provenance::Assistant);
-        assert_eq!(events[1].usage.unwrap().context_tokens, 19_200);
+        assert_eq!(events[1].usage.as_ref().unwrap().usage.context_tokens, 19_200);
         assert_eq!(events[1].tool_effects.len(), 1);
         assert_eq!(events[2].provenance, Provenance::ToolResult);
         assert_eq!(events[2].confirmations.len(), 1);
@@ -108,7 +108,7 @@ mod tests {
         ));
         assert_eq!(events[2].provenance, Provenance::ToolResult);
         assert_eq!(events[2].confirmations[0].call_id, "call_01");
-        assert_eq!(events[3].usage.unwrap().context_tokens, 42_000);
+        assert_eq!(events[3].usage.as_ref().unwrap().usage.context_tokens, 42_000);
         assert_eq!(events[3].context_window, Some(200_000));
         assert!(events[4].is_compaction_boundary);
     }
@@ -155,11 +155,11 @@ mod tests {
 
         assert_eq!(events.len(), 5);
         assert_eq!(events[0].provenance, Provenance::Human);
-        assert_eq!(events[1].usage.unwrap().context_tokens, 44_106);
+        assert_eq!(events[1].usage.as_ref().unwrap().usage.context_tokens, 44_106);
         assert_eq!(events[1].tool_effects.len(), 1);
         assert_eq!(events[2].provenance, Provenance::ToolResult);
         assert_eq!(events[3].provenance, Provenance::System);
-        assert_eq!(events[4].usage.unwrap().context_tokens, 44_265);
+        assert_eq!(events[4].usage.as_ref().unwrap().usage.context_tokens, 44_265);
     }
 
     #[test]

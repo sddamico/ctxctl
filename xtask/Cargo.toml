@@ -6,7 +6,11 @@ license.workspace = true
 
 [dependencies]
 clap.workspace = true
+ctxctl-app.workspace = true
+ctxctl-domain.workspace = true
+rusqlite.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -1,3 +1,5 @@
+mod compare;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,20 +22,29 @@ enum Command {
         #[arg(long)]
         check: bool,
     },
+    /// Index every local transcript with two ctxctl builds and report what differs, with transcript text masked.
+    Compare {
+        /// The ctxctl binary to compare against, such as the last release.
+        old: PathBuf,
+        /// The other binary. Without it, builds this checkout.
+        new: Option<PathBuf>,
+    },
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let root = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/.."));
 
-    match cli.command {
-        Command::Plugins { check } => match run_plugins(&root, check) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(msg) => {
-                eprintln!("xtask plugins: {msg}");
-                ExitCode::FAILURE
-            }
-        },
+    let (name, result) = match cli.command {
+        Command::Plugins { check } => ("plugins", run_plugins(&root, check)),
+        Command::Compare { old, new } => ("compare", compare::run(&root, &old, new)),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(msg) => {
+            eprintln!("xtask {name}: {msg}");
+            ExitCode::FAILURE
+        }
     }
 }
 

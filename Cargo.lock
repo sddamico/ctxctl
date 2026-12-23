@@ -784,7 +784,11 @@ name = "xtask"
 version = "0.1.12"
 dependencies = [
  "clap",
+ "ctxctl-app",
+ "ctxctl-domain",
+ "rusqlite",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

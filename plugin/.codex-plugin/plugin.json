@@ -47,5 +47,5 @@
   "name": "ctxctl",
   "repository": "https://github.com/sddamico/ctxctl",
   "skills": "./skills/",
-  "version": "0.1.8"
+  "version": "0.1.9"
 }

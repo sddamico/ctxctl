@@ -135,7 +135,7 @@ checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
 name = "ctxctl"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "clap",
  "ctxctl-app",
@@ -148,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "ctxctl-app"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "ctxctl-domain",
  "ctxctl-store",
@@ -160,7 +160,7 @@ dependencies = [
 
 [[package]]
 name = "ctxctl-domain"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "serde",
  "thiserror",
@@ -168,7 +168,7 @@ dependencies = [
 
 [[package]]
 name = "ctxctl-eval"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "clap",
  "ctxctl-app",
@@ -183,7 +183,7 @@ dependencies = [
 
 [[package]]
 name = "ctxctl-store"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "ctxctl-domain",
  "ctxctl-transcript",
@@ -196,7 +196,7 @@ dependencies = [
 
 [[package]]
 name = "ctxctl-transcript"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "ctxctl-domain",
  "serde",
@@ -654,7 +654,7 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 
 [[package]]
 name = "xtask"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "clap",
  "serde_json",

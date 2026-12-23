@@ -140,6 +140,7 @@ dependencies = [
  "clap",
  "ctxctl-app",
  "ctxctl-domain",
+ "ctxctl-transcript",
  "serde",
  "serde_json",
  "tempfile",

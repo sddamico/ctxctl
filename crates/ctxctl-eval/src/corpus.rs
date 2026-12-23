@@ -1,11 +1,11 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use ctxctl_app::AppConfig;
 use ctxctl_domain::{Harness, SessionKey};
-use ctxctl_transcript::parse_line;
+use ctxctl_transcript::{codex_thread_id, parse_line};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,10 +65,10 @@ pub fn scan_local_corpus(config: &AppConfig, now_unix_secs: u64) -> CorpusManife
     let mut held_count = 0usize;
     for (_, _, mut group) in groups {
         let split = if dev_count <= held_count {
-            dev_count += group.len();
+            dev_count = dev_count.saturating_add(group.len());
             Split::Dev
         } else {
-            held_count += group.len();
+            held_count = held_count.saturating_add(group.len());
             Split::HeldOut
         };
         for item in &mut group {
@@ -159,7 +159,7 @@ fn scan_codex_sessions(root: &Path, out: &mut Vec<CandidateSession>) {
                 if let Some((compactions, total_events)) = count_compactions(&path, Harness::Codex)
                     && compactions >= 1
                 {
-                    let tid = extract_uuid_tail(&path).unwrap_or_else(|| {
+                    let tid = codex_thread_id(&path).unwrap_or_else(|| {
                         path.file_stem()
                             .and_then(|s| s.to_str())
                             .unwrap_or("unknown")
@@ -195,9 +195,9 @@ fn count_compactions(path: &Path, harness: Harness) -> Option<(usize, usize)> {
         };
         // Fast string pre-filter for non-compaction bookkeeping lines while still counting real events.
         if let Ok(Some(ev)) = parse_line(harness, &l) {
-            events += 1;
+            events = events.saturating_add(1);
             if ev.is_compaction_boundary {
-                compactions += 1;
+                compactions = compactions.saturating_add(1);
             }
         }
     }
@@ -206,17 +206,15 @@ fn count_compactions(path: &Path, harness: Harness) -> Option<(usize, usize)> {
 
 fn normalize_claude_lineage(slug: &str) -> String {
     // Group worktrees of the same repo together (`-home-user--worktrees-pappardelle-pappardelle-xyz` -> `pappardelle`).
-    if let Some(idx) = slug.find("--worktrees-") {
-        let rest = &slug[idx + "--worktrees-".len()..];
-        if let Some(repo) = rest.split('-').next() {
-            return format!("repo:{repo}");
-        }
+    if let Some((_, rest)) = slug.split_once("--worktrees-")
+        && let Some(repo) = rest.split('-').next()
+    {
+        return format!("repo:{repo}");
     }
-    if let Some(idx) = slug.find("-workspace-") {
-        let rest = &slug[idx + "-workspace-".len()..];
-        if !rest.is_empty() {
-            return format!("repo:{rest}");
-        }
+    if let Some((_, repo)) = slug.split_once("-workspace-")
+        && !repo.is_empty()
+    {
+        return format!("repo:{repo}");
     }
     slug.to_string()
 }
@@ -231,28 +229,20 @@ fn read_codex_cwd(path: &Path) -> Option<String> {
     Some(normalize_claude_lineage(&cwd.replace('/', "-")))
 }
 
-fn extract_uuid_tail(path: &Path) -> Option<String> {
-    let stem = path.file_stem()?.to_str()?;
-    let parts: Vec<&str> = stem.split('-').collect();
-    if parts.len() >= 5 {
-        let cand = parts[parts.len() - 5..].join("-");
-        if cand.len() == 36 {
-            return Some(cand);
-        }
-    }
-    None
-}
-
-pub fn summarize_manifest(manifest: &CorpusManifest) -> HashMap<String, usize> {
-    let mut counts = HashMap::new();
+pub fn summarize_manifest(manifest: &CorpusManifest) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
     for s in &manifest.sessions {
         let split_name = match s.split {
             Split::Dev => "dev",
             Split::HeldOut => "held-out",
         };
-        *counts.entry(format!("{split_name}_sessions")).or_insert(0) += 1;
+        let mut add_one = |label: &str| {
+            let count: &mut usize = counts.entry(format!("{split_name}_{label}")).or_default();
+            *count = count.saturating_add(1);
+        };
+        add_one("sessions");
         if s.compaction_count >= 3 {
-            *counts.entry(format!("{split_name}_ge3_compactions")).or_insert(0) += 1;
+            add_one("ge3_compactions");
         }
     }
     counts

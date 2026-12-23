@@ -8,6 +8,7 @@ license.workspace = true
 clap.workspace = true
 ctxctl-app.workspace = true
 ctxctl-domain.workspace = true
+ctxctl-transcript.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

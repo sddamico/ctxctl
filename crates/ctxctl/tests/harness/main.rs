@@ -3,6 +3,16 @@
 //!
 //! These need the CLIs installed: `cargo test -p ctxctl --test harness -- --ignored`
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::string_slice,
+    clippy::unwrap_used,
+    reason = "a panic is how a test fails"
+)]
+
 mod agy;
 mod claude;
 mod codex;

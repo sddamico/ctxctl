@@ -5,6 +5,13 @@ use serde_json::Value;
 
 use crate::{ParseError, ParsedEvent, ToolConfirmation};
 
+/// The thread ID that ends a rollout's name, `rollout-<timestamp>-<uuid>.jsonl`.
+pub fn codex_thread_id(rollout: &Path) -> Option<String> {
+    let segments: Vec<&str> = rollout.file_stem()?.to_str()?.split('-').collect();
+    let uuid = segments.get(segments.len().checked_sub(5)?..)?.join("-");
+    (uuid.len() == 36 && uuid.chars().all(|c| c.is_ascii_hexdigit() || c == '-')).then_some(uuid)
+}
+
 pub fn parse_codex_line(line: &str) -> Result<Option<ParsedEvent>, ParseError> {
     let v: Value = serde_json::from_str(line)?;
     let Some(obj) = v.as_object() else {
@@ -248,10 +255,7 @@ fn parse_response_item(payload: Option<&serde_json::Map<String, Value>>) -> Resu
             let args_raw = p
                 .get("arguments")
                 .or_else(|| p.get("input"))
-                .map(|a| match a {
-                    Value::String(s) => s.clone(),
-                    other => other.to_string(),
-                })
+                .map(|a| a.as_str().map_or_else(|| a.to_string(), str::to_string))
                 .unwrap_or_default();
             let effect = extract_codex_tool_effect(&name, &args_raw);
             let text = format!("[tool_call:{name}] {args_raw}");

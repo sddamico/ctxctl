@@ -3,8 +3,9 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
-use ctxctl_app::CtxApp;
+use ctxctl_app::{AppError, CtxApp};
 use ctxctl_domain::SessionKey;
+use ctxctl_transcript::codex_thread_id;
 use serde_json::{Value, json};
 
 #[derive(Subcommand)]
@@ -77,7 +78,10 @@ fn handle_claude(app: &CtxApp, event: ClaudeHookEvent, input: &Value) -> Value {
                 session_id,
                 transcript_path.as_deref(),
             ) {
-                let _ = app.bind_claude_tool_call(tool_use_id, sid.to_string(), agent_id, tpath);
+                succeeded(
+                    "bind the tool call",
+                    app.bind_claude_tool_call(tool_use_id, sid.to_string(), agent_id, tpath),
+                );
             }
             json!({})
         }
@@ -97,9 +101,9 @@ fn handle_claude(app: &CtxApp, event: ClaudeHookEvent, input: &Value) -> Value {
                     session_id: sid.to_string(),
                     agent_id,
                 };
-                let _ = app.ingest(&key, tpath);
+                succeeded("index the session", app.ingest(&key, tpath));
                 if let Some(dir) = cwd.as_deref() {
-                    let _ = app.capture_workspace_snapshot(&key, dir);
+                    succeeded("capture the workspace", app.capture_workspace_snapshot(&key, dir));
                 }
             }
             json!({})
@@ -113,12 +117,15 @@ fn handle_claude(app: &CtxApp, event: ClaudeHookEvent, input: &Value) -> Value {
                 agent_id,
             };
             if let Some(dir) = cwd.as_deref() {
-                let _ = app.capture_workspace_snapshot(&key, dir);
+                succeeded("capture the workspace", app.capture_workspace_snapshot(&key, dir));
             }
             let source = input.get("source").and_then(Value::as_str).unwrap_or("");
             if (source == "compact" || source == "clear")
                 && let Some(tpath) = transcript_path.as_deref()
-                && let Ok(text) = app.format_post_compact_context(&key, tpath, cwd.as_deref())
+                && let Some(text) = succeeded(
+                    "list the session's files",
+                    app.format_post_compact_context(&key, tpath, cwd.as_deref()),
+                )
             {
                 return json!({
                     "hookSpecificOutput": {
@@ -146,7 +153,7 @@ fn emit_claude_meter(
         session_id: sid.to_string(),
         agent_id,
     };
-    if let Ok(Some(line)) = app.emit_meter_if_new_turn(&key, tpath) {
+    if let Some(Some(line)) = succeeded("read the meter", app.emit_meter_if_new_turn(&key, tpath)) {
         return json!({
             "hookSpecificOutput": {
                 "hookEventName": event_name,
@@ -161,7 +168,7 @@ fn handle_codex(app: &CtxApp, event: CodexHookEvent, input: &Value) -> Value {
     let transcript_path = input.get("transcript_path").and_then(Value::as_str).map(PathBuf::from);
     let thread_id = transcript_path
         .as_deref()
-        .and_then(extract_codex_thread_id_from_path)
+        .and_then(codex_thread_id)
         .or_else(|| input.get("thread_id").and_then(Value::as_str).map(str::to_string))
         .or_else(|| input.get("session_id").and_then(Value::as_str).map(str::to_string));
     let cwd = input.get("cwd").and_then(Value::as_str).map(PathBuf::from);
@@ -174,7 +181,7 @@ fn handle_codex(app: &CtxApp, event: CodexHookEvent, input: &Value) -> Value {
     match event {
         CodexHookEvent::UserPromptSubmit => {
             if let Some(tpath) = transcript_path.as_deref()
-                && let Ok(Some(line)) = app.emit_meter_if_new_turn(&key, tpath)
+                && let Some(Some(line)) = succeeded("read the meter", app.emit_meter_if_new_turn(&key, tpath))
             {
                 return json!({
                     "hookSpecificOutput": {
@@ -187,12 +194,15 @@ fn handle_codex(app: &CtxApp, event: CodexHookEvent, input: &Value) -> Value {
         }
         CodexHookEvent::SessionStart => {
             if let Some(dir) = cwd.as_deref() {
-                let _ = app.capture_workspace_snapshot(&key, dir);
+                succeeded("capture the workspace", app.capture_workspace_snapshot(&key, dir));
             }
             let source = input.get("source").and_then(Value::as_str).unwrap_or("");
             if source == "compact"
                 && let Some(tpath) = transcript_path.as_deref()
-                && let Ok(text) = app.format_post_compact_context(&key, tpath, cwd.as_deref())
+                && let Some(text) = succeeded(
+                    "list the session's files",
+                    app.format_post_compact_context(&key, tpath, cwd.as_deref()),
+                )
             {
                 return json!({
                     "hookSpecificOutput": {
@@ -232,7 +242,7 @@ fn handle_agy(app: &CtxApp, event: AgyHookEvent, input: &Value) -> Value {
             let key = SessionKey::Agy {
                 conversation_id: conv_id.to_string(),
             };
-            if let Ok(Some(line)) = app.emit_meter_if_new_turn(&key, &tpath) {
+            if let Some(Some(line)) = succeeded("read the meter", app.emit_meter_if_new_turn(&key, &tpath)) {
                 return json!({
                     "injectSteps": [{
                         "systemMessage": { "systemMessage": line }
@@ -245,18 +255,11 @@ fn handle_agy(app: &CtxApp, event: AgyHookEvent, input: &Value) -> Value {
     }
 }
 
-/// Codex rollout filenames end in `<uuid>.jsonl`; prefer the rollout filename over root `session_id`.
-fn extract_codex_thread_id_from_path(path: &Path) -> Option<String> {
-    let stem = path.file_stem()?.to_str()?;
-    // Matches `rollout-YYYY-MM-DDTHH-MM-SS-<uuid>` (last 5 hyphen-separated segments = UUID).
-    let parts: Vec<&str> = stem.split('-').collect();
-    if parts.len() >= 5 {
-        let candidate = parts[parts.len() - 5..].join("-");
-        if candidate.len() == 36 && candidate.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
-            return Some(candidate);
-        }
-    }
-    None
+/// A hook must not fail the harness, so an error goes to stderr and the harness carries on without the result.
+fn succeeded<T>(action: &str, result: Result<T, AppError>) -> Option<T> {
+    result
+        .inspect_err(|err| eprintln!("ctxctl: could not {action}: {err}"))
+        .ok()
 }
 
 #[cfg(test)]

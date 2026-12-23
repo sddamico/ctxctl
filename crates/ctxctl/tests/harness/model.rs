@@ -73,7 +73,7 @@ impl Request {
                 }
                 Value::Array(items) => items.iter().for_each(|v| collect(v, out)),
                 Value::Object(map) => map.values().for_each(|v| collect(v, out)),
-                _ => {}
+                Value::Null | Value::Bool(_) | Value::Number(_) => {}
             }
         }
         let mut out = String::new();
@@ -142,11 +142,16 @@ impl Drop for Model {
     fn drop(&mut self) {
         self.server.unblock();
         if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+            let served = worker.join();
+            assert!(served.is_ok() || std::thread::panicking(), "the model server panicked");
         }
     }
 }
 
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "a CLI can hang up early, and the test then fails on what the model received"
+)]
 fn serve(harness: &dyn Harness, server: &Server, script: &Mutex<Script>) {
     for mut http in server.incoming_requests() {
         let mut raw = String::new();

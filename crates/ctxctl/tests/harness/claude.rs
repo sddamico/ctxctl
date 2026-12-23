@@ -98,9 +98,10 @@ impl Harness for Claude {
         blocks
             .flat_map(|m| m["content"].as_array().into_iter().flatten())
             .filter(|b| b["type"] == "tool_result")
-            .map(|b| match &b["content"] {
-                Value::String(s) => s.clone(),
-                parts => parts[0]["text"].as_str().unwrap_or_default().to_string(),
+            .map(|b| {
+                let content = &b["content"];
+                let text = content.as_str().or_else(|| content[0]["text"].as_str());
+                text.unwrap_or_default().to_string()
             })
             .collect()
     }

@@ -80,7 +80,7 @@ pub fn extract_windows(
     for (idx, ev) in all_events.iter().enumerate() {
         if ev.is_compaction_boundary {
             let native_summary = all_events
-                .get(idx + 1)
+                .get(idx.saturating_add(1))
                 .filter(|next| next.provenance == Provenance::CompactSummary)
                 .map(|next| next.text.as_str().to_string())
                 .unwrap_or_else(|| ev.text.as_str().to_string());
@@ -93,9 +93,9 @@ pub fn extract_windows(
         if event_pos == 0 || boundary_seq.0 <= 1 {
             continue;
         }
-        let cutoff_seq = EventSeq(boundary_seq.0 - 1);
+        let cutoff_seq = EventSeq(boundary_seq.0.saturating_sub(1));
         let cutoff = ReadCutoff::At(cutoff_seq);
-        let k = b_idx + 1;
+        let k = b_idx.saturating_add(1);
 
         let trail = store
             .artifact_trail(&candidate.session_key, cutoff)
@@ -136,7 +136,7 @@ pub fn extract_windows(
         let stage1_injection = build_stage1_injection(&trail, cutoff_seq);
 
         // Extract deterministic probes strictly from `all_events[..event_pos]` (events <= t_cut!).
-        let pre_events = &all_events[..event_pos];
+        let pre_events = all_events.get(..event_pos).unwrap_or_default();
         let first_boundary_pos = boundaries.first().map(|(pos, _, _)| *pos).unwrap_or(event_pos);
         let probes = generate_deterministic_probes(
             &candidate.canonical_id,
@@ -210,7 +210,7 @@ fn generate_deterministic_probes(
         .iter()
         .filter_map(|e| match e {
             ToolEffect::Edit { path, .. } | ToolEffect::Create { path, .. } => Some(path.clone()),
-            _ => None,
+            ToolEffect::Read { .. } | ToolEffect::Exec { .. } => None,
         })
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -370,7 +370,8 @@ fn clue_points_only_to(clue: &str, ident: &str, events: &[StoredRedactedEvent]) 
     for ev in events {
         let text = ev.text.as_str().replace('\n', " ");
         for (at, _) in text.match_indices(clue) {
-            if !text[at + clue.len()..].trim_start().starts_with(ident) {
+            let after_clue = text.split_at(at).1.strip_prefix(clue);
+            if !after_clue.is_some_and(|after| after.trim_start().starts_with(ident)) {
                 return false;
             }
             found = true;
@@ -380,11 +381,11 @@ fn clue_points_only_to(clue: &str, ident: &str, events: &[StoredRedactedEvent]) 
 }
 
 fn extract_clue_phrase(text: &str, ident: &str) -> String {
-    let Some(pos) = text.find(ident) else {
+    let Some((before, _)) = text.split_once(ident) else {
         return "earlier task".into();
     };
-    let start = text[..pos].char_indices().rev().nth(35).map(|(i, _)| i).unwrap_or(0);
-    let snippet = text[start..pos].replace('\n', " ");
+    let start = before.char_indices().rev().nth(35).map_or(0, |(i, _)| i);
+    let snippet = before.split_at(start).1.replace('\n', " ");
     let cleaned = snippet.trim();
     if cleaned.is_empty() {
         "earlier discussion".into()
@@ -396,13 +397,10 @@ fn extract_clue_phrase(text: &str, ident: &str) -> String {
 fn strip_xml_block(mut s: String, tag: &str) -> String {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
-    while let Some(start) = s.find(&open) {
-        if let Some(rel_end) = s[start + open.len()..].find(&close) {
-            let end = start + open.len() + rel_end + close.len();
-            s.replace_range(start..end, " ");
-        } else {
-            break;
-        }
+    while let Some((before, block)) = s.split_once(&open)
+        && let Some((_, after)) = block.split_once(&close)
+    {
+        s = format!("{before} {after}");
     }
     s
 }

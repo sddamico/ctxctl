@@ -57,21 +57,32 @@ impl CompactAt {
     fn tokens(self, window: Option<u64>) -> Option<u64> {
         match self {
             Self::Tokens(tokens) => Some(tokens),
-            Self::PercentOfWindow(percent) => window.map(|w| (w as f64 * percent / 100.0) as u64),
+            Self::PercentOfWindow(percent) => window.map(|w| whole_tokens(w as f64 * percent / 100.0)),
         }
     }
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "part of a token doesn't count, and a float cast stops at the ends of the range"
+)]
+fn whole_tokens(tokens: f64) -> u64 {
+    tokens as u64
 }
 
 /// Reads a positive number of tokens, such as `200000`, `200k` or `0.5M`.
 fn parse_tokens(value: &str) -> Option<u64> {
     let value = value.trim();
-    let (number, unit) = match value.char_indices().last()? {
-        (at, 'k' | 'K') => (&value[..at], 1e3),
-        (at, 'm' | 'M') => (&value[..at], 1e6),
-        _ => (value, 1.0),
+    let (number, unit) = if let Some(thousands) = value.strip_suffix(['k', 'K']) {
+        (thousands, 1e3)
+    } else if let Some(millions) = value.strip_suffix(['m', 'M']) {
+        (millions, 1e6)
+    } else {
+        (value, 1.0)
     };
     let tokens = number.parse::<f64>().ok()? * unit;
-    (tokens.is_finite() && tokens >= 1.0).then_some(tokens as u64)
+    (tokens.is_finite() && tokens >= 1.0).then(|| whole_tokens(tokens))
 }
 
 fn parse_compact_at(value: &str) -> Option<CompactAt> {

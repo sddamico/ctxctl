@@ -78,31 +78,33 @@ pub fn build_checkpoint(input: &CheckpointInput, limits: PolicyLimits) -> Result
         input.archive_start.0, input.archive_end.0
     );
 
-    let min_chars = core.chars().count() + footer.chars().count() + 2;
-    if min_chars > max_chars {
+    let min_chars = core
+        .chars()
+        .count()
+        .saturating_add(footer.chars().count())
+        .saturating_add(2);
+    let Some(mut remaining) = max_chars.checked_sub(min_chars) else {
         return Err(CheckpointError::BudgetExceeded {
             projected_chars: min_chars,
             max_chars,
         });
-    }
-
-    let mut remaining = max_chars - min_chars;
+    };
     let mut sections = String::new();
 
     // 1. Pinned citations come first.
     if !input.cited_events.is_empty() && remaining > 40 {
         let mut block = String::from("## Cited Events\n");
-        let mut added = 0usize;
+        let mut added = false;
         for c in &input.cited_events {
             let body = compact_quote(&c.text, c.seq, PER_QUOTE_MAX_CHARS);
             let entry = format!("- [evt_{:04} ({})] {}\n", c.seq.0, c.provenance.as_str(), body);
             let len = entry.chars().count();
-            if len + block.chars().count() < remaining {
+            if len.saturating_add(block.chars().count()) < remaining {
                 block.push_str(&entry);
-                added += 1;
+                added = true;
             }
         }
-        if added > 0 {
+        if added {
             block.push('\n');
             remaining = remaining.saturating_sub(block.chars().count());
             sections.push_str(&block);
@@ -113,24 +115,24 @@ pub fn build_checkpoint(input: &CheckpointInput, limits: PolicyLimits) -> Result
     let mut evicted_quote_count = 0usize;
     if !input.human_quotes.is_empty() && remaining > 40 {
         let header = "## Human Instructions (verbatim)\n";
-        let mut budget = remaining.saturating_sub(header.chars().count() + 1);
+        let mut budget = remaining.saturating_sub(header.chars().count().saturating_add(1));
         let mut kept_rev: Vec<String> = Vec::new();
         for q in input.human_quotes.iter().rev() {
             let body = compact_quote(&q.text, q.seq, PER_QUOTE_MAX_CHARS);
             let full_entry = format!("- [evt_{:04}] {}\n", q.seq.0, body);
             let full_len = full_entry.chars().count();
-            if full_len <= budget {
-                budget -= full_len;
+            if let Some(left) = budget.checked_sub(full_len) {
+                budget = left;
                 kept_rev.push(full_entry);
             } else {
-                evicted_quote_count += 1;
+                evicted_quote_count = evicted_quote_count.saturating_add(1);
                 let stub = format!(
                     "- [evt_{:04}] (evicted for budget; retrieve with context_read({}))\n",
                     q.seq.0, q.seq.0
                 );
                 let stub_len = stub.chars().count();
-                if stub_len <= budget {
-                    budget -= stub_len;
+                if let Some(left) = budget.checked_sub(stub_len) {
+                    budget = left;
                     kept_rev.push(stub);
                 }
             }

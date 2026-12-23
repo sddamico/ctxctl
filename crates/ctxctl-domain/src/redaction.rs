@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Bump whenever redaction rules change so `ctxctl-store` invalidates stale cursors and reindexes.
-pub const REDACTOR_VERSION: u32 = 1;
+pub const REDACTOR_VERSION: u32 = 2;
 
 const REDACTED_MARKER: &str = "[REDACTED]";
 
@@ -28,24 +28,10 @@ impl RedactedText {
         if char_offset >= total {
             return ("", None);
         }
-        let start_byte = self
-            .0
-            .char_indices()
-            .nth(char_offset)
-            .map(|(idx, _)| idx)
-            .unwrap_or(self.0.len());
+        let byte_at = |char_idx: usize| self.0.char_indices().nth(char_idx).map_or(self.0.len(), |(at, _)| at);
         let end_char = char_offset.saturating_add(max_chars).min(total);
-        let end_byte = if end_char >= total {
-            self.0.len()
-        } else {
-            self.0
-                .char_indices()
-                .nth(end_char)
-                .map(|(idx, _)| idx)
-                .unwrap_or(self.0.len())
-        };
-        let next = (end_char < total).then_some(end_char);
-        (&self.0[start_byte..end_byte], next)
+        let slice = self.0.get(byte_at(char_offset)..byte_at(end_char)).unwrap_or_default();
+        (slice, (end_char < total).then_some(end_char))
     }
 
     /// Wrap redacted text in an explicit untrusted-data envelope for MCP responses.
@@ -71,44 +57,60 @@ impl Redactor {
     }
 }
 
-fn is_token_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'+' | b'/' | b'=')
+fn is_token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+' | '/' | '=')
+}
+
+/// Splits `text` before the first character that matches, or after all of it when none does.
+fn split_before(text: &str, matches: impl Fn(char) -> bool) -> (&str, &str) {
+    text.split_at(text.find(matches).unwrap_or(text.len()))
 }
 
 fn redact_pem_blocks(input: &str) -> String {
+    const BEGIN: &str = "-----BEGIN ";
+    const END: &str = "-----END ";
+    const DASHES: &str = "-----";
+
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
-    while let Some(start) = rest.find("-----BEGIN ") {
-        out.push_str(&rest[..start]);
-        let after_begin = &rest[start..];
-        let Some(header_end) = after_begin.find("-----") else {
-            out.push_str(after_begin);
-            return out;
-        };
-        let after_first = &after_begin[header_end + 5..];
-        let Some(second_marker) = after_first.find("-----") else {
-            out.push_str(after_begin);
-            return out;
-        };
-        let label = &after_begin[11..header_end + 5 + second_marker];
-        let is_private = label.contains("PRIVATE KEY") || label.contains("OPENSSH PRIVATE");
+    while let Some((before, block)) = rest.split_once(BEGIN) {
+        out.push_str(before);
+        let is_private = block
+            .split_once(DASHES)
+            .is_some_and(|(label, _)| label.contains("PRIVATE KEY") || label.contains("OPENSSH PRIVATE"));
         if is_private
-            && let Some(end_idx) = after_begin.find("-----END ")
-            && let Some(close) = after_begin[end_idx + 9..].find("-----")
+            && let Some((_, end)) = block.split_once(END)
+            && let Some((_, after_block)) = end.split_once(DASHES)
         {
             out.push_str(REDACTED_MARKER);
-            rest = &after_begin[end_idx + 9 + close + 5..];
-            continue;
+            rest = after_block;
+        } else {
+            out.push_str(BEGIN);
+            rest = block;
         }
-        let advance = header_end + 5;
-        out.push_str(&after_begin[..advance]);
-        rest = &after_begin[advance..];
     }
     out.push_str(rest);
     out
 }
 
 fn redact_prefixed_tokens(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    let mut at_word_start = true;
+    while let Some(c) = rest.chars().next() {
+        if at_word_start && let Some(after_token) = strip_prefixed_token(rest) {
+            out.push_str(REDACTED_MARKER);
+            rest = after_token;
+        } else {
+            out.push(c);
+            rest = rest.strip_prefix(c).unwrap_or_default();
+            at_word_start = !c.is_ascii_alphanumeric();
+        }
+    }
+    out
+}
+
+fn strip_prefixed_token(text: &str) -> Option<&str> {
     const PREFIXES: &[(&str, usize)] = &[
         ("sk-ant-", 16),
         ("sk-proj-", 16),
@@ -127,58 +129,35 @@ fn redact_prefixed_tokens(input: &str) -> String {
         ("BEARER_", 12),
     ];
 
-    let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let prev_boundary = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
-        let mut matched = None;
-        if prev_boundary {
-            for &(prefix, min_rest) in PREFIXES {
-                if input[i..].starts_with(prefix) {
-                    let mut end = i + prefix.len();
-                    while end < bytes.len() && is_token_char(bytes[end]) {
-                        end += 1;
-                    }
-                    if end - (i + prefix.len()) >= min_rest {
-                        matched = Some(end);
-                        break;
-                    }
-                }
-            }
-        }
-        if let Some(end) = matched {
-            out.push_str(REDACTED_MARKER);
-            i = end;
-        } else {
-            let ch = input[i..].chars().next().unwrap();
-            out.push(ch);
-            i += ch.len_utf8();
-        }
-    }
-    out
+    PREFIXES.iter().find_map(|&(prefix, min_len)| {
+        let (token, after) = split_before(text.strip_prefix(prefix)?, |c| !is_token_char(c));
+        (token.len() >= min_len).then_some(after)
+    })
 }
 
 fn redact_bearer_headers(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
-    while let Some(idx) = find_ascii_case_insensitive(rest, "bearer ") {
-        out.push_str(&rest[..idx + 7]);
-        let after = &rest[idx + 7..];
-        let bytes = after.as_bytes();
-        let mut end = 0;
-        while end < bytes.len() && is_token_char(bytes[end]) {
-            end += 1;
-        }
-        if end >= 12 {
+    while let Some((through_scheme, after)) = split_after_ignore_ascii_case(rest, "bearer ") {
+        out.push_str(through_scheme);
+        let (token, after_token) = split_before(after, |c| !is_token_char(c));
+        if token.len() >= 12 {
             out.push_str(REDACTED_MARKER);
-            rest = &after[end..];
+            rest = after_token;
         } else {
             rest = after;
         }
     }
     out.push_str(rest);
     out
+}
+
+fn split_after_ignore_ascii_case<'a>(text: &'a str, needle: &str) -> Option<(&'a str, &'a str)> {
+    let at = text
+        .as_bytes()
+        .windows(needle.len())
+        .position(|window| window.eq_ignore_ascii_case(needle.as_bytes()))?;
+    text.split_at_checked(at.checked_add(needle.len())?)
 }
 
 fn redact_secret_assignments(input: &str) -> String {
@@ -193,6 +172,47 @@ fn redact_secret_assignments(input: &str) -> String {
 }
 
 fn redact_assignments_in_line(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some((name, separator, after)) = split_secret_assignment(rest) {
+        let (gap, value) = split_before(after, |c| !matches!(c, ' ' | '\t'));
+        out.push_str(name);
+        out.push_str(separator);
+        out.push_str(gap);
+
+        let mut inner = value.chars();
+        let (value, after_value) = match inner.next() {
+            Some(quote @ ('"' | '\'')) => {
+                out.push(quote);
+                split_before(inner.as_str(), |c| c == quote)
+            }
+            _ => split_before(value, |c| {
+                matches!(c, ' ' | '\t' | ',' | ';' | ')' | '}' | ']' | '"' | '\'')
+            }),
+        };
+        if value.len() >= 8 && !value.starts_with(['[', '$']) {
+            out.push_str(REDACTED_MARKER);
+        } else {
+            out.push_str(value);
+        }
+        rest = after_value;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Splits at the first `=` or `:` that follows a secret's name.
+fn split_secret_assignment(text: &str) -> Option<(&str, &str, &str)> {
+    text.match_indices(['=', ':']).find_map(|(at, separator)| {
+        let (name, from_separator) = text.split_at(at);
+        if !ends_with_secret_key(name) {
+            return None;
+        }
+        Some((name, separator, from_separator.strip_prefix(separator)?))
+    })
+}
+
+fn ends_with_secret_key(name: &str) -> bool {
     const SECRET_KEYS: &[&str] = &[
         "api_key",
         "apikey",
@@ -208,88 +228,15 @@ fn redact_assignments_in_line(line: &str) -> String {
         "secret",
     ];
 
-    let lower = line.to_ascii_lowercase();
-    let mut out = String::with_capacity(line.len());
-    let mut pos = 0;
-    while pos < line.len() {
-        let mut best: Option<(usize, usize)> = None;
-        for &key in SECRET_KEYS {
-            if let Some(rel) = lower[pos..].find(key) {
-                let start = pos + rel;
-                let end = start + key.len();
-                let before_ok = start == 0 || !lower.as_bytes()[start - 1].is_ascii_alphanumeric();
-                if !before_ok {
-                    continue;
-                }
-                let after = &line[end..];
-                let trimmed = after.trim_start_matches([' ', '\t', '"', '\'']);
-                if let Some(after_sep) = trimmed.strip_prefix('=').or_else(|| trimmed.strip_prefix(':')) {
-                    let sep_offset = line.len() - after_sep.len();
-                    if best.is_none_or(|(b_start, _)| start < b_start) {
-                        best = Some((start, sep_offset));
-                    }
-                }
-            }
-        }
-        let Some((_, val_start)) = best else {
-            out.push_str(&line[pos..]);
-            break;
-        };
-        let after_sep = &line[val_start..];
-        let ws_len = after_sep.len() - after_sep.trim_start_matches([' ', '\t']).len();
-        let val_slice = &after_sep[ws_len..];
-        let (quote, inner) = if let Some(rest) = val_slice.strip_prefix('"') {
-            (Some('"'), rest)
-        } else if let Some(rest) = val_slice.strip_prefix('\'') {
-            (Some('\''), rest)
-        } else {
-            (None, val_slice)
-        };
-        let val_len = match quote {
-            Some(q) => inner.find(q).unwrap_or(inner.len()),
-            None => inner
-                .bytes()
-                .take_while(|b| !matches!(b, b' ' | b'\t' | b',' | b';' | b')' | b'}' | b']' | b'"' | b'\''))
-                .count(),
-        };
-        let value = &inner[..val_len];
-        let value_abs_start = val_start + ws_len + usize::from(quote.is_some());
-        let value_abs_end = value_abs_start + val_len;
-        if val_len >= 8 && !value.starts_with('[') && !value.starts_with('$') {
-            out.push_str(&line[pos..value_abs_start]);
-            out.push_str(REDACTED_MARKER);
-            pos = value_abs_end;
-        } else {
-            let next = if value_abs_end > pos {
-                value_abs_end
-            } else if val_start < line.len() {
-                val_start + line[val_start..].chars().next().map_or(0, char::len_utf8)
-            } else {
-                line.len()
-            };
-            out.push_str(&line[pos..next]);
-            pos = next;
-        }
-    }
-    out
-}
-
-fn find_ascii_case_insensitive(haystack: &str, needle_lower: &str) -> Option<usize> {
-    let h = haystack.as_bytes();
-    let n = needle_lower.as_bytes();
-    if n.is_empty() || n.len() > h.len() {
-        return None;
-    }
-    for i in 0..=h.len() - n.len() {
-        if h[i..i + n.len()]
-            .iter()
-            .zip(n.iter())
-            .all(|(a, b)| a.to_ascii_lowercase() == *b)
-        {
-            return Some(i);
-        }
-    }
-    None
+    let name = name.trim_end_matches([' ', '\t', '"', '\'']);
+    SECRET_KEYS.iter().any(|key| {
+        name.len()
+            .checked_sub(key.len())
+            .and_then(|at| name.split_at_checked(at))
+            .is_some_and(|(before, last)| {
+                last.eq_ignore_ascii_case(key) && !before.ends_with(|c: char| c.is_ascii_alphanumeric())
+            })
+    })
 }
 
 #[cfg(test)]
@@ -319,6 +266,23 @@ mod tests {
         for edge in ["token=", "api_key:", "secret=🚀", "password=\"\"", "token=abc"] {
             let r = Redactor.redact(edge);
             assert_eq!(r.as_str(), edge);
+        }
+    }
+
+    #[test]
+    fn redacts_every_secret_on_a_line_that_names_it_more_than_once() {
+        for (raw, expected) in [
+            (
+                "TOKEN_FILE=/run/t token=hunter2hunter2",
+                "TOKEN_FILE=/run/t token=[REDACTED]",
+            ),
+            ("mytoken=x token=hunter2hunter2", "mytoken=x token=[REDACTED]"),
+            (
+                "your token is token: hunter2hunter2, password='correct horse' ok",
+                "your token is token: [REDACTED], password='[REDACTED]' ok",
+            ),
+        ] {
+            assert_eq!(Redactor.redact(raw).as_str(), expected);
         }
     }
 

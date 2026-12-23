@@ -42,10 +42,20 @@ ctxctl       ctxctl-eval
 - **Frame archived text as untrusted**: wrap every snippet, read slice and `context_inspect` preview in `<archived-transcript-excerpt untrusted="true">`
 - **One SQLite file per session**: `registry.db` holds metadata and bindings; each session gets `sessions/<key>.db` (`0600`, in a `0700` state dir), so queries can't cross sessions and `purge` deletes the file
 - **Fast MCP startup**: `ctxctl mcp` never ingests on startup, because Claude Code's `alwaysLoad: true` puts it on the session startup path
-- **Raise `parser_version` when a parser changes**: archives indexed by the old one are then rebuilt on their next use
+- **Raise `parser_version` when a parser changes, and `REDACTOR_VERSION` when a redaction rule does**: archives indexed by the old one are then rebuilt on their next use
 - **Bound tool output**: a long session's trail ran to 386 KB before it was capped. Keep edits and creates ahead of reads and execs, drop the earliest first, and report what was omitted
 - **Keep hook output under 10,000 bytes**: past that, Claude Code and Codex save it to a file and show the agent only a preview. `PolicyLimits::post_compact_max_bytes` covers the whole post-compaction message
 - **MCP tools stay read-only**: keep their `readOnlyHint` annotations, or Codex asks for approval on every call
+
+## Lints
+
+The root `Cargo.toml` denies the clippy lints that catch bugs: panics, lossy casts, overflow, dropped errors, `_` arms that hide a new enum variant, and hash-order output. Style lints aren't the point, so don't add them.
+
+- Fix what a lint flags. If the code is right as written, put `#[expect(clippy::..., reason = "...")]` on the smallest scope; `#[allow]` is denied
+- Let rusqlite convert integers (`r.get::<_, u64>(0)`) instead of casting. It reports a value that doesn't fit
+- Take the time from `Clock`. `SystemTime::now` is denied outside `SystemClock`
+- Never print to stdout in the library crates or `mcp.rs`. It carries the MCP protocol and the hooks' answers
+- Hooks report a failure on stderr through `succeeded` and still exit 0
 
 ## Decisions
 

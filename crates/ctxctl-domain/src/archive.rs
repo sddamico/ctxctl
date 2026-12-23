@@ -46,11 +46,11 @@ impl ReadCursor {
     pub fn decode(raw: &str, expected_version: u32) -> Result<Self, ReadError> {
         let rest = raw.strip_prefix('v').ok_or(ReadError::InvalidCursor)?;
         let (ver, off) = rest.split_once(':').ok_or(ReadError::InvalidCursor)?;
-        let redactor_version: u32 = ver.parse().map_err(|_| ReadError::InvalidCursor)?;
+        let redactor_version: u32 = ver.parse().ok().ok_or(ReadError::InvalidCursor)?;
         if redactor_version != expected_version {
             return Err(ReadError::InvalidCursor);
         }
-        let char_offset: usize = off.parse().map_err(|_| ReadError::InvalidCursor)?;
+        let char_offset: usize = off.parse().ok().ok_or(ReadError::InvalidCursor)?;
         Ok(Self {
             redactor_version,
             char_offset,

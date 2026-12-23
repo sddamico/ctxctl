@@ -1,3 +1,5 @@
+#![deny(clippy::print_stdout, reason = "`ctxctl mcp` and the hooks answer on stdout")]
+
 pub mod archive;
 pub mod checkpoint;
 pub mod redaction;
@@ -251,7 +253,7 @@ impl ArtifactTrail {
 
     /// Render as many of the latest file changes as fit in `max_bytes` alongside the latest reads and execs.
     pub fn render_within(&self, max_bytes: usize, max_reads: usize, max_execs: usize) -> Vec<String> {
-        let line_bytes = |line: &str| line.len() + 1;
+        let line_bytes = |line: &str| line.len().saturating_add(1);
         let without_mutations = self.render_lines(0, max_reads, max_execs);
         let mut left = max_bytes.saturating_sub(without_mutations.iter().map(|l| line_bytes(l)).sum());
         let fitting = self

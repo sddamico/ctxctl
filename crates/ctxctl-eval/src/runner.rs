@@ -168,7 +168,9 @@ pub fn execute_probe_claude(
     cmd.arg("--").arg(&prompt);
 
     let out = cmd.output().map_err(|e| format!("failed to launch claude: {e}"))?;
-    let _ = fs::remove_file(&tmp_cfg);
+    if let Err(err) = fs::remove_file(&tmp_cfg) {
+        eprintln!("  [warn] could not remove {}: {err}", tmp_cfg.display());
+    }
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(format!("claude exited {}: {}", out.status, stderr.trim()));

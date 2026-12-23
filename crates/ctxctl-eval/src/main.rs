@@ -6,6 +6,7 @@ mod runner;
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::PoisonError;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use ctxctl_app::{AppConfig, SystemClock};
@@ -254,7 +255,7 @@ fn run_replay(cfg: &AppConfig, action: ReplayAction) -> Result<(), String> {
                     if probes_selected >= max_probes {
                         break;
                     }
-                    probes_selected += 1;
+                    probes_selected = probes_selected.saturating_add(1);
                     for arm in arms {
                         jobs.push((probes_selected, w, p, arm));
                     }
@@ -283,14 +284,14 @@ fn run_replay(cfg: &AppConfig, action: ReplayAction) -> Result<(), String> {
                                 arm.as_str()
                             );
                             match execute_probe(target_harness, &bin, &eval_state_dir, &model, w, p, arm) {
-                                Ok(rec) => records.lock().unwrap().push(rec),
+                                Ok(rec) => records.lock().unwrap_or_else(PoisonError::into_inner).push(rec),
                                 Err(err) => eprintln!("  [warn] skipped due to error: {err}"),
                             }
                         }
                     });
                 }
             });
-            let records = records.into_inner().unwrap();
+            let records = records.into_inner().unwrap_or_else(PoisonError::into_inner);
 
             let report = aggregate_report(target_harness, model, records);
             let res_path = output.unwrap_or_else(|| match target_harness {

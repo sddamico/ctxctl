@@ -1,5 +1,7 @@
 //! Application use cases and port orchestration (`Ingest`, `Search`, `Read`, `Inspect`, `BindCall`).
 
+#![deny(clippy::print_stdout, reason = "`ctxctl mcp` and the hooks answer on stdout")]
+
 pub mod config;
 mod context_limits;
 pub mod git;
@@ -33,6 +35,7 @@ pub enum AppError {
 pub struct SystemClock;
 
 impl Clock for SystemClock {
+    #[expect(clippy::disallowed_methods, reason = "this is the system's `Clock`")]
     fn now_unix_secs(&self) -> u64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -237,6 +240,10 @@ impl CtxApp {
         cwd: Option<&Path>,
     ) -> Result<String, AppError> {
         if transcript_path.exists() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "what the archive already holds is still worth handing back"
+            )]
             let _ = self.store.ingest_session(key, transcript_path, self.clock.as_ref());
         }
         let trail = self.store.artifact_trail(key, ReadCutoff::Live)?;
@@ -261,7 +268,7 @@ impl CtxApp {
         if !trail.entries.is_empty() {
             lines.push("Session Artifact Trail (tool effects from this session only):".to_string());
             let limits = self.config.limits;
-            let used: usize = lines.iter().chain(&footer).map(|l| l.len() + 1).sum();
+            let used: usize = lines.iter().chain(&footer).map(|l| l.len().saturating_add(1)).sum();
             lines.extend(trail.render_within(
                 limits.post_compact_max_bytes.saturating_sub(used),
                 limits.post_compact_max_reads,

@@ -24,10 +24,7 @@ enum Command {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("xtask lives under workspace root")
-        .to_path_buf();
+    let root = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/.."));
 
     match cli.command {
         Command::Plugins { check } => match run_plugins(&root, check) {
@@ -257,9 +254,7 @@ fn build_plugin_files() -> BTreeMap<&'static str, String> {
 }
 
 fn pretty(v: &serde_json::Value) -> String {
-    let mut s = serde_json::to_string_pretty(v).expect("valid json");
-    s.push('\n');
-    s
+    format!("{v:#}\n")
 }
 
 fn unified_skill() -> &'static str {

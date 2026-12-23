@@ -54,8 +54,8 @@ pub fn observe_workspace(cwd: &Path) -> WorkspaceSnapshot {
     let status_out = git_stdout_raw(cwd, &["status", "--porcelain"]).unwrap_or_default();
     let changed_paths: Vec<String> = status_out
         .lines()
-        .filter(|l| l.len() > 3)
-        .map(|l| l[3..].trim().to_string())
+        .filter_map(|l| l.get(3..))
+        .map(|path| path.trim().to_string())
         .take(50)
         .collect();
 
@@ -150,12 +150,9 @@ mod tests {
         );
         fs::write(repo.join("Cargo.lock"), "v2\n").unwrap();
 
-        let snap = observe_workspace(repo);
-        match snap {
-            WorkspaceSnapshot::Dirty { changed_paths, .. } => {
-                assert_eq!(changed_paths, vec!["Cargo.lock"]);
-            }
-            other => panic!("expected Dirty, got {other:?}"),
-        }
+        let WorkspaceSnapshot::Dirty { changed_paths, .. } = observe_workspace(repo) else {
+            panic!("expected a dirty checkout");
+        };
+        assert_eq!(changed_paths, vec!["Cargo.lock"]);
     }
 }

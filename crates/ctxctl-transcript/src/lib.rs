@@ -1,12 +1,16 @@
 //! Pure per-harness transcript parsers emitting normalized `ctxctl-domain` events and `ToolEffect`s.
 //! Hook I/O and filesystem storage do not belong here.
 
+#![deny(clippy::print_stdout, reason = "`ctxctl mcp` and the hooks answer on stdout")]
+
 mod agy;
 mod claude;
 mod codex;
 
 use ctxctl_domain::{EventPayload, Harness, Provenance, ReplyUsage, ToolEffect};
 use thiserror::Error;
+
+pub use codex::codex_thread_id;
 
 #[derive(Debug, Error)]
 pub enum ParseError {

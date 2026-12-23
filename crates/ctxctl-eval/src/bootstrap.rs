@@ -56,25 +56,25 @@ pub fn session_cluster_bootstrap(observations: &[PairedObservation], iterations:
         let mut sum_diff = 0.0;
         let mut count = 0usize;
         for _ in 0..n_sessions {
-            let idx = (rng.next_u64() as usize) % n_sessions;
-            for obs in &cluster_list[idx] {
+            for obs in rng.pick(&cluster_list).into_iter().flatten() {
                 sum_diff += obs.treatment_score - obs.baseline_score;
-                count += 1;
+                count = count.saturating_add(1);
             }
         }
         diffs.push((sum_diff / count.max(1) as f64) * 100.0);
     }
     diffs.sort_by(|a, b| a.total_cmp(b));
 
-    let low_idx = ((iters as f64) * 0.025).floor() as usize;
-    let high_idx = (((iters as f64) * 0.975).ceil() as usize).min(iters - 1);
+    // The middle 95% leaves out one fortieth at each end.
+    let tail = iters / 40;
+    let at = |idx: usize| diffs.get(idx).copied().unwrap_or(f64::NAN);
 
     BootstrapResult {
         mean_baseline_pct: mean_base * 100.0,
         mean_treatment_pct: mean_treat * 100.0,
         diff_pp,
-        ci95_low_pp: diffs[low_idx],
-        ci95_high_pp: diffs[high_idx],
+        ci95_low_pp: at(tail),
+        ci95_high_pp: at(iters.saturating_sub(tail)),
         n_probes,
         n_sessions,
     }
@@ -90,6 +90,11 @@ impl XorShift64 {
         x ^= x << 17;
         self.0 = x;
         x
+    }
+
+    fn pick<'a, T>(&mut self, items: &'a [T]) -> Option<&'a T> {
+        let idx = self.next_u64().checked_rem(items.len() as u64)?;
+        items.get(usize::try_from(idx).ok()?)
     }
 }
 

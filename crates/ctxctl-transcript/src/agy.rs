@@ -60,7 +60,7 @@ pub fn parse_agy_line(line: &str) -> Result<Option<ParsedEvent>, ParseError> {
             let mut tool_effects = Vec::new();
             let mut first_tool_name = None;
             if let Some(Value::Array(calls)) = obj.get("tool_calls") {
-                for (i, call) in calls.iter().enumerate() {
+                for (steps_after_reply, call) in (1u64..).zip(calls) {
                     let name = call.get("name").and_then(Value::as_str).unwrap_or("");
                     if first_tool_name.is_none() && !name.is_empty() {
                         first_tool_name = Some(name.to_string());
@@ -68,7 +68,9 @@ pub fn parse_agy_line(line: &str) -> Result<Option<ParsedEvent>, ParseError> {
                     let args = call.get("args");
                     if let Some(eff) = extract_agy_tool_effect(name, args) {
                         // Results carry no call ID. They take the steps right after the reply, in call order.
-                        let result_step = step_index.map(|step| (step + 1 + i as u64).to_string());
+                        let result_step = step_index
+                            .and_then(|step| step.checked_add(steps_after_reply))
+                            .map(|step| step.to_string());
                         tool_effects.push((result_step, eff));
                     }
                     if let Some(a) = args {

@@ -1,3 +1,5 @@
+#![deny(clippy::print_stdout, reason = "stdout carries the MCP protocol")]
+
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
@@ -169,7 +171,7 @@ fn dispatch_tool_call(app: &CtxApp, params: &Value, eval_lock: Option<&EvalLock>
                 "trail" => InspectDetail::Trail,
                 other => return tool_error(format!("invalid detail: {other}")),
             };
-            let limit = args.get("limit").and_then(Value::as_u64).map(|n| n as usize);
+            let limit = count_arg(&args, "limit");
             match app.inspect(&key, &transcript_path, detail, limit, cutoff) {
                 Ok(mut report) => {
                     for item in &mut report.items {
@@ -202,11 +204,7 @@ fn dispatch_tool_call(app: &CtxApp, params: &Value, eval_lock: Option<&EvalLock>
                 }
                 None => None,
             };
-            let limit = args
-                .get("limit")
-                .and_then(Value::as_u64)
-                .map(|n| n as usize)
-                .unwrap_or(app.config().limits.default_search_limit);
+            let limit = count_arg(&args, "limit").unwrap_or(app.config().limits.default_search_limit);
 
             let query = SearchQuery {
                 query: query_str.to_string(),
@@ -230,7 +228,7 @@ fn dispatch_tool_call(app: &CtxApp, params: &Value, eval_lock: Option<&EvalLock>
                 return tool_error("missing required integer `event_seq` >= 1".into());
             };
             let cursor = args.get("cursor").and_then(Value::as_str);
-            let max_chars = args.get("max_chars").and_then(Value::as_u64).map(|n| n as usize);
+            let max_chars = count_arg(&args, "max_chars");
             match app.read(&key, &transcript_path, EventSeq(seq_num), cursor, max_chars, cutoff) {
                 Ok(mut page) => {
                     page.payload = match page.payload {
@@ -244,7 +242,9 @@ fn dispatch_tool_call(app: &CtxApp, params: &Value, eval_lock: Option<&EvalLock>
                             preview: wrap_untrusted(&preview),
                             original_bytes,
                         },
-                        other => other,
+                        other @ (EventPayload::Image { .. }
+                        | EventPayload::Binary { .. }
+                        | EventPayload::Unknown { .. }) => other,
                     };
                     tool_json(&page)
                 }
@@ -253,6 +253,11 @@ fn dispatch_tool_call(app: &CtxApp, params: &Value, eval_lock: Option<&EvalLock>
         }
         other => tool_error(format!("unknown tool: {other}")),
     }
+}
+
+fn count_arg(args: &Value, name: &str) -> Option<usize> {
+    let count = args.get(name)?.as_u64()?;
+    Some(usize::try_from(count).unwrap_or(usize::MAX))
 }
 
 fn wrap_untrusted(text: &str) -> String {

@@ -50,10 +50,7 @@ impl UsageSnapshot {
             .input_tokens
             .saturating_add(self.cache_write_tokens)
             .saturating_add(self.cache_read_tokens);
-        if denom == 0 {
-            return None;
-        }
-        Some((self.cache_read_tokens.saturating_mul(100)) / denom)
+        self.cache_read_tokens.saturating_mul(100).checked_div(denom)
     }
 
     pub fn add_cumulative(&mut self, turn: UsageSnapshot) {
@@ -96,7 +93,7 @@ impl SessionUsage {
             Some(last) if last.reply_id == reply.reply_id => {
                 self.cumulative = self.cumulative.combine(last.usage, u64::saturating_sub);
             }
-            _ => self.turns += 1,
+            _ => self.turns = self.turns.saturating_add(1),
         }
         self.cumulative.add_cumulative(reply.usage);
         self.last = Some(reply);
@@ -215,12 +212,10 @@ pub struct MeterSnapshot {
 impl MeterSnapshot {
     pub fn render_line(&self) -> String {
         let ctx = format_compact(self.context_tokens);
-        let ctx_part = match self.context_window {
-            Some(win) if win > 0 => {
-                let pct = (self.context_tokens.saturating_mul(100)) / win;
-                format!("{ctx}/{} ({pct}%)", format_compact(win))
-            }
-            _ => ctx,
+        let used_percent = |win| self.context_tokens.saturating_mul(100).checked_div(win);
+        let ctx_part = match self.context_window.and_then(|win| Some((win, used_percent(win)?))) {
+            Some((win, pct)) => format!("{ctx}/{} ({pct}%)", format_compact(win)),
+            None => ctx,
         };
         let total_in = self
             .cumulative

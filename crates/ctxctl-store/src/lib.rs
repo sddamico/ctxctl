@@ -1,6 +1,8 @@
 //! SQLite archive storage (`registry.db` + per-session `sessions/<key>.db`),
 //! single redacted `SourceReader` path, and contentless word + trigram FTS5 indexes.
 
+#![deny(clippy::print_stdout, reason = "`ctxctl mcp` and the hooks answer on stdout")]
+
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
@@ -164,7 +166,7 @@ impl ArchiveStore {
              ON CONFLICT(canonical_id) DO UPDATE SET
                 transcript_path = excluded.transcript_path,
                 last_seen_at = excluded.last_seen_at",
-            params![canonical_id, key.harness().as_str(), key_json, db_file, path_str, now as i64],
+            params![canonical_id, key.harness().as_str(), key_json, db_file, path_str, now],
         )?;
         self.get_session(key)?
             .ok_or_else(|| StoreError::Read(ReadError::SourceUnavailable))
@@ -185,9 +187,9 @@ impl ArchiveStore {
                         r.get::<_, String>(2)?,
                         r.get::<_, String>(3)?,
                         r.get::<_, String>(4)?,
-                        r.get::<_, i64>(5)?,
-                        r.get::<_, i64>(6)?,
-                        r.get::<_, i64>(7)?,
+                        r.get::<_, u64>(5)?,
+                        r.get::<_, u64>(6)?,
+                        r.get::<_, u32>(7)?,
                     ))
                 },
             )
@@ -202,9 +204,9 @@ impl ArchiveStore {
             session_key,
             db_file,
             transcript_path: PathBuf::from(tpath),
-            started_at: started_at.max(0) as u64,
-            last_seen_at: last_seen_at.max(0) as u64,
-            last_meter_turn: last_meter_turn.max(0) as u32,
+            started_at,
+            last_seen_at,
+            last_meter_turn,
         }))
     }
 
@@ -220,9 +222,9 @@ impl ArchiveStore {
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
-                r.get::<_, i64>(4)?,
-                r.get::<_, i64>(5)?,
-                r.get::<_, i64>(6)?,
+                r.get::<_, u64>(4)?,
+                r.get::<_, u64>(5)?,
+                r.get::<_, u32>(6)?,
             ))
         })?;
         let mut out = Vec::new();
@@ -235,9 +237,9 @@ impl ArchiveStore {
                 session_key,
                 db_file,
                 transcript_path: PathBuf::from(tpath),
-                started_at: started_at.max(0) as u64,
-                last_seen_at: last_seen_at.max(0) as u64,
-                last_meter_turn: last_meter_turn.max(0) as u32,
+                started_at,
+                last_seen_at,
+                last_meter_turn,
             });
         }
         Ok(out)
@@ -261,7 +263,7 @@ impl ArchiveStore {
                 key.canonical_id(),
                 key_json,
                 transcript_path.to_string_lossy().to_string(),
-                clock.now_unix_secs() as i64
+                clock.now_unix_secs()
             ],
         )?;
         Ok(())
@@ -278,7 +280,7 @@ impl ArchiveStore {
                         r.get::<_, String>(0)?,
                         r.get::<_, String>(1)?,
                         r.get::<_, String>(2)?,
-                        r.get::<_, i64>(3)?,
+                        r.get::<_, u64>(3)?,
                     ))
                 },
             )
@@ -290,7 +292,7 @@ impl ArchiveStore {
             tool_use_id: id,
             session_key: serde_json::from_str(&key_json)?,
             transcript_path: PathBuf::from(tpath),
-            created_at: created_at.max(0) as u64,
+            created_at,
         }))
     }
 
@@ -304,7 +306,7 @@ impl ArchiveStore {
         let json = serde_json::to_string(snapshot)?;
         conn.execute(
             "INSERT INTO workspace_snapshots (canonical_id, captured_at, snapshot_json) VALUES (?1, ?2, ?3)",
-            params![key.canonical_id(), clock.now_unix_secs() as i64, json],
+            params![key.canonical_id(), clock.now_unix_secs(), json],
         )?;
         Ok(())
     }
@@ -321,7 +323,7 @@ impl ArchiveStore {
                     "SELECT snapshot_json FROM workspace_snapshots
                      WHERE canonical_id = ?1 AND captured_at <= ?2
                      ORDER BY captured_at DESC, id DESC LIMIT 1",
-                    params![key.canonical_id(), ts as i64],
+                    params![key.canonical_id(), ts],
                     |r| r.get(0),
                 )
                 .optional()?,
@@ -346,7 +348,7 @@ impl ArchiveStore {
         let conn = Self::open_conn(&self.registry_path)?;
         let changed = conn.execute(
             "UPDATE sessions SET last_meter_turn = ?2 WHERE canonical_id = ?1 AND last_meter_turn < ?2",
-            params![key.canonical_id(), turn as i64],
+            params![key.canonical_id(), turn],
         )?;
         Ok(changed > 0)
     }
@@ -485,20 +487,17 @@ impl ArchiveStore {
 
         let mut new_events = 0usize;
         let mut saw_partial = false;
-        let mut cursor = 0usize;
         let redactor = Redactor;
 
         let tx = conn.transaction()?;
-        while cursor < buf.len() {
-            let Some(rel_nl) = buf[cursor..].iter().position(|&b| b == b'\n') else {
+        for line in buf.split_inclusive(|&b| b == b'\n') {
+            let Some(line_bytes) = line.strip_suffix(b"\n") else {
                 // Trailing bytes without newline: leave byte_offset before this incomplete line.
                 saw_partial = true;
                 break;
             };
-            let line_start = byte_offset + cursor as u64;
-            let line_bytes = &buf[cursor..cursor + rel_nl];
-            let line_len = line_bytes.len() as u64;
-            cursor += rel_nl + 1;
+            let line_start = byte_offset;
+            byte_offset = byte_offset.saturating_add(line.len() as u64);
 
             let Ok(line_str) = std::str::from_utf8(line_bytes) else {
                 continue;
@@ -539,19 +538,19 @@ impl ArchiveStore {
                 continue;
             }
 
-            last_seq += 1;
-            new_events += 1;
+            last_seq = last_seq.saturating_add(1);
+            new_events = new_events.saturating_add(1);
             tx.execute(
                 "INSERT INTO events (seq, source_offset, source_len, provenance, tool_name, est_tokens, redacted_char_len, is_compaction_boundary, payload_kind, effect_json)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
-                    last_seq as i64,
-                    line_start as i64,
-                    line_len as i64,
+                    last_seq,
+                    line_start,
+                    line_bytes.len(),
                     parsed.provenance.as_str(),
                     parsed.tool_name,
-                    est_tokens as i64,
-                    char_len as i64,
+                    est_tokens,
+                    char_len,
                     i64::from(parsed.is_compaction_boundary),
                     payload_kind,
                     effect_json
@@ -562,7 +561,7 @@ impl ArchiveStore {
                 if let Some(cid) = call_id {
                     tx.execute(
                         "INSERT OR REPLACE INTO tool_calls (call_id, event_seq, effect_idx) VALUES (?1, ?2, ?3)",
-                        params![cid, last_seq as i64, idx as i64],
+                        params![cid, last_seq, idx],
                     )?;
                 }
             }
@@ -570,18 +569,17 @@ impl ArchiveStore {
             if !redacted.as_str().is_empty() {
                 tx.execute(
                     "INSERT INTO events_fts(rowid, content) VALUES (?1, ?2)",
-                    params![last_seq as i64, redacted.as_str()],
+                    params![last_seq, redacted.as_str()],
                 )?;
                 if char_len >= 3 {
                     tx.execute(
                         "INSERT INTO events_trigram(rowid, content) VALUES (?1, ?2)",
-                        params![last_seq as i64, redacted.as_str()],
+                        params![last_seq, redacted.as_str()],
                     )?;
                 }
             }
         }
 
-        byte_offset += cursor as u64;
         let pre_offset_hash = hash_prefix_before_offset(transcript_path, byte_offset)?;
         let final_state = if saw_partial {
             IngestState::PartialLine
@@ -598,17 +596,17 @@ impl ArchiveStore {
              VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 transcript_path.to_string_lossy().to_string(),
-                file_dev as i64,
-                file_ino as i64,
-                byte_offset as i64,
+                file_dev.cast_signed(),
+                file_ino.cast_signed(),
+                byte_offset,
                 pre_offset_hash,
-                last_seq as i64,
-                REDACTOR_VERSION as i64,
+                last_seq,
+                REDACTOR_VERSION,
                 ingest_state_str(final_state),
                 model,
-                context_window.map(|w| w as i64),
+                context_window,
                 serde_json::to_string(&usage)?,
-                compaction_gen as i64
+                compaction_gen
             ],
         )?;
         tx.commit()?;
@@ -627,21 +625,9 @@ impl ArchiveStore {
         source_offset: u64,
         source_len: u64,
     ) -> Result<(RedactedText, EventPayload), StoreError> {
-        let mut file = File::open(transcript_path).map_err(|_| StoreError::Read(ReadError::SourceUnavailable))?;
-        let file_len = file
-            .metadata()
-            .map_err(|_| StoreError::Read(ReadError::SourceUnavailable))?
-            .len();
-        if source_offset.saturating_add(source_len) > file_len {
-            return Err(StoreError::Read(ReadError::SourceUnavailable));
-        }
-        file.seek(SeekFrom::Start(source_offset))?;
-        let mut raw = vec![0u8; source_len as usize];
-        file.read_exact(&mut raw)?;
-        let line = std::str::from_utf8(&raw).map_err(|_| StoreError::Read(ReadError::SourceUnavailable))?;
-        let parsed = parse_line(harness, line)
-            .map_err(|_| StoreError::Read(ReadError::SourceUnavailable))?
-            .ok_or(StoreError::Read(ReadError::SourceUnavailable))?;
+        let parsed = read_source_line(transcript_path, source_offset, source_len)
+            .and_then(|line| parse_line(harness, &line).ok().flatten())
+            .ok_or(ReadError::SourceUnavailable)?;
         let redactor = Redactor;
         let text = redactor.redact(&parsed.text_for_index);
         let payload = match parsed.payload {
@@ -655,7 +641,7 @@ impl ArchiveStore {
                 preview: redactor.redact(&preview).into_inner(),
                 original_bytes,
             },
-            other => other,
+            other @ (EventPayload::Image { .. } | EventPayload::Binary { .. } | EventPayload::Unknown { .. }) => other,
         };
         Ok((text, payload))
     }
@@ -680,7 +666,7 @@ impl ArchiveStore {
         }
         let conn = Self::open_conn(&db_path)?;
         let max_seq = cutoff_max_seq(query.cutoff);
-        let candidate_limit = (query.limit.max(1) * 4) as i64;
+        let candidate_limit = sql_limit(query.limit.max(1).saturating_mul(4));
 
         let candidate_seqs: Vec<u64> = match query.mode {
             SearchMode::Fts => {
@@ -692,8 +678,8 @@ impl ArchiveStore {
                      WHERE events_fts MATCH ?1 AND rowid <= ?2
                      ORDER BY bm25(events_fts) LIMIT ?3",
                 )?;
-                let rows = stmt.query_map(params![sanitized, max_seq, candidate_limit], |r| r.get::<_, i64>(0))?;
-                rows.filter_map(Result::ok).map(|v| v as u64).collect()
+                let rows = stmt.query_map(params![sanitized, max_seq, candidate_limit], |r| r.get(0))?;
+                rows.collect::<Result<_, _>>()?
             }
             SearchMode::Literal => {
                 let escaped = format!("\"{}\"", query.query.replace('"', "\"\""));
@@ -702,8 +688,8 @@ impl ArchiveStore {
                      WHERE events_trigram MATCH ?1 AND rowid <= ?2
                      ORDER BY rowid DESC LIMIT ?3",
                 )?;
-                let rows = stmt.query_map(params![escaped, max_seq, candidate_limit], |r| r.get::<_, i64>(0))?;
-                rows.filter_map(Result::ok).map(|v| v as u64).collect()
+                let rows = stmt.query_map(params![escaped, max_seq, candidate_limit], |r| r.get(0))?;
+                rows.collect::<Result<_, _>>()?
             }
         };
 
@@ -717,14 +703,14 @@ impl ArchiveStore {
                 .query_row(
                     "SELECT source_offset, source_len, provenance, tool_name, redacted_char_len
                      FROM events WHERE seq = ?1 AND seq <= ?2",
-                    params![seq as i64, max_seq],
+                    params![seq, max_seq],
                     |r| {
                         Ok((
-                            r.get::<_, i64>(0)? as u64,
-                            r.get::<_, i64>(1)? as u64,
+                            r.get::<_, u64>(0)?,
+                            r.get::<_, u64>(1)?,
                             r.get::<_, String>(2)?,
                             r.get::<_, Option<String>>(3)?,
-                            r.get::<_, i64>(4)? as usize,
+                            r.get::<_, usize>(4)?,
                         ))
                     },
                 )
@@ -779,11 +765,11 @@ impl ArchiveStore {
         let row = conn
             .query_row(
                 "SELECT source_offset, source_len, provenance, tool_name FROM events WHERE seq = ?1",
-                params![seq.0 as i64],
+                params![seq.0],
                 |r| {
                     Ok((
-                        r.get::<_, i64>(0)? as u64,
-                        r.get::<_, i64>(1)? as u64,
+                        r.get::<_, u64>(0)?,
+                        r.get::<_, u64>(1)?,
                         r.get::<_, String>(2)?,
                         r.get::<_, Option<String>>(3)?,
                     ))
@@ -833,7 +819,9 @@ impl ArchiveStore {
                     }),
                 )
             }
-            other => (other, None),
+            other @ (EventPayload::Image { .. } | EventPayload::Binary { .. } | EventPayload::Unknown { .. }) => {
+                (other, None)
+            }
         };
 
         Ok(ReadPage {
@@ -913,13 +901,13 @@ impl ArchiveStore {
 
         let total_events: usize =
             conn.query_row("SELECT COUNT(*) FROM events WHERE seq <= ?1", params![max_seq], |r| {
-                r.get::<_, i64>(0)
-            })? as usize;
+                r.get(0)
+            })?;
         let indexed_through: Option<EventSeq> = conn
             .query_row("SELECT MAX(seq) FROM events WHERE seq <= ?1", params![max_seq], |r| {
-                r.get::<_, Option<i64>>(0)
+                r.get::<_, Option<u64>>(0)
             })?
-            .map(|v| EventSeq(v as u64));
+            .map(EventSeq);
 
         // Active estimated tokens count only events since the latest compaction boundary within cutoff.
         let latest_compact_seq: i64 = conn.query_row(
@@ -930,13 +918,13 @@ impl ArchiveStore {
         let estimated_active_tokens: u64 = conn.query_row(
             "SELECT COALESCE(SUM(est_tokens), 0) FROM events WHERE seq >= ?1 AND seq <= ?2",
             params![latest_compact_seq, max_seq],
-            |r| r.get::<_, i64>(0),
-        )? as u64;
+            |r| r.get(0),
+        )?;
         let compaction_gen: u32 = conn.query_row(
             "SELECT COUNT(*) FROM events WHERE is_compaction_boundary = 1 AND seq <= ?1",
             params![max_seq],
-            |r| r.get::<_, i64>(0),
-        )? as u32;
+            |r| r.get(0),
+        )?;
 
         let (model, context_window, last_usage, estimated_cost_usd) = if let Some(m) = meta {
             let spec = m.model.as_deref().and_then(|name| catalog.lookup(name));
@@ -959,14 +947,14 @@ impl ArchiveStore {
                      FROM events WHERE seq <= ?1 ORDER BY {order} LIMIT ?2"
                 );
                 let mut stmt = conn.prepare(&sql)?;
-                let rows = stmt.query_map(params![max_seq, limit as i64], |r| {
+                let rows = stmt.query_map(params![max_seq, sql_limit(limit)], |r| {
                     Ok((
-                        r.get::<_, i64>(0)? as u64,
-                        r.get::<_, i64>(1)? as u64,
-                        r.get::<_, i64>(2)? as u64,
+                        r.get::<_, u64>(0)?,
+                        r.get::<_, u64>(1)?,
+                        r.get::<_, u64>(2)?,
                         r.get::<_, String>(3)?,
                         r.get::<_, Option<String>>(4)?,
-                        r.get::<_, i64>(5)? as u64,
+                        r.get::<_, u64>(5)?,
                     ))
                 })?;
                 let mut out = Vec::new();
@@ -1040,11 +1028,7 @@ impl ArchiveStore {
              WHERE provenance = 'human' AND seq <= ?1 ORDER BY seq ASC",
         )?;
         let rows = stmt.query_map(params![max_seq], |r| {
-            Ok((
-                r.get::<_, i64>(0)? as u64,
-                r.get::<_, i64>(1)? as u64,
-                r.get::<_, i64>(2)? as u64,
-            ))
+            Ok((r.get::<_, u64>(0)?, r.get::<_, u64>(1)?, r.get::<_, u64>(2)?))
         })?;
         let mut out = Vec::new();
         for row in rows {
@@ -1079,9 +1063,9 @@ impl ArchiveStore {
         )?;
         let rows = stmt.query_map(params![max_seq], |r| {
             Ok((
-                r.get::<_, i64>(0)? as u64,
-                r.get::<_, i64>(1)? as u64,
-                r.get::<_, i64>(2)? as u64,
+                r.get::<_, u64>(0)?,
+                r.get::<_, u64>(1)?,
+                r.get::<_, u64>(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, Option<String>>(4)?,
                 r.get::<_, i64>(5)? != 0,
@@ -1153,10 +1137,10 @@ impl ArchiveStore {
     pub fn purge_older_than(&self, days: u32, clock: &dyn Clock) -> Result<usize, StoreError> {
         let cutoff = clock.now_unix_secs().saturating_sub(u64::from(days) * 86_400);
         let sessions = self.list_sessions()?;
-        let mut count = 0;
+        let mut count = 0usize;
         for s in sessions {
             if s.last_seen_at <= cutoff && self.purge_session(&s.canonical_id)? {
-                count += 1;
+                count = count.saturating_add(1);
             }
         }
         Ok(count)
@@ -1164,10 +1148,10 @@ impl ArchiveStore {
 
     pub fn purge_all(&self) -> Result<usize, StoreError> {
         let sessions = self.list_sessions()?;
-        let mut count = 0;
+        let mut count = 0usize;
         for s in sessions {
             if self.purge_session(&s.canonical_id)? {
-                count += 1;
+                count = count.saturating_add(1);
             }
         }
         Ok(count)
@@ -1205,16 +1189,16 @@ fn load_ingest_meta(conn: &Connection) -> Result<Option<StoredIngestMeta>, Store
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)? as u64,
-                    r.get::<_, i64>(2)? as u64,
-                    r.get::<_, i64>(3)? as u64,
+                    r.get::<_, i64>(1)?.cast_unsigned(),
+                    r.get::<_, i64>(2)?.cast_unsigned(),
+                    r.get::<_, u64>(3)?,
                     r.get::<_, String>(4)?,
-                    r.get::<_, i64>(5)? as u64,
-                    r.get::<_, i64>(6)? as u32,
+                    r.get::<_, u64>(5)?,
+                    r.get::<_, u32>(6)?,
                     r.get::<_, Option<String>>(7)?,
-                    r.get::<_, Option<i64>>(8)?.map(|v| v as u64),
+                    r.get::<_, Option<u64>>(8)?,
                     r.get::<_, String>(9)?,
-                    r.get::<_, i64>(10)? as u32,
+                    r.get::<_, u32>(10)?,
                 ))
             },
         )
@@ -1256,7 +1240,7 @@ fn confirm_tool_call(tx: &rusqlite::Transaction<'_>, call_id: &str) -> Result<()
         .query_row(
             "SELECT event_seq, effect_idx FROM tool_calls WHERE call_id = ?1",
             params![call_id],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? as usize)),
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, usize>(1)?)),
         )
         .optional()?;
     let Some((seq, idx)) = row else {
@@ -1284,8 +1268,20 @@ fn confirm_tool_call(tx: &rusqlite::Transaction<'_>, call_id: &str) -> Result<()
 fn cutoff_max_seq(cutoff: ReadCutoff) -> i64 {
     match cutoff {
         ReadCutoff::Live => i64::MAX,
-        ReadCutoff::At(seq) => seq.0.min(i64::MAX as u64) as i64,
+        ReadCutoff::At(seq) => i64::try_from(seq.0).unwrap_or(i64::MAX),
     }
+}
+
+fn sql_limit(limit: usize) -> i64 {
+    i64::try_from(limit).unwrap_or(i64::MAX)
+}
+
+fn read_source_line(transcript_path: &Path, offset: u64, len: u64) -> Option<String> {
+    let mut file = File::open(transcript_path).ok()?;
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut line = String::new();
+    file.take(len).read_to_string(&mut line).ok()?;
+    (line.len() as u64 == len).then_some(line)
 }
 
 fn payload_kind_str(p: &EventPayload) -> &'static str {
@@ -1326,16 +1322,19 @@ fn extract_snippet(text: &str, query: &str, radius: usize) -> String {
             .find_map(|tok| lower_text.find(&tok.to_ascii_lowercase()))
     });
     let center_char = match match_byte {
-        Some(b) => text[..b.min(text.len())].chars().count(),
+        Some(at) => text.char_indices().take_while(|&(i, _)| i < at).count(),
         None => 0,
     };
     let start = center_char.saturating_sub(radius);
-    let end = (center_char + query.chars().count() + radius).min(chars.len());
+    let end = center_char
+        .saturating_add(query.chars().count())
+        .saturating_add(radius)
+        .min(chars.len());
     let mut out = String::new();
     if start > 0 {
         out.push('…');
     }
-    out.extend(&chars[start..end]);
+    out.extend(chars.get(start..end).unwrap_or_default());
     if end < chars.len() {
         out.push('…');
     }
@@ -1356,9 +1355,8 @@ fn hash_prefix_before_offset(path: &Path, offset: u64) -> Result<String, StoreEr
 
     if offset > 512 {
         let tail_start = offset.saturating_sub(512);
-        let tail_len = (offset - tail_start) as usize;
         file.seek(SeekFrom::Start(tail_start))?;
-        let mut tail = vec![0u8; tail_len];
+        let mut tail = [0u8; 512];
         file.read_exact(&mut tail)?;
         hash = fnv1a64_update(hash, &tail);
     }

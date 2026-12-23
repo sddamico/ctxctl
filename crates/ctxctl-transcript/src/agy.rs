@@ -202,7 +202,7 @@ fn extract_agy_tool_effect(name: &str, args: Option<&Value>) -> Option<ToolEffec
             .get("CommandLine")
             .and_then(Value::as_str)
             .map(|cmd| ToolEffect::Exec {
-                summary: cmd.chars().take(120).collect(),
+                summary: cmd.to_string(),
                 status: EffectStatus::Attempted,
             }),
         _ => None,

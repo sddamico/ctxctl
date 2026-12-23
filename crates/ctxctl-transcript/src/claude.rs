@@ -307,7 +307,7 @@ fn extract_claude_tool_effect(name: &str, input: Option<&Value>) -> Option<ToolE
             status: EffectStatus::Attempted,
         }),
         "Bash" => obj.get("command").and_then(Value::as_str).map(|cmd| ToolEffect::Exec {
-            summary: cmd.chars().take(120).collect(),
+            summary: cmd.to_string(),
             status: EffectStatus::Attempted,
         }),
         _ => None,

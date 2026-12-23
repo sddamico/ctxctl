@@ -529,7 +529,11 @@ impl ArchiveStore {
             let redacted = redactor.redact(&parsed.text_for_index);
             let char_len = redacted.char_len();
             let est_tokens = estimate_tokens(char_len);
-            let effects: Vec<ToolEffect> = parsed.tool_effects.iter().map(|(_, e)| e.clone()).collect();
+            let (call_ids, effects): (Vec<Option<String>>, Vec<ToolEffect>) = parsed
+                .tool_effects
+                .into_iter()
+                .map(|(call_id, effect)| (call_id, effect.redacted(redactor)))
+                .unzip();
             let effect_json = serde_json::to_string(&effects)?;
             let payload_kind = payload_kind_str(&parsed.payload);
 
@@ -557,7 +561,7 @@ impl ArchiveStore {
                 ],
             )?;
 
-            for (idx, (call_id, _)) in parsed.tool_effects.iter().enumerate() {
+            for (idx, call_id) in call_ids.iter().enumerate() {
                 if let Some(cid) = call_id {
                     tx.execute(
                         "INSERT OR REPLACE INTO tool_calls (call_id, event_seq, effect_idx) VALUES (?1, ?2, ?3)",

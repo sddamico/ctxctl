@@ -173,7 +173,7 @@ fn command_effects(item: &Value, status: EffectStatus) -> Vec<ToolEffect> {
 
 fn exec_effect(command: &str, status: EffectStatus) -> ToolEffect {
     ToolEffect::Exec {
-        summary: command.chars().take(120).collect(),
+        summary: command.to_string(),
         status,
     }
 }

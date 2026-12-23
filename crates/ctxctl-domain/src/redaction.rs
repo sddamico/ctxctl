@@ -1,12 +1,14 @@
 use serde::{Deserialize, Serialize};
 
 /// Bump whenever redaction rules change so `ctxctl-store` invalidates stale cursors and reindexes.
-pub const REDACTOR_VERSION: u32 = 3;
+pub const REDACTOR_VERSION: u32 = 4;
 
 const REDACTED_MARKER: &str = "[REDACTED]";
 
 /// Whitespace as it looks inside a JSON string, which is how tool calls carry file contents and commands.
 const ESCAPED_WHITESPACE: [&str; 3] = ["\\n", "\\r", "\\t"];
+
+const BETWEEN_NAME_AND_SEPARATOR: [char; 5] = [' ', '\t', '"', '\'', '\\'];
 
 /// Canonical redacted text. All indexing, previews, reads, and quotes operate on this type.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,9 +55,10 @@ pub struct Redactor;
 impl Redactor {
     pub fn redact(&self, raw: &str) -> RedactedText {
         let mut s = redact_pem_blocks(raw);
+        // Before the token passes, which can hide the name of the next secret.
+        s = redact_secret_assignments(&s);
         s = redact_prefixed_tokens(&s);
         s = redact_bearer_headers(&s);
-        s = redact_secret_assignments(&s);
         RedactedText(s)
     }
 }
@@ -201,30 +204,37 @@ fn redact_assignments_in_line(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut rest = line;
     while let Some((name, separator, after)) = split_secret_assignment(rest) {
-        let (gap, value) = split_before(after, |c| !matches!(c, ' ' | '\t'));
+        let (gap, assigned) = split_before(after, |c| !matches!(c, ' ' | '\t'));
         out.push_str(name);
         out.push_str(separator);
         out.push_str(gap);
 
-        let (escape, unescaped) = split_before(value, |c| c != '\\');
-        let mut inner = unescaped.chars();
-        let (value, after_value) = match inner.next() {
-            Some(quote @ ('"' | '\'')) => {
+        let opening = strip_opening_quote(assigned);
+        let (value, after_value) = match opening {
+            Some((escape, quote, inner)) => split_quoted(inner, quote, escape),
+            None => split_unquoted(assigned),
+        };
+        if value.len() >= 8 && !value.starts_with(['[', '$']) && !names_next_secret(value, after_value) {
+            if let Some((escape, quote, _)) = opening {
                 out.push_str(escape);
                 out.push(quote);
-                split_quoted(inner.as_str(), quote, escape)
             }
-            _ => split_unquoted(value),
-        };
-        if value.len() >= 8 && !value.starts_with(['[', '$']) {
             out.push_str(REDACTED_MARKER);
+            rest = after_value;
         } else {
-            out.push_str(value);
+            // A value that stays can name the next secret.
+            rest = assigned;
         }
-        rest = after_value;
     }
     out.push_str(rest);
     out
+}
+
+/// The backslashes before an opening quote, the quote, and what follows it.
+fn strip_opening_quote(text: &str) -> Option<(&str, char, &str)> {
+    let (escape, unescaped) = split_before(text, |c| c != '\\');
+    let quote = unescaped.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    Some((escape, quote, unescaped.strip_prefix(quote)?))
 }
 
 /// Splits a quoted value from its closing quote. A quote inside the value has more backslashes than `escape`.
@@ -249,21 +259,31 @@ fn split_unquoted(text: &str) -> (&str, &str) {
         .filter_map(|escaped| value.find(escaped))
         .min()
         .unwrap_or(value.trim_end_matches('\\').len());
-    text.split_at(end)
+    let (value, after) = text.split_at(end);
+    // In `password=x&token: y`, the value stops before `token`.
+    match value.strip_suffix(['=', ':']).and_then(strip_secret_key) {
+        Some(before_name) => text.split_at(before_name.len()),
+        None => (value, after),
+    }
 }
 
 /// Splits at the first `=` or `:` that follows a secret's name.
 fn split_secret_assignment(text: &str) -> Option<(&str, &str, &str)> {
     text.match_indices(['=', ':']).find_map(|(at, separator)| {
         let (name, from_separator) = text.split_at(at);
-        if !ends_with_secret_key(name) {
-            return None;
-        }
+        strip_secret_key(name)?;
         Some((name, separator, from_separator.strip_prefix(separator)?))
     })
 }
 
-fn ends_with_secret_key(name: &str) -> bool {
+/// In `token: "client_secret": "..."`, the first value is only the name of the secret.
+fn names_next_secret(value: &str, after_value: &str) -> bool {
+    let next = after_value.trim_start_matches(BETWEEN_NAME_AND_SEPARATOR);
+    next.starts_with(['=', ':']) && strip_secret_key(value).is_some()
+}
+
+/// What comes before a secret's name at the end of `text`.
+fn strip_secret_key(text: &str) -> Option<&str> {
     const SECRET_KEYS: &[&str] = &[
         "api_key",
         "apikey",
@@ -279,16 +299,12 @@ fn ends_with_secret_key(name: &str) -> bool {
         "secret",
     ];
 
-    let name = name.trim_end_matches([' ', '\t', '"', '\'', '\\']);
-    SECRET_KEYS.iter().any(|key| {
-        name.len()
-            .checked_sub(key.len())
-            .and_then(|at| name.split_at_checked(at))
-            .is_some_and(|(before, last)| {
-                last.eq_ignore_ascii_case(key)
-                    && (!before.ends_with(|c: char| c.is_ascii_alphanumeric())
-                        || ESCAPED_WHITESPACE.iter().any(|escaped| before.ends_with(escaped)))
-            })
+    let name = text.trim_end_matches(BETWEEN_NAME_AND_SEPARATOR);
+    SECRET_KEYS.iter().find_map(|key| {
+        let (before, last) = name.split_at_checked(name.len().checked_sub(key.len())?)?;
+        let starts_a_word = !before.ends_with(|c: char| c.is_ascii_alphanumeric())
+            || ESCAPED_WHITESPACE.iter().any(|escaped| before.ends_with(escaped));
+        (last.eq_ignore_ascii_case(key) && starts_a_word).then_some(before)
     })
 }
 
@@ -334,6 +350,12 @@ mod tests {
                 "your token is token: hunter2hunter2, password='correct horse' ok",
                 "your token is token: [REDACTED], password='[REDACTED]' ok",
             ),
+            (
+                r#"token: "client_secret": "hunter2hunter2""#,
+                r#"token: "client_secret": "[REDACTED]""#,
+            ),
+            ("password=&api_key: hunter2hunter2", "password=&api_key: [REDACTED]"),
+            ("Bearer access_token='hunter2hunter2'", "Bearer [REDACTED]'[REDACTED]'"),
         ] {
             assert_eq!(Redactor.redact(raw).as_str(), expected);
         }

@@ -35,7 +35,7 @@ ctxctl       ctxctl-eval
 - **Keep `ctxctl-domain` pure**: no SQLite, filesystem, env var, system clock, HTTP or harness dependencies. Pass `Clock`, `ModelCatalog` and `PolicyLimits` in
 - **No dependency cycles**: harness tool schemas stop in `ctxctl-transcript`; hook I/O lives in `ctxctl`
 - **Bind per call, never per process**: one MCP process can serve several sessions. Every `tools/call` resolves its `SessionKey` from the harness's `_meta` and returns `SessionBindingError` on a miss. Never fall back to `cwd`, recency or inherited env
-- **One redacted text path**: raw transcript text never leaves `ctxctl-store`. Indexing, literal matching, previews, reads and quotes all use `RedactedText`
+- **One redacted text path**: raw transcript text never leaves `ctxctl-store`. Indexing, literal matching, previews, reads and quotes all use `RedactedText`, and the trail stores `ToolEffect::redacted`
 - **No second copy of transcripts**: the FTS5 indexes are contentless. Reads go back to the source transcript and redact again
 - **Never merge `ArtifactTrail` with `WorkspaceSnapshot`**: several sessions can share a checkout, so git state can't be attributed to one of them
 - **Only `Human` provenance is quoted as a user instruction**: it takes an explicit human origin in the transcript. Hook output, peers and reminders are never `Human`
@@ -92,6 +92,14 @@ Schemas and `_meta` keys come from live captures in [docs/phase0-verification.md
 - When a harness changes how it records something, reproduce it here before changing a parser
 - Read results in a later prompt than the calls that made them: Claude Code writes its transcript slightly behind the conversation
 - Claude Code's `REPL` can't be turned on against the mock, so `claude_repl.jsonl` covers it
+
+## Property tests
+
+`tests/properties.rs` in `ctxctl-domain` and `ctxctl-store` use `proptest` to check rules that hold for any input: a planted secret never gets out, a session read as it grows matches one read at the end, a reply counts once, and pages join up to the whole event.
+
+- When a secret can be written a new way, add it to `tests/support/planted_secret.rs`. Both crates use it
+- Turn a failure's shrunk input into a plain example test with the fix, and commit the `.proptest-regressions` file it leaves
+- After changing the redactor, search harder: `PROPTEST_CASES` doesn't override a test's own `cases`, so raise that number for one release-mode run
 
 ## Evals
 

@@ -170,6 +170,31 @@ pub enum ToolEffect {
 }
 
 impl ToolEffect {
+    /// Hides secrets, then shortens a command. The other order can cut a secret too short to recognize.
+    pub fn redacted(self, redactor: Redactor) -> Self {
+        const MAX_SUMMARY_CHARS: usize = 120;
+
+        let hide = |text: String| redactor.redact(&text).into_inner();
+        match self {
+            Self::Read { path, status } => Self::Read {
+                path: hide(path),
+                status,
+            },
+            Self::Edit { path, status } => Self::Edit {
+                path: hide(path),
+                status,
+            },
+            Self::Create { path, status } => Self::Create {
+                path: hide(path),
+                status,
+            },
+            Self::Exec { summary, status } => Self::Exec {
+                summary: hide(summary).chars().take(MAX_SUMMARY_CHARS).collect(),
+                status,
+            },
+        }
+    }
+
     pub fn is_mutation(&self) -> bool {
         matches!(self, Self::Create { .. } | Self::Edit { .. })
     }

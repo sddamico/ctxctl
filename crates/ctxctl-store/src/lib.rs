@@ -3,7 +3,6 @@
 
 #![deny(clippy::print_stdout, reason = "`ctxctl mcp` and the hooks answer on stdout")]
 
-use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 #[cfg(unix)]
@@ -393,10 +392,11 @@ impl ArchiveStore {
                 effect_json TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS tool_calls (
-                call_id TEXT PRIMARY KEY,
+                call_id TEXT NOT NULL,
                 event_seq INTEGER NOT NULL,
-                effect_idx INTEGER NOT NULL
-            );
+                effect_idx INTEGER NOT NULL,
+                PRIMARY KEY (call_id, event_seq, effect_idx)
+            ) WITHOUT ROWID;
             CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(content, tokenize='unicode61', content='');
             CREATE VIRTUAL TABLE IF NOT EXISTS events_trigram USING fts5(content, tokenize='trigram', content='');",
         )?;
@@ -566,7 +566,7 @@ impl ArchiveStore {
             for (idx, call_id) in call_ids.iter().enumerate() {
                 if let Some(cid) = call_id {
                     tx.execute(
-                        "INSERT OR REPLACE INTO tool_calls (call_id, event_seq, effect_idx) VALUES (?1, ?2, ?3)",
+                        "INSERT INTO tool_calls (call_id, event_seq, effect_idx) VALUES (?1, ?2, ?3)",
                         params![cid, last_seq, idx],
                     )?;
                 }
@@ -876,6 +876,7 @@ impl ArchiveStore {
                 model: None,
                 last_usage: None,
                 context_window: None,
+                compaction_limit: None,
                 estimated_active_tokens: 0,
                 estimated_cost_usd: None,
                 items: Vec::new(),
@@ -893,6 +894,7 @@ impl ArchiveStore {
                 model: None,
                 last_usage: None,
                 context_window: None,
+                compaction_limit: None,
                 estimated_active_tokens: 0,
                 estimated_cost_usd: None,
                 items: Vec::new(),
@@ -1010,6 +1012,7 @@ impl ArchiveStore {
             model,
             last_usage,
             context_window,
+            compaction_limit: None,
             estimated_active_tokens,
             estimated_cost_usd,
             items,
@@ -1241,33 +1244,37 @@ fn load_ingest_meta(conn: &Connection) -> Result<Option<StoredIngestMeta>, Store
     }))
 }
 
+/// Confirms every effect of a call. A call ID that turns up again means its latest event.
 fn confirm_tool_call(tx: &rusqlite::Transaction<'_>, call_id: &str) -> Result<(), StoreError> {
-    let row = tx
-        .query_row(
-            "SELECT event_seq, effect_idx FROM tool_calls WHERE call_id = ?1",
-            params![call_id],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, usize>(1)?)),
-        )
-        .optional()?;
-    let Some((seq, idx)) = row else {
+    let calls = tx
+        .prepare_cached(
+            "SELECT event_seq, effect_idx FROM tool_calls WHERE call_id = ?1
+             AND event_seq = (SELECT MAX(event_seq) FROM tool_calls WHERE call_id = ?1)",
+        )?
+        .query_map(params![call_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, usize>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let Some(&(seq, _)) = calls.first() else {
         return Ok(());
     };
     let json: String = tx.query_row("SELECT effect_json FROM events WHERE seq = ?1", params![seq], |r| {
         r.get(0)
     })?;
     let mut effects: Vec<ToolEffect> = serde_json::from_str(&json)?;
-    if let Some(eff) = effects.get_mut(idx) {
-        match eff {
+    for (_, idx) in calls {
+        if let Some(
             ToolEffect::Read { status, .. }
             | ToolEffect::Edit { status, .. }
             | ToolEffect::Create { status, .. }
-            | ToolEffect::Exec { status, .. } => *status = EffectStatus::Confirmed,
+            | ToolEffect::Exec { status, .. },
+        ) = effects.get_mut(idx)
+        {
+            *status = EffectStatus::Confirmed;
         }
-        tx.execute(
-            "UPDATE events SET effect_json = ?2 WHERE seq = ?1",
-            params![seq, serde_json::to_string(&effects)?],
-        )?;
     }
+    tx.execute(
+        "UPDATE events SET effect_json = ?2 WHERE seq = ?1",
+        params![seq, serde_json::to_string(&effects)?],
+    )?;
     Ok(())
 }
 
@@ -1414,14 +1421,10 @@ fn unlink_sqlite_files(db_path: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Helper to build a map from canonical IDs to records for batch tooling.
-pub fn index_sessions_by_id(records: Vec<SessionRecord>) -> HashMap<String, SessionRecord> {
-    records.into_iter().map(|r| (r.canonical_id.clone(), r)).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::io::Write;
     use tempfile::TempDir;
 
@@ -1430,6 +1433,40 @@ mod tests {
         fn now_unix_secs(&self) -> u64 {
             self.0
         }
+    }
+
+    fn agy_row(row: serde_json::Value) -> String {
+        format!("{row}\n")
+    }
+
+    fn prompt_row(text: &str) -> String {
+        agy_row(json!({"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": text}))
+    }
+
+    fn query(text: &str, mode: SearchMode) -> SearchQuery {
+        SearchQuery {
+            query: text.into(),
+            mode,
+            provenance: None,
+            limit: 10,
+            cutoff: ReadCutoff::Live,
+        }
+    }
+
+    fn search(store: &ArchiveStore, key: &SessionKey, query: &SearchQuery) -> Vec<SearchHit> {
+        store.search(key, query, PolicyLimits::default()).unwrap()
+    }
+
+    /// A store of its own holding one `agy` session with these rows.
+    fn ingested(tmp: &TempDir, name: &str, rows: &str) -> (ArchiveStore, SessionKey) {
+        let transcript = tmp.path().join(format!("{name}.jsonl"));
+        fs::write(&transcript, rows).unwrap();
+        let store = ArchiveStore::open(tmp.path().join(name)).unwrap();
+        let key = SessionKey::Agy {
+            conversation_id: name.into(),
+        };
+        store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
+        (store, key)
     }
 
     #[test]
@@ -1500,38 +1537,87 @@ mod tests {
     }
 
     #[test]
-    fn cutoff_enforces_temporal_isolation_across_search_read_and_trail() {
-        let tmp = TempDir::new().unwrap();
-        let transcript = tmp.path().join("claude.jsonl");
-        fs::write(&transcript, include_str!("../../../tests/fixtures/claude_sample.jsonl")).unwrap();
-
-        let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
-        let key = SessionKey::Claude {
-            session_id: "sess-cutoff".into(),
-            agent_id: None,
+    fn a_cutoff_hides_everything_the_session_did_after_it() {
+        let write = |path: &str| {
+            agy_row(json!({"source": "MODEL", "type": "PLANNER_RESPONSE", "tool_calls": [
+                {"name": "write_to_file", "args": {"TargetFile": path}}]}))
         };
-        store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
+        let compaction = agy_row(json!({"source": "SYSTEM", "type": "CHECKPOINT", "content": "summary of it all"}));
+        let before = [prompt_row("please start early"), write("early.rs")].concat();
+        let after = [compaction, prompt_row("please finish late"), write("late.rs")].concat();
 
-        // Event 6 is the peer message "[from @reviewer] looks good". Cutoff at seq 5 must never see it.
-        let hits = store
-            .search(
-                &key,
-                &SearchQuery {
-                    query: "reviewer".into(),
-                    mode: SearchMode::Literal,
-                    provenance: None,
-                    limit: 5,
-                    cutoff: ReadCutoff::At(EventSeq(5)),
-                },
-                PolicyLimits::default(),
+        let tmp = TempDir::new().unwrap();
+        let (whole, whole_key) = ingested(&tmp, "whole", &format!("{before}{after}"));
+        let (stopped, stopped_key) = ingested(&tmp, "stopped", &before);
+        let view = |store: &ArchiveStore, key: &SessionKey, cutoff| {
+            let hits = [SearchMode::Literal, SearchMode::Fts].map(|mode| {
+                let query = query("please", mode);
+                search(store, key, &SearchQuery { cutoff, ..query })
+            });
+            let reads: Vec<_> = (1..=5)
+                .map(|seq| store.read_event(key, EventSeq(seq), None, 4000, cutoff).ok())
+                .collect();
+            format!(
+                "{:#?}",
+                (
+                    hits,
+                    reads,
+                    store.artifact_trail(key, cutoff).unwrap(),
+                    store
+                        .inspect(key, InspectDetail::Turns, 10, cutoff, &ModelCatalog)
+                        .unwrap(),
+                    store.load_human_quotes(key, cutoff).unwrap(),
+                    store.load_redacted_events(key, cutoff).unwrap(),
+                )
             )
-            .unwrap();
-        assert!(hits.is_empty());
+        };
 
-        let err = store
-            .read_event(&key, EventSeq(6), None, 4000, ReadCutoff::At(EventSeq(5)))
-            .unwrap_err();
-        assert!(matches!(err, StoreError::Read(ReadError::EventNotFound(EventSeq(6)))));
+        let live = view(&whole, &whole_key, ReadCutoff::Live);
+        assert!(live.contains("early") && live.contains("late"));
+        assert_eq!(
+            view(&whole, &whole_key, ReadCutoff::At(EventSeq(2))),
+            view(&stopped, &stopped_key, ReadCutoff::Live)
+        );
+    }
+
+    #[test]
+    fn only_what_the_human_said_is_quoted() {
+        let tmp = TempDir::new().unwrap();
+        let rows = [
+            prompt_row("fix the port"),
+            agy_row(json!({"source": "MODEL", "type": "PLANNER_RESPONSE", "content": "it is open"})),
+            agy_row(json!({"source": "SYSTEM", "type": "USER_INPUT", "content": "you have mail"})),
+        ];
+        let (store, key) = ingested(&tmp, "session", &rows.concat());
+        assert_eq!(
+            store.load_human_quotes(&key, ReadCutoff::Live).unwrap(),
+            [HumanQuote {
+                seq: EventSeq(1),
+                text: Redactor.redact("fix the port"),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_session_gets_back_its_own_latest_workspace_snapshot() {
+        let tmp = TempDir::new().unwrap();
+        let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
+        let key = |id: &str| SessionKey::Agy {
+            conversation_id: id.into(),
+        };
+        let on = |branch: &str| WorkspaceSnapshot::Clean {
+            branch: Some(branch.into()),
+            head: "abc1234".into(),
+        };
+        for (session, branch, taken_at) in [("a", "first", 100), ("a", "second", 200), ("b", "other", 300)] {
+            store
+                .record_workspace_snapshot(&key(session), &on(branch), &FixedClock(taken_at))
+                .unwrap();
+        }
+        let latest = |session, before| store.latest_workspace_snapshot(&key(session), before).unwrap();
+        assert_eq!(latest("a", None), Some(on("second")));
+        assert_eq!(latest("a", Some(150)), Some(on("first")));
+        assert_eq!(latest("c", None), None);
     }
 
     #[test]
@@ -1678,6 +1764,143 @@ mod tests {
     }
 
     #[test]
+    fn an_archive_from_an_older_redactor_is_rebuilt() {
+        let tmp = TempDir::new().unwrap();
+        let (store, key) = ingested(&tmp, "session", &prompt_row("hello"));
+        let record = store.get_session(&key).unwrap().unwrap();
+        Connection::open(store.session_db_path(&record.db_file))
+            .unwrap()
+            .execute("UPDATE ingest_meta SET redactor_version = redactor_version - 1", [])
+            .unwrap();
+
+        let rebuilt = store
+            .ingest_session(&key, &record.transcript_path, &FixedClock(100))
+            .unwrap();
+        assert_eq!(rebuilt.new_events, 1);
+    }
+
+    #[test]
+    fn a_long_transcript_is_read_again_when_its_earlier_rows_change() {
+        let session = |middle: &str, last: &str| -> String {
+            [&"first".repeat(200), middle, &last.repeat(200)]
+                .map(prompt_row)
+                .concat()
+        };
+        let tmp = TempDir::new().unwrap();
+        let (store, key) = ingested(&tmp, "session", &session("draft one", "last"));
+        let transcript = store.get_session(&key).unwrap().unwrap().transcript_path;
+        let ingest = || store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
+
+        fs::write(&transcript, session("draft one", "best")).unwrap();
+        assert_eq!(ingest().state, IngestState::Forked);
+
+        let replacement = tmp.path().join("replacement.jsonl");
+        fs::write(&replacement, session("draft two", "best")).unwrap();
+        fs::rename(&replacement, &transcript).unwrap();
+        assert_eq!(ingest().state, IngestState::RotatedOrTruncated);
+    }
+
+    #[test]
+    fn a_row_without_text_is_an_event_only_when_it_has_other_content() {
+        let tmp = TempDir::new().unwrap();
+        let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
+        let ingest = |key: &SessionKey, row: serde_json::Value| {
+            let transcript = tmp.path().join("session.jsonl");
+            fs::write(&transcript, format!("{row}\n")).unwrap();
+            store.ingest_session(key, &transcript, &FixedClock(100)).unwrap()
+        };
+
+        let codex = SessionKey::Codex { thread_id: "t1".into() };
+        let count = json!({"type": "event_msg", "payload": {"type": "token_count", "info": {
+            "total_token_usage": {"input_tokens": 9}, "last_token_usage": {"input_tokens": 9}}}});
+        assert_eq!(ingest(&codex, count).indexed_through, None);
+        assert_eq!(store.load_meter_inputs(&codex).unwrap().unwrap().usage.turns, 1);
+
+        let claude = SessionKey::Claude {
+            session_id: "s1".into(),
+            agent_id: None,
+        };
+        let image = json!({"type": "user", "message": {"role": "user", "content": [
+            {"type": "image", "source": {"media_type": "image/png"}}]}});
+        assert_eq!(ingest(&claude, image).indexed_through, Some(EventSeq(1)));
+    }
+
+    #[test]
+    fn a_full_text_search_finds_its_words_in_any_order_and_punctuation() {
+        let tmp = TempDir::new().unwrap();
+        let (store, key) = ingested(&tmp, "session", &prompt_row("the staging port is 48213"));
+        for text in ["staging", "port staging", "port: (staging", "\"port\" -staging*"] {
+            assert_eq!(search(&store, &key, &query(text, SearchMode::Fts)).len(), 1, "{text}");
+        }
+        for text in ["production", "staging production", "?!"] {
+            assert_eq!(search(&store, &key, &query(text, SearchMode::Fts)), [], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_literal_search_needs_enough_characters_for_the_index() {
+        let tmp = TempDir::new().unwrap();
+        let (store, key) = ingested(&tmp, "session", &prompt_row("run cargo fmt on ci"));
+        assert_eq!(search(&store, &key, &query("fmt", SearchMode::Literal)).len(), 1);
+        assert_eq!(search(&store, &key, &query("ci", SearchMode::Fts)).len(), 1);
+        assert!(matches!(
+            store.search(&key, &query("ci", SearchMode::Literal), PolicyLimits::default()),
+            Err(StoreError::Read(ReadError::LiteralQueryTooShort(3)))
+        ));
+    }
+
+    #[test]
+    fn a_search_returns_only_the_provenance_it_asks_for() {
+        let tmp = TempDir::new().unwrap();
+        let reply = agy_row(json!({"source": "MODEL", "type": "PLANNER_RESPONSE", "content": "the port is open"}));
+        let (store, key) = ingested(&tmp, "session", &format!("{}{reply}", prompt_row("which port?")));
+        for provenance in [Provenance::Human, Provenance::Assistant] {
+            let asked = SearchQuery {
+                provenance: Some(vec![provenance]),
+                ..query("port", SearchMode::Literal)
+            };
+            let hits = search(&store, &key, &asked);
+            assert_eq!(hits.iter().map(|hit| hit.provenance).collect::<Vec<_>>(), [provenance]);
+        }
+    }
+
+    #[test]
+    fn a_snippet_is_centered_on_the_match_and_marks_where_it_is_cut() {
+        assert_eq!(extract_snippet("the staging port", "staging", 200), "the staging port");
+
+        let (before, after) = ("é".repeat(50), "ü".repeat(50));
+        let snippet = extract_snippet(&format!("{before}Needle{after}"), "needle", 10);
+        assert_eq!(snippet, format!("…{}Needle{}…", "é".repeat(10), "ü".repeat(10)));
+    }
+
+    #[test]
+    fn inspect_lists_the_heaviest_events_or_all_in_the_order_they_happened() {
+        let tmp = TempDir::new().unwrap();
+        let rows: String = [10, 400, 200].map(|chars| prompt_row(&"x".repeat(chars))).concat();
+        let (store, key) = ingested(&tmp, "session", &rows);
+        let listed = |detail| -> Vec<u64> {
+            let report = store.inspect(&key, detail, 2, ReadCutoff::Live, &ModelCatalog).unwrap();
+            report.items.iter().map(|item| item.event_seq.0).collect()
+        };
+        assert_eq!(listed(InspectDetail::Largest), [2, 3]);
+        assert_eq!(listed(InspectDetail::Turns), [1, 2]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_its_owner_can_open_the_archive() {
+        let tmp = TempDir::new().unwrap();
+        let (store, key) = ingested(&tmp, "session", &prompt_row("hello"));
+        let record = store.get_session(&key).unwrap().unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+        assert_eq!(mode(&store.state_dir), 0o700);
+        assert_eq!(mode(&store.sessions_dir), 0o700);
+        assert_eq!(mode(&store.registry_path), 0o600);
+        assert_eq!(mode(&store.session_db_path(&record.db_file)), 0o600);
+    }
+
+    #[test]
     fn purge_unlinks_per_session_db_atomically() {
         let tmp = TempDir::new().unwrap();
         let transcript = tmp.path().join("codex.jsonl");
@@ -1695,6 +1918,67 @@ mod tests {
         assert!(store.purge_session(&rec.canonical_id).unwrap());
         assert!(!db_path.exists());
         assert!(store.get_session(&key).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_result_settles_every_effect_of_its_call() {
+        let tmp = TempDir::new().unwrap();
+        let transcript = tmp.path().join("claude.jsonl");
+        let rows = [("t1", "a", false), ("t2", "b", true)].map(|(id, name, is_error)| {
+            let command = format!("cd /repo && echo x > {name}1.rs && echo x > {name}2.rs");
+            format!(
+                "{}\n{}\n",
+                json!({"type": "assistant", "message": {"content": [
+                    {"type": "tool_use", "id": id, "name": "Bash", "input": {"command": command}}]}}),
+                json!({"type": "user", "message": {"content": [
+                    {"type": "tool_result", "tool_use_id": id, "content": "", "is_error": is_error}]}}),
+            )
+        });
+        fs::write(&transcript, rows.concat()).unwrap();
+        let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
+        let key = SessionKey::Claude {
+            session_id: "s-shell".into(),
+            agent_id: None,
+        };
+        store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
+
+        let trail = store.artifact_trail(&key, ReadCutoff::Live).unwrap();
+        let lines: Vec<String> = trail.entries.iter().map(ToolEffect::render_line).collect();
+        assert_eq!(
+            lines,
+            [
+                "exec (Confirmed) cd /repo && echo x > a1.rs && echo x > a2.rs",
+                "edit (Confirmed) /repo/a1.rs",
+                "edit (Confirmed) /repo/a2.rs",
+                "exec (Attempted) cd /repo && echo x > b1.rs && echo x > b2.rs",
+                "edit (Attempted) /repo/b1.rs",
+                "edit (Attempted) /repo/b2.rs",
+            ]
+        );
+    }
+
+    #[test]
+    fn purging_by_age_keeps_the_sessions_seen_since() {
+        const DAY: u64 = 86_400;
+        let tmp = TempDir::new().unwrap();
+        let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
+        let transcript = tmp.path().join("session.jsonl");
+        fs::write(&transcript, prompt_row("hello")).unwrap();
+        for day in [10, 20, 25] {
+            let key = SessionKey::Agy {
+                conversation_id: format!("day-{day}"),
+            };
+            store.ingest_session(&key, &transcript, &FixedClock(day * DAY)).unwrap();
+        }
+        let left = || -> Vec<String> {
+            let sessions = store.list_sessions().unwrap();
+            sessions.into_iter().map(|session| session.canonical_id).collect()
+        };
+
+        assert_eq!(store.purge_older_than(14, &FixedClock(30 * DAY)).unwrap(), 1);
+        assert_eq!(left(), ["agy:day-25", "agy:day-20"]);
+        assert_eq!(store.purge_all().unwrap(), 2);
+        assert!(left().is_empty());
     }
 
     #[test]

@@ -1,7 +1,10 @@
 #[path = "../../../tests/support/planted_secret.rs"]
 mod planted_secret;
 
-use ctxctl_domain::{Redactor, ReplyUsage, SessionUsage, UsageSnapshot};
+use ctxctl_domain::{
+    ArtifactTrail, CompactionGeneration, EffectStatus, InspectReport, Redactor, ReplyUsage, SessionUsage, ToolEffect,
+    UsageSnapshot,
+};
 use planted_secret::{PlantedSecret, planted_secret};
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -54,4 +57,63 @@ fn a_session_adds_up_the_final_usage_of_each_reply(
     prop_assert_eq!(session.cumulative.cache_read_tokens, total(|u| u.cache_read_tokens));
     prop_assert_eq!(session.cumulative.cache_write_tokens, total(|u| u.cache_write_tokens));
     prop_assert_eq!(session.cumulative.output_tokens, total(|u| u.output_tokens));
+}
+
+fn effect() -> impl Strategy<Value = ToolEffect> {
+    let status = EffectStatus::Confirmed;
+    // Any character, because JSON escapes make some of them longer.
+    (0..4, any::<String>()).prop_map(move |(kind, text)| match kind {
+        0 => ToolEffect::Create { path: text, status },
+        1 => ToolEffect::Edit { path: text, status },
+        2 => ToolEffect::Read { path: text, status },
+        _ => ToolEffect::Exec { summary: text, status },
+    })
+}
+
+#[property_test]
+fn a_trail_cut_to_a_byte_budget_keeps_the_latest_changes_and_counts_the_rest(
+    #[strategy = vec(effect(), 0..60)] effects: Vec<ToolEffect>,
+    #[strategy = 0..20_usize] max_reads: usize,
+    #[strategy = 400..12_000_usize] max_bytes: usize,
+) {
+    let all = ArtifactTrail::fold(effects);
+    let (trail, omitted) = all.bounded(usize::MAX, max_reads, usize::MAX);
+    let whole = InspectReport {
+        indexed_through: None,
+        total_events: 0,
+        compaction_generation: CompactionGeneration(0),
+        model: None,
+        last_usage: None,
+        context_window: None,
+        compaction_limit: None,
+        estimated_active_tokens: 0,
+        estimated_cost_usd: None,
+        items: Vec::new(),
+        artifact_trail: Some(trail),
+        trail_omitted: (!omitted.is_empty()).then_some(omitted),
+        workspace_snapshot: None,
+    };
+    let bytes = |report: &InspectReport| serde_json::to_string(report).unwrap().len();
+    let mut cut = whole.clone();
+    cut.fit_trail(max_bytes);
+
+    prop_assert!(bytes(&cut) <= max_bytes);
+    if bytes(&whole) <= max_bytes {
+        prop_assert_eq!(&cut, &whole);
+    }
+
+    let (kept, omitted) = (cut.artifact_trail.unwrap(), cut.trail_omitted.unwrap_or_default());
+    let count = |kind: fn(&ToolEffect) -> bool| kept.entries.iter().filter(|e| kind(e)).count();
+    let latest = all.bounded(
+        count(ToolEffect::is_mutation),
+        count(|e| matches!(e, ToolEffect::Read { .. })),
+        count(|e| matches!(e, ToolEffect::Exec { .. })),
+    );
+    prop_assert_eq!(&latest, &(kept.clone(), omitted));
+    if omitted.mutations > 0 {
+        prop_assert!(
+            kept.entries.iter().all(ToolEffect::is_mutation),
+            "changes outrank reads and commands"
+        );
+    }
 }

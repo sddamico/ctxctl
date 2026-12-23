@@ -47,7 +47,7 @@ impl AppConfig {
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".gemini/antigravity-cli"));
 
-        let context_limits = ContextLimits::load(&codex_home);
+        let context_limits = ContextLimits::load(&claude_config_dir, &codex_home);
 
         Self {
             state_dir,

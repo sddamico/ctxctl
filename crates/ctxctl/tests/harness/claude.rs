@@ -2,7 +2,7 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
-use crate::harness::{Compaction, Harness, Machine, plugin_repo};
+use crate::harness::{Compaction, Harness, LimitFiles, Machine, plugin_repo};
 use crate::model::{Call, Reply, Request, Say, typed_events};
 
 pub struct Claude;
@@ -121,5 +121,14 @@ fn tool_use(call: &Call) -> (String, Value) {
         ),
         Call::Shell { command } => ("Bash".into(), json!({"command": command})),
         Call::Ctxctl { tool, args } => (format!("mcp__plugin_ctxctl_ctxctl__{tool}"), args.clone()),
+    }
+}
+
+impl LimitFiles for Claude {
+    fn limit_context(&self, machine: &Machine, user: u64, project: u64) -> &'static str {
+        let settings = |tokens| json!({ "autoCompactWindow": tokens }).to_string();
+        machine.write_home(".claude/settings.json", &settings(user));
+        machine.write_project(".claude/settings.json", &settings(project));
+        "project settings.json"
     }
 }

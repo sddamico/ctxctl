@@ -1,6 +1,9 @@
+use std::path::Path;
+
 use ctxctl_domain::{EffectStatus, EventPayload, Provenance, ReplyUsage, ToolEffect, UsageSnapshot};
 use serde_json::Value;
 
+use crate::shell::command_effects;
 use crate::{ParseError, ParsedEvent, ToolConfirmation};
 
 /// Model name on the rows Claude Code writes for tools that ran inside its `REPL`. No model replied,
@@ -233,6 +236,7 @@ fn parse_assistant(obj: &serde_json::Map<String, Value>) -> Result<Option<Parsed
             }
         });
 
+    let cwd = obj.get("cwd").and_then(Value::as_str).map(Path::new);
     let mut texts = Vec::new();
     let mut tool_call_ids = Vec::new();
     let mut tool_effects = Vec::new();
@@ -256,9 +260,9 @@ fn parse_assistant(obj: &serde_json::Map<String, Value>) -> Result<Option<Parsed
                         tool_call_ids.push(id.to_string());
                     }
                     let input = block.get("input");
-                    if let Some(eff) = extract_claude_tool_effect(name, input) {
-                        tool_effects.push((block.get("id").and_then(Value::as_str).map(str::to_string), eff));
-                    }
+                    let call_id = block.get("id").and_then(Value::as_str).map(str::to_string);
+                    let effects = extract_claude_tool_effects(name, input, cwd);
+                    tool_effects.extend(effects.into_iter().map(|effect| (call_id.clone(), effect)));
                     if let Some(inp) = input {
                         texts.push(format!("[tool_use:{name}] {inp}"));
                     }
@@ -290,26 +294,18 @@ fn parse_assistant(obj: &serde_json::Map<String, Value>) -> Result<Option<Parsed
     }))
 }
 
-fn extract_claude_tool_effect(name: &str, input: Option<&Value>) -> Option<ToolEffect> {
-    let obj = input?.as_object()?;
-    let path = obj.get("file_path").or_else(|| obj.get("path")).and_then(Value::as_str);
-    match name {
-        "Read" => path.map(|p| ToolEffect::Read {
-            path: p.to_string(),
-            status: EffectStatus::Attempted,
-        }),
-        "Edit" | "MultiEdit" | "NotebookEdit" => path.map(|p| ToolEffect::Edit {
-            path: p.to_string(),
-            status: EffectStatus::Attempted,
-        }),
-        "Write" => path.map(|p| ToolEffect::Create {
-            path: p.to_string(),
-            status: EffectStatus::Attempted,
-        }),
-        "Bash" => obj.get("command").and_then(Value::as_str).map(|cmd| ToolEffect::Exec {
-            summary: cmd.to_string(),
-            status: EffectStatus::Attempted,
-        }),
+fn extract_claude_tool_effects(name: &str, input: Option<&Value>, cwd: Option<&Path>) -> Vec<ToolEffect> {
+    let field = |key| input.and_then(|i| i.get(key)).and_then(Value::as_str);
+    let path = field("file_path").or_else(|| field("path")).map(str::to_string);
+    let status = EffectStatus::Attempted;
+    let effect = match name {
+        "Read" => path.map(|path| ToolEffect::Read { path, status }),
+        "Edit" | "MultiEdit" | "NotebookEdit" => path.map(|path| ToolEffect::Edit { path, status }),
+        "Write" => path.map(|path| ToolEffect::Create { path, status }),
+        "Bash" => {
+            return field("command").map_or_else(Vec::new, |command| command_effects(command, cwd, status));
+        }
         _ => None,
-    }
+    };
+    effect.into_iter().collect()
 }

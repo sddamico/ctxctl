@@ -20,7 +20,7 @@ use serde_json::Value;
 use thiserror::Error;
 
 pub use config::AppConfig;
-pub use context_limits::{CompactAt, ContextLimits};
+pub use context_limits::{CodexConfig, CompactAt, ConfigFile, ContextLimits};
 
 #[derive(Debug, Error)]
 pub enum AppError {
@@ -169,7 +169,9 @@ impl CtxApp {
         self.store.ingest_session(key, transcript_path, self.clock.as_ref())?;
         let lim = limit.unwrap_or(self.config.limits.default_inspect_limit);
         let mut report = self.store.inspect(key, detail, lim, cutoff, &self.catalog)?;
-        report.context_window = self.config.context_limits.limit(key.harness(), report.context_window);
+        let limits = &self.config.context_limits;
+        report.context_window = limits.window(key.harness(), report.context_window);
+        report.compaction_limit = limits.compaction(key.harness(), report.model.as_deref(), report.context_window);
         Ok(report)
     }
 
@@ -217,13 +219,16 @@ impl CtxApp {
         }
         let spec = inputs.model.as_deref().and_then(|m| self.catalog.lookup(m));
         let known = inputs.context_window.or_else(|| spec.map(|s| s.context_window));
-        let context_window = self.config.context_limits.limit(key.harness(), known);
+        let limits = &self.config.context_limits;
+        let context_window = limits.window(key.harness(), known);
+        let compaction_limit = limits.compaction(key.harness(), inputs.model.as_deref(), context_window);
         let estimated_cost_usd = spec.map(|s| s.estimate_cost_usd(inputs.usage.cumulative));
         let elapsed_secs = self.clock.now_unix_secs().saturating_sub(inputs.started_at);
         let snap = MeterSnapshot {
             turn: inputs.usage.turns,
             context_tokens: last.context_tokens,
             context_window,
+            compaction_limit,
             cumulative: inputs.usage.cumulative,
             estimated_cost_usd,
             elapsed_secs,
@@ -407,7 +412,7 @@ mod tests {
                 .unwrap();
             assert_eq!(report.context_window, Some(window));
             let percent = 26_214 * 100 / window;
-            assert!(line.contains(&format!("({percent}%)")), "{line}");
+            assert!(line.contains(&format!("({percent}% of window)")), "{line}");
         }
     }
 
@@ -531,6 +536,30 @@ mod tests {
             err,
             AppError::Binding(SessionBindingError::MissingMetadata(_))
         ));
+    }
+
+    #[test]
+    fn a_codex_call_reads_only_the_rollout_of_its_own_thread() {
+        let tmp = TempDir::new().unwrap();
+        let app = make_app(&tmp, 1_700_000_000);
+        let day = tmp.path().join("codex/sessions/2026/12/16");
+        fs::create_dir_all(&day).unwrap();
+        for name in [
+            "rollout-thread-a.jsonl",
+            "rollout-thread-b.jsonl",
+            "rollout-thread-c.jsonl.zst",
+        ] {
+            fs::write(day.join(name), "").unwrap();
+        }
+        let resolve = |thread_id: &str| app.resolve_mcp_call(Some(&json!({"threadId": thread_id})));
+
+        for thread_id in ["thread-a", "thread-b"] {
+            let (_, rollout) = resolve(thread_id).unwrap();
+            assert_eq!(rollout, day.join(format!("rollout-{thread_id}.jsonl")));
+        }
+        for thread_id in ["thread-c", "thread-d"] {
+            assert!(matches!(resolve(thread_id), Err(AppError::TranscriptNotFound(_))));
+        }
     }
 
     #[test]

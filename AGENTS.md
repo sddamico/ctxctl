@@ -43,7 +43,7 @@ ctxctl       ctxctl-eval
 - **One SQLite file per session**: `registry.db` holds metadata and bindings; each session gets `sessions/<key>.db` (`0600`, in a `0700` state dir), so queries can't cross sessions and `purge` deletes the file
 - **Fast MCP startup**: `ctxctl mcp` never ingests on startup, because Claude Code's `alwaysLoad: true` puts it on the session startup path
 - **Raise `parser_version` when a parser changes, and `REDACTOR_VERSION` when a redaction rule does**: archives indexed by the old one are then rebuilt on their next use
-- **Bound tool output**: a long session's trail ran to 386 KB before it was capped. Keep edits and creates ahead of reads and execs, drop the earliest first, and report what was omitted
+- **Bound tool output**: a long session's trail ran to 386 KB before it was capped. Keep edits and creates ahead of reads and execs, drop the earliest first, and report what was omitted. `PolicyLimits::tool_result_max_bytes` is what each harness shows inline, and `InspectReport::fit_trail` keeps the trail's whole result within it
 - **Keep hook output under 10,000 bytes**: past that, Claude Code and Codex save it to a file and show the agent only a preview. `PolicyLimits::post_compact_max_bytes` covers the whole post-compaction message
 - **MCP tools stay read-only**: keep their `readOnlyHint` annotations, or Codex asks for approval on every call
 
@@ -73,6 +73,7 @@ Don't reopen these without new evidence. The numbers are in [docs/phase2-eval-re
 
 Schemas and `_meta` keys come from live captures in [docs/phase0-verification.md](docs/phase0-verification.md). Harnesses change between versions, so capture real output before relying on a new field, and add a scrubbed fixture under `tests/fixtures/`.
 
+- No harness reports the compaction limit in force. `ContextLimits` reads the settings files, and a flag such as `--autocompact` or `-c` can override them unseen, so always show where a limit was read
 - Claude Code writes an empty `tool_result` when an `Edit` or `Write` succeeds. It still confirms the effect
 - Codex starts MCP servers with an empty env; forward variables through `env_vars` in its plugin manifest
 - Codex runs its tools from inside a script, so a tool call doesn't say what ran. Take effects from the `CommandExecution` and `FileChange` items in `item_completed` events
@@ -80,7 +81,8 @@ Schemas and `_meta` keys come from live captures in [docs/phase0-verification.md
 - Claude Code writes one row per content block, and each repeats the whole message's ID and usage. Count a reply once, by its ID
 - Claude Code marks rows for tools run inside its `REPL` with the model `<synthetic>` and zero usage. Their edits are real; their usage isn't
 - `agy` tool results carry no call ID. They take the steps right after the reply that made the calls, in order
-- `agy` saves MCP results over about 10 KB to a file and gives the agent its path
+- `agy` doesn't record the directory a command ran in, so a relative path that the shell writes to is left out of its trail unless the command first runs `cd` to an absolute path
+- `agy` 1.6.3 saves an MCP result over 10,240 bytes to a file and gives the agent only its path. Codex 0.179.0 truncates one over 40,000 bytes, and Claude Code 2.1.357 saves one over 50,000 characters to a file. All three count the decoded text, not its JSON-RPC escapes
 - `agy` records compaction as `type: "CHECKPOINT"` and has no compaction hook, so nothing is injected after it. Prefer `transcript_full.jsonl`, since `transcript.jsonl` truncates fields
 
 ## Harness tests

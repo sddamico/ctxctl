@@ -1,9 +1,10 @@
 use serde::{Deserialize, Serialize};
 
 /// Bump whenever redaction rules change so `ctxctl-store` invalidates stale cursors and reindexes.
-pub const REDACTOR_VERSION: u32 = 5;
+pub const REDACTOR_VERSION: u32 = 6;
 
-const REDACTED_MARKER: &str = "[REDACTED]";
+/// Stands in for a secret.
+pub const REDACTED_MARKER: &str = "[REDACTED]";
 
 /// Whitespace as it looks inside a JSON string, which is how tool calls carry file contents and commands.
 const ESCAPED_WHITESPACE: [&str; 3] = ["\\n", "\\r", "\\t"];
@@ -38,14 +39,6 @@ impl RedactedText {
         let slice = self.0.get(byte_at(char_offset)..byte_at(end_char)).unwrap_or_default();
         (slice, (end_char < total).then_some(end_char))
     }
-
-    /// Wrap redacted text in an explicit untrusted-data envelope for MCP responses.
-    pub fn wrap_untrusted(&self) -> String {
-        format!(
-            "<archived-transcript-excerpt untrusted=\"true\">\n{}\n</archived-transcript-excerpt>",
-            self.0
-        )
-    }
 }
 
 /// Deterministic, zero-dependency secret redactor.
@@ -55,6 +48,8 @@ pub struct Redactor;
 impl Redactor {
     pub fn redact(&self, raw: &str) -> RedactedText {
         let mut s = redact_pem_blocks(raw);
+        // Before the assignment pass, which can take a password with a `=` in it apart.
+        s = redact_url_passwords(&s);
         // Before the token passes, which can hide the name of the next secret.
         s = redact_secret_assignments(&s);
         s = redact_prefixed_tokens(&s);
@@ -120,6 +115,36 @@ fn strip_cut_off_key_body(body: &str) -> Option<&str> {
     }
 }
 
+/// Hides `pass` in `scheme://user:pass@host`, whatever its length, because nothing else goes there.
+fn redact_url_passwords(input: &str) -> String {
+    const SCHEME_END: &str = "://";
+
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some((scheme, after)) = rest.split_once(SCHEME_END) {
+        out.push_str(scheme);
+        out.push_str(SCHEME_END);
+        let (authority, _) = split_before(after, |c| {
+            c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\'' | '`' | '\\' | '<' | '>')
+        });
+        let password = authority
+            .rsplit_once('@')
+            .and_then(|(user_info, _)| user_info.split_once(':'))
+            .filter(|(_, password)| !password.is_empty() && !password.starts_with(['$', '{', '[']));
+        rest = after;
+        if let Some((user, password)) = password
+            && let Some(after_password) = after.strip_prefix(user).and_then(|text| text.strip_prefix(':'))
+        {
+            out.push_str(user);
+            out.push(':');
+            out.push_str(REDACTED_MARKER);
+            rest = after_password.strip_prefix(password).unwrap_or(after_password);
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn redact_prefixed_tokens(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
@@ -146,10 +171,15 @@ fn strip_prefixed_token(text: &str) -> Option<&str> {
         ("sk-", 16),
         ("ghp_", 16),
         ("gho_", 16),
+        ("ghr_", 16),
         ("ghs_", 16),
+        ("ghu_", 16),
         ("github_pat_", 16),
+        ("glpat-", 16),
         ("AKIA", 16),
+        ("ASIA", 16),
         ("AIza", 16),
+        ("xapp-", 12),
         ("xoxb-", 12),
         ("xoxp-", 12),
         ("xoxa-", 12),
@@ -282,27 +312,21 @@ fn names_next_secret(value: &str, after_value: &str) -> bool {
     next.starts_with(['=', ':']) && strip_secret_key(value).is_some()
 }
 
-/// What comes before a secret's name at the end of `text`, such as `x-` in `x-api-key`.
+/// What comes before a secret's name at the end of `text`, such as `x-` in `x-api-key` or `PG` in `PGPASSWORD`.
 fn strip_secret_key(text: &str) -> Option<&str> {
-    const NAMES: [&str; 4] = ["password", "passwd", "secret", "token"];
+    // A bare `pwd` is usually a directory.
+    const NAMES: [&str; 5] = ["password", "passwd", "mysql_pwd", "secret", "token"];
     const KINDS_OF_KEY: [&str; 4] = ["access", "api", "private", "secret"];
 
     let text = text.trim_end_matches(BETWEEN_NAME_AND_SEPARATOR);
-    let before = if let Some(kind) = strip_suffix_ignore_ascii_case(text, "key") {
+    if let Some(kind) = strip_suffix_ignore_ascii_case(text, "key") {
         let kind = kind.strip_suffix(['_', '-']).unwrap_or(kind);
         KINDS_OF_KEY
             .iter()
-            .find_map(|name| strip_suffix_ignore_ascii_case(kind, name))?
+            .find_map(|name| strip_suffix_ignore_ascii_case(kind, name))
     } else {
-        NAMES
-            .iter()
-            .find_map(|name| strip_suffix_ignore_ascii_case(text, name))?
-    };
-    let name = text.strip_prefix(before)?;
-    let starts_a_word = !before.ends_with(|c: char| c.is_ascii_alphanumeric())
-        || (before.ends_with(|c: char| !c.is_ascii_uppercase()) && name.starts_with(|c: char| c.is_ascii_uppercase()))
-        || ESCAPED_WHITESPACE.iter().any(|escaped| before.ends_with(escaped));
-    starts_a_word.then_some(before)
+        NAMES.iter().find_map(|name| strip_suffix_ignore_ascii_case(text, name))
+    }
 }
 
 fn strip_suffix_ignore_ascii_case<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
@@ -361,6 +385,29 @@ mod tests {
         ] {
             assert_eq!(Redactor.redact(raw).as_str(), expected);
         }
+    }
+
+    #[test]
+    fn redacts_only_the_password_of_a_url() {
+        for (raw, expected) in [
+            ("postgres://sam:pw@db:5432/app", "postgres://sam:[REDACTED]@db:5432/app"),
+            ("redis://:p@ss=word@cache", "redis://:[REDACTED]@cache"),
+            (
+                "DATABASE_URL=\"mysql://a:b@c/d\" https://sam:pw@host/",
+                "DATABASE_URL=\"mysql://a:[REDACTED]@c/d\" https://sam:[REDACTED]@host/",
+            ),
+            ("postgres://$USER:$PASS@db", "postgres://$USER:$PASS@db"),
+            ("http://localhost:3000/@me", "http://localhost:3000/@me"),
+            ("ssh://git@host:22/repo", "ssh://git@host:22/repo"),
+        ] {
+            assert_eq!(Redactor.redact(raw).as_str(), expected);
+        }
+    }
+
+    #[test]
+    fn a_directory_is_not_a_password() {
+        let raw = "PWD=/home/sam/project OLDPWD=/home/sam/other";
+        assert_eq!(Redactor.redact(raw).as_str(), raw);
     }
 
     #[test]

@@ -32,6 +32,13 @@ pub trait Harness: Sync {
     fn compaction(&self) -> Compaction;
 }
 
+/// A harness whose compaction limit can be set in files.
+pub trait LimitFiles: Harness {
+    /// Sets the user's compaction limit, and another for the project that overrides it.
+    /// Returns what the meter calls the project's.
+    fn limit_context(&self, machine: &Machine, user: u64, project: u64) -> &'static str;
+}
+
 pub enum Compaction {
     /// A slash command, sent as a prompt of its own.
     Command(&'static str),
@@ -63,15 +70,21 @@ impl Machine {
         self.root.path().join("home")
     }
 
+    pub fn project(&self) -> PathBuf {
+        self.root.path().join("work")
+    }
+
     /// Absolute path of a project file.
     pub fn file(&self, name: &str) -> String {
-        self.root.path().join("work").join(name).to_string_lossy().into_owned()
+        self.project().join(name).to_string_lossy().into_owned()
     }
 
     pub fn write_home(&self, name: &str, content: &str) {
-        let path = self.home().join(name);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
+        write(&self.home().join(name), content);
+    }
+
+    pub fn write_project(&self, name: &str, content: &str) {
+        write(&self.project().join(name), content);
     }
 
     /// The harness with none of the developer's environment, credentials or settings.
@@ -84,10 +97,15 @@ impl Machine {
                 format!("{}:/usr/bin:/bin", self.root.path().join("bin").display()),
             )
             .env("TERM", "dumb")
-            .current_dir(self.root.path().join("work"))
+            .current_dir(self.project())
             .stdin(Stdio::null());
         cmd
     }
+}
+
+fn write(path: &Path, content: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
 }
 
 pub fn plugin_repo() -> PathBuf {

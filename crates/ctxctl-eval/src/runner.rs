@@ -605,8 +605,8 @@ mod tests {
         );
         let (ans, cost) = parse_codex_exec_jsonl(sample, "gpt-6.2-sol");
         assert_eq!(ans, "RXAI-488 in src/foo.rs");
-        // uncached 20k * $2/M = $0.04 + cached 80k * $0.20/M = $0.016 + 500 * $8/M = $0.004 -> $0.06
-        assert!((cost - 0.06).abs() < 1e-6, "unexpected cost: {cost}");
+        // uncached 20k * $2/M = $0.04 + cached 80k * $0.10/M = $0.008 + 500 * $10/M = $0.005 -> $0.053
+        assert!((cost - 0.053).abs() < 1e-6, "unexpected cost: {cost}");
     }
 
     #[test]
@@ -614,7 +614,7 @@ mod tests {
         let sample = r#"{"status":"SUCCESS","response":"src/bar.rs","usage":{"input_tokens":10000,"cache_read_tokens":40000,"output_tokens":1000}}"#;
         let (ans, cost) = parse_agy_json(sample, "gemini-4-neon-medium");
         assert_eq!(ans, "src/bar.rs");
-        // uncached 10k * $2.50/M = $0.025 + cached 40k * $0.25/M = $0.010 + 1k * $15/M = $0.015 -> $0.05
-        assert!((cost - 0.05).abs() < 1e-6, "unexpected cost: {cost}");
+        // uncached 10k * $3/M = $0.030 + cached 40k * $0.15/M = $0.006 + 1k * $15/M = $0.015 -> $0.051
+        assert!((cost - 0.051).abs() < 1e-6, "unexpected cost: {cost}");
     }
 }

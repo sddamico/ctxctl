@@ -278,9 +278,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn agy_pre_invocation_emits_meter_by_default_on_turn_boundary_only() {
-        let tmp = TempDir::new().unwrap();
+    fn open_app(tmp: &TempDir) -> CtxApp {
         let cfg = AppConfig {
             state_dir: tmp.path().join("state"),
             claude_config_dir: tmp.path().join("claude"),
@@ -289,7 +287,72 @@ mod tests {
             context_limits: Default::default(),
             limits: PolicyLimits::default(),
         };
-        let app = CtxApp::open(cfg, Arc::new(FixedClock(1_700_000_000))).unwrap();
+        CtxApp::open(cfg, Arc::new(FixedClock(1_700_000_000))).unwrap()
+    }
+
+    #[test]
+    fn a_claude_tool_call_binds_to_the_agent_that_made_it() {
+        let tmp = TempDir::new().unwrap();
+        let app = open_app(&tmp);
+        for (tool_use_id, agent_id, expected) in [
+            ("toolu_main", None, None),
+            ("toolu_blank", Some(""), None),
+            ("toolu_sub", Some("agent-2"), Some("agent-2")),
+        ] {
+            handle_claude(
+                &app,
+                ClaudeHookEvent::PreToolUse,
+                &json!({
+                    "session_id": "s1",
+                    "agent_id": agent_id,
+                    "tool_use_id": tool_use_id,
+                    "transcript_path": tmp.path().join("claude.jsonl")
+                }),
+            );
+            let (key, _) = app
+                .resolve_mcp_call(Some(&json!({"claudecode/toolUseId": tool_use_id})))
+                .unwrap();
+            assert_eq!(
+                key,
+                SessionKey::Claude {
+                    session_id: "s1".into(),
+                    agent_id: expected.map(str::to_string),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_session_that_lost_its_context_gets_its_files_back() {
+        let tmp = TempDir::new().unwrap();
+        let app = open_app(&tmp);
+        let transcript = tmp.path().join("session.jsonl");
+        fs::write(&transcript, include_str!("../../../tests/fixtures/claude_sample.jsonl")).unwrap();
+        let input = |source| json!({"session_id": "s1", "source": source, "transcript_path": transcript});
+
+        for (source, lost_context) in [
+            ("startup", false),
+            ("resume", false),
+            ("compact", true),
+            ("clear", true),
+        ] {
+            let answer = handle_claude(&app, ClaudeHookEvent::SessionStart, &input(source));
+            assert_eq!(
+                answer.to_string().contains("src/auth/token.rs"),
+                lost_context,
+                "{source}"
+            );
+        }
+        for (source, lost_context) in [("startup", false), ("resume", false), ("compact", true)] {
+            let answer = handle_codex(&app, CodexHookEvent::SessionStart, &input(source));
+            assert_eq!(answer != json!({}), lost_context, "{source}");
+        }
+    }
+
+    #[test]
+    fn agy_pre_invocation_emits_meter_by_default_on_turn_boundary_only() {
+        let tmp = TempDir::new().unwrap();
+        let app = open_app(&tmp);
 
         let artifacts = tmp.path().join("agy/brain/conv-meter");
         let logs = artifacts.join(".system_generated/logs");

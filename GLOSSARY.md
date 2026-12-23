@@ -6,7 +6,7 @@
 
 **Provenance**: where a `SourceEvent` came from — `Human`, `Assistant`, `ToolResult`, `System`, `Reminder`, `HookInjected`, `CompactSummary`, `Checkpoint`, `Peer`, or `Unattributed`. Only an explicit human origin (such as `origin.kind: "human"` on Claude Code) becomes `Human`, and only `Human` is quoted as a user instruction.
 
-**Tool Effect**: a harness-neutral workspace action extracted from a tool call and its correlated result (`Read`, `Edit`, `Create`, `Exec`), marked `Attempted` or `Confirmed`. Harness tool schemas stop inside `ctxctl-transcript`.
+**Tool Effect**: a harness-neutral workspace action extracted from a tool call and its correlated result (`Read`, `Edit`, `Create`, `Exec`), marked `Attempted` or `Confirmed`. A shell command is an `Exec`, plus an `Edit` for each file its text shows it writing. It never claims a `Create`, because `>` can replace a file, and a file that takes a command's errors along with its output is a log, so it doesn't count. Harness tool schemas stop inside `ctxctl-transcript`.
 
 **Artifact Trail**: the pure session-scoped fold of this session's `ToolEffect`s up to a `ReadCutoff`, one entry per changed file, read file or command, ordered by most recent touch. When it is capped, the earliest entries are left out. Never merged with working-tree-global git state.
 
@@ -30,7 +30,7 @@
 
 **Context Window**: the most tokens a model accepts, read from the transcript or the `ModelCatalog`. For a Claude Code model that neither knows, it is `CLAUDE_CODE_MAX_CONTEXT_TOKENS`.
 
-**Compaction Limit**: how full a session gets before its harness compacts it, as set by the user in that harness (`ContextLimits`). The meter and `context_inspect` measure against this or the context window, whichever is smaller.
+**Compaction Limit**: how full a session gets before its harness compacts it, as set by the user in that harness (`ContextLimits`), with the name of the variable or file that sets it. The meter and `context_inspect` measure against this if it is below the context window, and against the window otherwise.
 
 **Checkpoint**: a self-contained replacement for a session's history (handoff, `ArtifactTrail`, `Human` quotes, cited events and an archive pointer, at most 40,000 characters), compiled by `build_checkpoint`. Only the `clear-*` arms of `ctxctl-eval` use it; `ctxctl` never replaces a live session's history. As a `Provenance`, it marks a checkpoint found in a transcript.
 

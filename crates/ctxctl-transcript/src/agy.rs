@@ -1,6 +1,7 @@
 use ctxctl_domain::{EffectStatus, EventPayload, Provenance, ReplyUsage, ToolEffect, UsageSnapshot};
 use serde_json::Value;
 
+use crate::shell::command_effects;
 use crate::{ParseError, ParsedEvent, ToolConfirmation};
 
 pub fn parse_agy_line(line: &str) -> Result<Option<ParsedEvent>, ParseError> {
@@ -66,13 +67,12 @@ pub fn parse_agy_line(line: &str) -> Result<Option<ParsedEvent>, ParseError> {
                         first_tool_name = Some(name.to_string());
                     }
                     let args = call.get("args");
-                    if let Some(eff) = extract_agy_tool_effect(name, args) {
-                        // Results carry no call ID. They take the steps right after the reply, in call order.
-                        let result_step = step_index
-                            .and_then(|step| step.checked_add(steps_after_reply))
-                            .map(|step| step.to_string());
-                        tool_effects.push((result_step, eff));
-                    }
+                    // Results carry no call ID. They take the steps right after the reply, in call order.
+                    let result_step = step_index
+                        .and_then(|step| step.checked_add(steps_after_reply))
+                        .map(|step| step.to_string());
+                    let effects = extract_agy_tool_effects(name, args);
+                    tool_effects.extend(effects.into_iter().map(|effect| (result_step.clone(), effect)));
                     if let Some(a) = args {
                         texts.push(format!("[tool_call:{name}] {a}"));
                     }
@@ -178,33 +178,24 @@ fn make_payload(text: &str, truncated: bool) -> EventPayload {
     }
 }
 
-fn extract_agy_tool_effect(name: &str, args: Option<&Value>) -> Option<ToolEffect> {
-    let obj = args?.as_object()?;
-    let path = obj
-        .get("Path")
-        .or_else(|| obj.get("TargetFile"))
-        .or_else(|| obj.get("AbsolutePath"))
-        .and_then(Value::as_str);
-    match name {
-        "read_file" | "view_file" => path.map(|p| ToolEffect::Read {
-            path: p.to_string(),
-            status: EffectStatus::Attempted,
-        }),
-        "edit_file" | "replace_file_content" | "multi_replace_file_content" => path.map(|p| ToolEffect::Edit {
-            path: p.to_string(),
-            status: EffectStatus::Attempted,
-        }),
-        "write_file" | "write_to_file" => path.map(|p| ToolEffect::Create {
-            path: p.to_string(),
-            status: EffectStatus::Attempted,
-        }),
-        "run_command" => obj
-            .get("CommandLine")
-            .and_then(Value::as_str)
-            .map(|cmd| ToolEffect::Exec {
-                summary: cmd.to_string(),
-                status: EffectStatus::Attempted,
-            }),
+fn extract_agy_tool_effects(name: &str, args: Option<&Value>) -> Vec<ToolEffect> {
+    let field = |key| args.and_then(|a| a.get(key)).and_then(Value::as_str);
+    let path = field("Path")
+        .or_else(|| field("TargetFile"))
+        .or_else(|| field("AbsolutePath"))
+        .map(str::to_string);
+    let status = EffectStatus::Attempted;
+    let effect = match name {
+        "read_file" | "view_file" => path.map(|path| ToolEffect::Read { path, status }),
+        "edit_file" | "replace_file_content" | "multi_replace_file_content" => {
+            path.map(|path| ToolEffect::Edit { path, status })
+        }
+        "write_file" | "write_to_file" => path.map(|path| ToolEffect::Create { path, status }),
+        "run_command" => {
+            // `agy` doesn't record the directory it ran in.
+            return field("CommandLine").map_or_else(Vec::new, |command| command_effects(command, None, status));
+        }
         _ => None,
-    }
+    };
+    effect.into_iter().collect()
 }

@@ -39,3 +39,30 @@ No fallback to `cwd`, recency, or process-level env is needed on any of the thre
     - `(input_tokens=2843, cache_read_tokens=52832)` → sum `55,675`
     - `(input_tokens=3961, cache_read_tokens=55673)` → sum `59,634`
   - `input_tokens` is uncached input; therefore **`context_tokens = input_tokens + cache_read_tokens`**
+
+## 3. Compaction Limits (Not Reported by Any Harness)
+
+Captured on 2026-12-23 with an empty home and a scripted model, against `claude` `2.1.357`, `codex` `0.179.0` and `agy` `1.6.3`. Each session ran with a distinctive limit, and the transcript, hook stdin, hook and MCP server env, and MCP `_meta` were searched for it.
+
+| Harness | Limit set with | Where it appears | What is reported instead |
+|---|---|---|---|
+| **Claude** | `--autocompact 300k` | Nowhere | `context_window.context_window_size` on `PreToolUse` and `PostToolBatch` is the model's window (`1000000`) |
+| **Claude** | `env` in `settings.json` | Hook and MCP server env | |
+| **Codex** | `-c model_auto_compact_token_limit=77777` | Nowhere, including `turn_context`, `thread_settings_applied` and the SQLite files in `$CODEX_HOME` | `model_context_window` in `task_started` and `token_count` is 95% of the model's window (`475000` of `500000`) |
+| **Codex** | `--profile small` | Nowhere, and neither does the profile's name | |
+| **`agy`** | `AGY_CLI_AUTO_COMPACT_OVERRIDE=77777` | Hook and MCP server env | |
+
+### Which setting wins
+
+**Claude Code**: read from `effectiveWindow` in `--debug-file` output, which is the limit less 20,000.
+- `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, then `--autocompact`, then the highest settings file that sets a window for the model or for every model. Within a file, `modelSettings.<model>.autoCompactWindow` wins
+- A project's `autoCompactWindow` overrides the user's `modelSettings` entry, and `"auto"` in a project overrides a number in the user's file
+- Below 100,000, a settings file's value is skipped and the variable's is raised to 100,000
+- `modelSettings` keys match with or without `[1m]`
+- `.claude/settings.json` comes from `CLAUDE_PROJECT_DIR`, the directory that Claude Code started in. `.claude/settings.local.json` comes from the root of the repository, and for a worktree from the main checkout, even if the worktree has its own
+- `autoCompactEnabled: false` or `DISABLE_AUTO_COMPACT=1` turns the limit off
+- With nothing set, `claude-opus-5-6` had a limit of 400,000, and more once a session was resumed above that
+
+**Codex**: read from whether a session at 120,000 tokens compacted on its next prompt.
+- `-c`, then a trusted project's `.codex/config.toml`, then `$CODEX_HOME/config.toml`. An untrusted project's file is ignored
+- With nothing set, `gpt-6.2-sol` compacted at 460,000 tokens and not at 440,000. The source puts the default at 90% of the full window

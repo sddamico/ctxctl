@@ -201,3 +201,26 @@ fn parse_canonical_session_key(cid: &str) -> Result<SessionKey, String> {
         _ => Err(format!("invalid canonical session key `{cid}`")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_canonical_id_names_the_session_it_came_from() {
+        let claude = |agent_id: Option<&str>| SessionKey::Claude {
+            session_id: "s1".into(),
+            agent_id: agent_id.map(str::to_string),
+        };
+        for key in [
+            claude(None),
+            claude(Some("agent-2")),
+            SessionKey::Codex { thread_id: "t1".into() },
+            SessionKey::Agy {
+                conversation_id: "c1".into(),
+            },
+        ] {
+            assert_eq!(parse_canonical_session_key(&key.canonical_id()), Ok(key));
+        }
+    }
+}

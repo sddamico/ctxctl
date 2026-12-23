@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ArtifactTrail, CompactionGeneration, EventPayload, EventSeq, Provenance, ReadCutoff, ReadError, TrailOmitted,
-    UsageSnapshot, WorkspaceSnapshot,
+    ArtifactTrail, CompactionGeneration, CompactionLimit, EventPayload, EventSeq, Provenance, ReadCutoff, ReadError,
+    TrailOmitted, UsageSnapshot, WorkspaceSnapshot,
 };
 
 /// Explicit search mode (no punctuation auto-sniffing).
@@ -95,6 +95,9 @@ pub struct InspectReport {
     pub model: Option<String>,
     pub last_usage: Option<UsageSnapshot>,
     pub context_window: Option<u64>,
+    /// Left out if the window is smaller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction_limit: Option<CompactionLimit>,
     pub estimated_active_tokens: u64,
     pub estimated_cost_usd: Option<f64>,
     pub items: Vec<InspectEventItem>,
@@ -102,6 +105,32 @@ pub struct InspectReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trail_omitted: Option<TrailOmitted>,
     pub workspace_snapshot: Option<WorkspaceSnapshot>,
+}
+
+impl InspectReport {
+    /// Leave out trail entries until the report's JSON is at most `max_bytes`, and count them in
+    /// `trail_omitted`. Everything else in the report stays, whatever its size.
+    pub fn fit_trail(&mut self, max_bytes: usize) {
+        if json_bytes(self) <= max_bytes {
+            return;
+        }
+        let Some(trail) = self.artifact_trail.replace(ArtifactTrail::default()) else {
+            return;
+        };
+        let already_omitted = self.trail_omitted.unwrap_or_default();
+        // Counts as long as they can get, so the final ones take no more room than this.
+        let (_, all) = trail.bounded(0, 0, 0);
+        self.trail_omitted = Some(already_omitted.plus(all));
+
+        let left = max_bytes.saturating_sub(json_bytes(self));
+        let (fitting, omitted) = trail.bounded_by_cost(left, |eff| json_bytes(eff).saturating_add(1));
+        self.artifact_trail = Some(fitting);
+        self.trail_omitted = Some(already_omitted.plus(omitted));
+    }
+}
+
+fn json_bytes(value: &impl Serialize) -> usize {
+    serde_json::to_string(value).map_or(0, |json| json.len())
 }
 
 #[cfg(test)]

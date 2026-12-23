@@ -77,6 +77,7 @@ fn written_secret() -> impl Strategy<Value = (String, String)> {
         shell_quoted_assignment(),
         prefixed_token(),
         bearer_header(),
+        url_password(),
         private_key(),
     ]
 }
@@ -111,6 +112,11 @@ fn secret_name() -> impl Strategy<Value = &'static str> {
         "x-api-key",
         "secret-key",
         "AWS_SECRET_ACCESS_KEY",
+        "PGPASSWORD",
+        "MYSQL_PWD",
+        "GITHUBTOKEN",
+        "authtoken",
+        "dbpassword",
         "secretAccessKey",
         "token",
         "secret",
@@ -141,10 +147,15 @@ fn prefixed_token() -> impl Strategy<Value = (String, String)> {
         "sk-",
         "ghp_",
         "gho_",
+        "ghr_",
         "ghs_",
+        "ghu_",
         "github_pat_",
+        "glpat-",
         "AKIA",
+        "ASIA",
         "AIza",
+        "xapp-",
         "xoxb-",
         "xoxp-",
     ]);
@@ -154,6 +165,13 @@ fn prefixed_token() -> impl Strategy<Value = (String, String)> {
 fn bearer_header() -> impl Strategy<Value = (String, String)> {
     (select(vec!["Bearer", "bearer", "BEARER"]), "([A-Za-z]{4}[0-9]){3,8}")
         .prop_map(|(scheme, token)| (format!("Authorization: {scheme} {token}"), token))
+}
+
+fn url_password() -> impl Strategy<Value = (String, String)> {
+    let scheme = select(vec!["postgres", "postgresql+asyncpg", "redis", "https"]);
+    let password = words_joined_by(&["-", "_", ".", "+", "=", ":", "@", "!", "%", "&"]);
+    (scheme, select(vec!["", "sam", "x-access-token"]), password)
+        .prop_map(|(scheme, user, password)| (format!("{scheme}://{user}:{password}@host:5432/app"), password))
 }
 
 fn private_key() -> impl Strategy<Value = (String, String)> {

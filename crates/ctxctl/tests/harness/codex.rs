@@ -1,8 +1,9 @@
+use std::fs;
 use std::process::Command;
 
 use serde_json::{Value, json};
 
-use crate::harness::{Compaction, Harness, Machine, plugin_repo, run};
+use crate::harness::{Compaction, Harness, LimitFiles, Machine, plugin_repo, run};
 use crate::model::{Call, Reply, Request, Say, typed_events};
 
 pub struct Codex;
@@ -123,4 +124,16 @@ fn script(call: &Call) -> String {
         Call::Ctxctl { tool, args } => format!("tools.mcp__ctxctl__{tool}({args}).then(r => r.content[0].text)"),
     };
     format!("try {{ text(await {call}) }} catch (e) {{ text(String(e)) }}\n")
+}
+
+impl LimitFiles for Codex {
+    fn limit_context(&self, machine: &Machine, user: u64, project: u64) -> &'static str {
+        let limit = |tokens| format!("model_auto_compact_token_limit = {tokens}\n");
+        let config = fs::read_to_string(machine.home().join(".codex/config.toml")).unwrap();
+        let config = config.replace(&limit(COMPACT_AT), &limit(user));
+        let trust = format!("[projects.{:?}]\ntrust_level = \"trusted\"\n", machine.project());
+        machine.write_home(".codex/config.toml", &format!("{config}\n{trust}"));
+        machine.write_project(".codex/config.toml", &limit(project));
+        "project config.toml"
+    }
 }

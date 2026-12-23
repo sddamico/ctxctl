@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 4a3b6adc2372ce973c7991c07c1c2e53ec410b51287a36e7f298fb8508fc0eac # shrinks to TextACommandOnlyQuotesNamesNoFileArgs = TextACommandOnlyQuotesNamesNoFileArgs { text: "\\ && echo x > a.txt" }

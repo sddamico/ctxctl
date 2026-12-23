@@ -15,8 +15,8 @@ pub use checkpoint::{
     CHECKPOINT_SCHEMA_VERSION, CheckpointInput, CheckpointOutcome, CitedEvent, EvalGates, GateDecision, HumanQuote,
     build_checkpoint,
 };
-pub use redaction::{REDACTOR_VERSION, RedactedText, Redactor};
-pub use usage::{MeterSnapshot, ModelCatalog, ModelSpec, ReplyUsage, SessionUsage, UsageSnapshot};
+pub use redaction::{REDACTED_MARKER, REDACTOR_VERSION, RedactedText, Redactor};
+pub use usage::{CompactionLimit, MeterSnapshot, ModelCatalog, ModelSpec, ReplyUsage, SessionUsage, UsageSnapshot};
 
 /// Harness that owns a session transcript and lifecycle hooks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -221,6 +221,14 @@ impl TrailOmitted {
     pub fn is_empty(self) -> bool {
         self.mutations == 0 && self.reads == 0 && self.execs == 0
     }
+
+    fn plus(self, other: Self) -> Self {
+        Self {
+            mutations: self.mutations.saturating_add(other.mutations),
+            reads: self.reads.saturating_add(other.reads),
+            execs: self.execs.saturating_add(other.execs),
+        }
+    }
 }
 
 /// Pure session-scoped fold of `ToolEffect`s up to a `ReadCutoff`.
@@ -276,22 +284,43 @@ impl ArtifactTrail {
         (Self { entries }, omitted)
     }
 
+    /// Keep the latest entries whose `cost` adds up to at most `budget`: file changes first, then reads, then execs.
+    pub fn bounded_by_cost(&self, mut budget: usize, cost: impl Fn(&ToolEffect) -> usize) -> (Self, TrailOmitted) {
+        let mut fitting = |kind: fn(&ToolEffect) -> bool| self.count_fitting(&mut budget, kind, &cost);
+        let mutations = fitting(ToolEffect::is_mutation);
+        let reads = fitting(|eff| matches!(eff, ToolEffect::Read { .. }));
+        let execs = fitting(|eff| matches!(eff, ToolEffect::Exec { .. }));
+        self.bounded(mutations, reads, execs)
+    }
+
+    /// Count the latest entries of a kind that fit in `budget`, and take their cost from it. The first
+    /// that doesn't fit uses up the rest, so nothing less important takes its place.
+    fn count_fitting(
+        &self,
+        budget: &mut usize,
+        kind: fn(&ToolEffect) -> bool,
+        cost: impl Fn(&ToolEffect) -> usize,
+    ) -> usize {
+        self.entries
+            .iter()
+            .rev()
+            .filter(|eff| kind(eff))
+            .take_while(|eff| {
+                let rest = budget.checked_sub(cost(eff));
+                *budget = rest.unwrap_or(0);
+                rest.is_some()
+            })
+            .count()
+    }
+
     /// Render as many of the latest file changes as fit in `max_bytes` alongside the latest reads and execs.
     pub fn render_within(&self, max_bytes: usize, max_reads: usize, max_execs: usize) -> Vec<String> {
         let line_bytes = |line: &str| line.len().saturating_add(1);
         let without_mutations = self.render_lines(0, max_reads, max_execs);
         let mut left = max_bytes.saturating_sub(without_mutations.iter().map(|l| line_bytes(l)).sum());
-        let fitting = self
-            .entries
-            .iter()
-            .rev()
-            .filter(|eff| eff.is_mutation())
-            .take_while(|eff| {
-                let rest = left.checked_sub(line_bytes(&render_bullet(eff)));
-                left = rest.unwrap_or(0);
-                rest.is_some()
-            })
-            .count();
+        let fitting = self.count_fitting(&mut left, ToolEffect::is_mutation, |eff| {
+            line_bytes(&render_bullet(eff))
+        });
         self.render_lines(fitting, max_reads, max_execs)
     }
 
@@ -441,6 +470,20 @@ impl Default for PolicyLimits {
     }
 }
 
+impl PolicyLimits {
+    /// Most bytes of an MCP result that a harness puts in front of the agent. Claude Code and `agy` save
+    /// a longer one to a file, and Codex truncates it.
+    pub fn tool_result_max_bytes(harness: Harness) -> usize {
+        match harness {
+            // Counted in characters, which are never more than the bytes.
+            Harness::Claude => 50_000,
+            // 10,000 tokens at 4 bytes each.
+            Harness::Codex => 40_000,
+            Harness::Agy => 10_240,
+        }
+    }
+}
+
 /// Rough token estimate (~4 bytes per token) used only when provider usage is absent.
 pub fn estimate_tokens(char_len: usize) -> u64 {
     (char_len as u64).div_ceil(4)
@@ -546,16 +589,69 @@ mod tests {
     }
 
     #[test]
+    fn a_repeated_command_has_one_entry_where_it_ran_last() {
+        let exec = |summary: &str| ToolEffect::Exec {
+            summary: summary.into(),
+            status: EffectStatus::Confirmed,
+        };
+        let trail = ArtifactTrail::fold([exec("cargo test"), exec("cargo fmt"), exec("cargo test")]);
+        assert_eq!(trail.entries, [exec("cargo fmt"), exec("cargo test")]);
+    }
+
+    #[test]
+    fn a_shortened_trail_accounts_for_every_entry_it_left_out() {
+        let status = EffectStatus::Confirmed;
+        let trail = ArtifactTrail::fold((0..3).flat_map(|i| {
+            let path = format!("{i}.rs");
+            [
+                ToolEffect::Read {
+                    path: path.clone(),
+                    status,
+                },
+                ToolEffect::Edit { path, status },
+                ToolEffect::Exec {
+                    summary: format!("run {i}"),
+                    status,
+                },
+            ]
+        }));
+        for (mutations, reads, execs) in [
+            (3, 3, 3),
+            (1, 1, 1),
+            (0, 0, 0),
+            (1, 3, 3),
+            (3, 1, 3),
+            (3, 3, 1),
+            (1, 0, 0),
+            (0, 1, 0),
+            (0, 0, 1),
+        ] {
+            let (bounded, omitted) = trail.bounded(mutations, reads, execs);
+            let left_out = trail.entries.len() - bounded.entries.len();
+            assert_eq!(omitted.is_empty(), left_out == 0);
+
+            let lines = trail.render_lines(mutations, reads, execs);
+            let notes: Vec<usize> = lines
+                .iter()
+                .filter_map(|line| line.strip_prefix("- (+")?.split(' ').next()?.parse().ok())
+                .collect();
+            assert_eq!(lines.len() - notes.len(), bounded.entries.len());
+            assert_eq!(notes.iter().sum::<usize>(), left_out, "{lines:#?}");
+            assert!(!notes.contains(&0), "{lines:#?}");
+        }
+    }
+
+    #[test]
     fn a_byte_budget_drops_the_earliest_changes_first() {
         let edit = |i: usize| ToolEffect::Edit {
-            path: format!("src/é{i:03}.rs"),
+            path: format!("src/a/much/longer/path/than/the/reads/é{i:03}.rs"),
             status: EffectStatus::Confirmed,
         };
-        let read = ToolEffect::Read {
-            path: "README.md".into(),
+        let read = |i: usize| ToolEffect::Read {
+            path: format!("{i}.md"),
             status: EffectStatus::Confirmed,
         };
-        let trail = ArtifactTrail::fold((0..100).map(edit).chain([read.clone()]));
+        let trail = ArtifactTrail::fold((0..100).map(edit).chain((0..10).map(read)));
         let all = trail.render_lines(usize::MAX, 10, 5);
         let bytes = |lines: &[String]| lines.iter().map(|l| l.len() + 1).sum::<usize>();
 
@@ -566,8 +662,26 @@ mod tests {
         assert!(bytes(&lines) <= budget);
         assert!(lines.contains(&render_bullet(&edit(99))));
         assert!(!lines.contains(&render_bullet(&edit(0))));
-        assert!(lines.contains(&render_bullet(&read)));
+        assert!(lines.contains(&render_bullet(&read(0))));
         assert!(lines.iter().any(|l| l.contains("earlier edited/created files")));
+    }
+
+    #[test]
+    fn provenance_reads_back_as_it_was_stored() {
+        for provenance in [
+            Provenance::Human,
+            Provenance::Assistant,
+            Provenance::ToolResult,
+            Provenance::System,
+            Provenance::Reminder,
+            Provenance::HookInjected,
+            Provenance::CompactSummary,
+            Provenance::Checkpoint,
+            Provenance::Peer,
+            Provenance::Unattributed,
+        ] {
+            assert_eq!(Provenance::parse(provenance.as_str()), Some(provenance));
+        }
     }
 
     #[test]

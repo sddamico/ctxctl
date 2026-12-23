@@ -21,7 +21,7 @@ mod model;
 
 use std::fs;
 
-use harness::{Harness, Session};
+use harness::{Harness, LimitFiles, Session};
 use model::{Call, Reply};
 use serde_json::{Value, json};
 
@@ -101,6 +101,39 @@ fn the_trail_matches_what_the_tools_did(harness: &'static dyn Harness) {
     );
 }
 
+fn a_file_the_shell_writes_is_in_the_trail(harness: &'static dyn Harness) {
+    let mut session = Session::new(harness);
+    let [edited, created, logged] = ["client.rs", "src/backoff.rs", "test.log"].map(|f| session.machine.file(f));
+    fs::write(&edited, "retry()\n").unwrap();
+    let dir = session.machine.file("");
+    session.prompt(
+        "add backoff",
+        [
+            Reply::calls([Call::Shell {
+                command: format!(
+                    "cd {dir} && sed -i.bak 's/retry/wait/' client.rs && mkdir -p src && \
+                     cat > src/backoff.rs <<'EOF'\nfn wait() {{}} // > not-a-file.rs\nEOF\n\
+                     echo tested > test.log 2>&1"
+                ),
+            }]),
+            Reply::text("done"),
+        ],
+    );
+    // A run of its own, because Claude Code writes its transcript slightly behind the conversation.
+    let requests = session.prompt("what changed?", [inspect_trail(), Reply::text("that")]);
+
+    assert_eq!(fs::read_to_string(&edited).unwrap(), "wait()\n");
+    assert!(fs::exists(&created).unwrap() && fs::exists(&logged).unwrap());
+
+    let mut changed = trail(&session.ctxctl_result(&requests));
+    changed.retain(|entry| entry.starts_with("edit") || entry.starts_with("create"));
+    changed.sort();
+    assert_eq!(
+        changed,
+        [format!("edit confirmed {edited}"), format!("edit confirmed {created}")]
+    );
+}
+
 fn the_archive_returns_what_was_said_in_an_earlier_run(harness: &'static dyn Harness) {
     let mut session = Session::new(harness);
     session.prompt("the staging port is 48213", [Reply::text("noted")]);
@@ -161,13 +194,37 @@ fn the_meter_reports_the_last_turn(harness: &'static dyn Harness) {
     let meter = text.lines().rfind(|l| l.contains("[ctx] turn")).expect("a meter line");
     assert!(meter.contains("[ctx] turn 2 (last) | 42.0k/"), "{meter}");
     assert!(meter.contains("| in 82.0k "), "{meter}");
+    assert!(meter.contains('$'), "a cost, which takes the model's name: {meter}");
 }
 
-/// Enough changed files that an injection without a limit would be saved to a file, leaving the
-/// model a preview.
+fn the_meter_measures_against_the_limit_that_the_harness_obeys(harness: &'static impl LimitFiles) {
+    let mut session = Session::new(harness);
+    let set_in = harness.limit_context(&session.machine, 100_000, 200_000);
+    let echo = |word: &str| {
+        Reply::calls([Call::Shell {
+            command: format!("echo {word}"),
+        }])
+    };
+    session.prompt(
+        "one",
+        [echo("a"), echo("b"), Reply::text("first").with_input_tokens(150_000)],
+    );
+    // Over the user's limit but not the project's, so the harness doesn't ask for a summary first.
+    let requests = session.prompt("two", [Reply::text("second").with_input_tokens(210_000)]);
+    let text = requests[0].text();
+    let expected = format!("150.0k/200.0k (75% of limit in {set_in})");
+    assert!(text.contains(&expected), "{expected} is not in {text}");
+    session.prompt(
+        "three",
+        [Reply::text("<summary>Echoed.</summary>"), Reply::text("third")],
+    );
+}
+
+/// Enough changed files that an injection without a limit, or a trail on Antigravity, would be saved
+/// to a file and not shown to the model.
 const MANY_FILES: usize = 150;
 
-fn write_files(session: &mut Session, count: usize) -> Vec<String> {
+fn write_files(session: &mut Session, count: usize, input_tokens: u64) -> Vec<String> {
     let files: Vec<String> = (0..count)
         .map(|i| session.machine.file(&format!("src/module_{i:03}.rs")))
         .collect();
@@ -179,15 +236,47 @@ fn write_files(session: &mut Session, count: usize) -> Vec<String> {
         "write the modules",
         [
             Reply::calls(writes),
-            Reply::text("written").with_input_tokens(session.compaction_tokens()),
+            Reply::text("written").with_input_tokens(input_tokens),
         ],
     );
     files
 }
 
+fn a_long_trail_reaches_the_model_and_says_what_it_leaves_out(harness: &'static dyn Harness) {
+    let mut session = Session::new(harness);
+    let files = write_files(&mut session, MANY_FILES, 1_000);
+    let requests = session.prompt("what changed?", [inspect_trail(), Reply::text("those")]);
+
+    let report = session.ctxctl_result(&requests);
+    let trail = trail(&report);
+    let omitted = report["trail_omitted"]["mutations"].as_u64().unwrap_or(0);
+    let latest: Vec<String> = files
+        .iter()
+        .skip(usize::try_from(omitted).unwrap())
+        .map(|f| format!("create confirmed {f}"))
+        .collect();
+    assert!(latest.len() >= 30, "only {} files are listed", latest.len());
+    assert_eq!(trail, latest);
+
+    let earliest = &files[0];
+    let requests = session.prompt(
+        "did you change the first one?",
+        [
+            Reply::calls([Call::Ctxctl {
+                tool: "context_search",
+                args: json!({"query": earliest, "mode": "literal"}),
+            }]),
+            Reply::text("yes"),
+        ],
+    );
+    let found = session.ctxctl_result(&requests).to_string();
+    assert!(found.contains(earliest), "{earliest} is not in {found}");
+}
+
 fn after_compaction_the_model_gets_its_latest_files(harness: &'static dyn Harness) {
     let mut session = Session::new(harness);
-    let files = write_files(&mut session, MANY_FILES);
+    let tokens = session.compaction_tokens();
+    let files = write_files(&mut session, MANY_FILES, tokens);
     let requests = session.compact("what next?");
 
     let text = requests.last().unwrap().text();
@@ -208,7 +297,8 @@ fn after_compaction_the_model_gets_its_latest_files(harness: &'static dyn Harnes
 
 fn after_compaction_the_archive_keeps_earlier_turns(harness: &'static dyn Harness) {
     let mut session = Session::new(harness);
-    let files = write_files(&mut session, 10);
+    let tokens = session.compaction_tokens();
+    let files = write_files(&mut session, 10, tokens);
     session.compact("what next?");
 
     let requests = session.prompt("what did you change?", [inspect_trail(), Reply::text("those")]);
@@ -235,23 +325,31 @@ macro_rules! harness_tests {
 harness_tests! {
     claude_code: crate::claude::Claude => [
         the_trail_matches_what_the_tools_did,
+        a_file_the_shell_writes_is_in_the_trail,
         the_archive_returns_what_was_said_in_an_earlier_run,
         the_meter_reports_the_last_turn,
+        a_long_trail_reaches_the_model_and_says_what_it_leaves_out,
+        the_meter_measures_against_the_limit_that_the_harness_obeys,
         after_compaction_the_model_gets_its_latest_files,
         after_compaction_the_archive_keeps_earlier_turns,
     ];
     codex_cli: crate::codex::Codex => [
         the_trail_matches_what_the_tools_did,
+        a_file_the_shell_writes_is_in_the_trail,
         the_archive_returns_what_was_said_in_an_earlier_run,
         the_meter_reports_the_last_turn,
+        a_long_trail_reaches_the_model_and_says_what_it_leaves_out,
+        the_meter_measures_against_the_limit_that_the_harness_obeys,
         after_compaction_the_model_gets_its_latest_files,
         after_compaction_the_archive_keeps_earlier_turns,
     ];
-    // Antigravity has no compaction hook, so nothing can be injected.
+    // Antigravity has no compaction hook, so nothing can be injected, and no settings file for its limit.
     antigravity: crate::agy::Agy => [
         the_trail_matches_what_the_tools_did,
+        a_file_the_shell_writes_is_in_the_trail,
         the_archive_returns_what_was_said_in_an_earlier_run,
         the_meter_reports_the_last_turn,
+        a_long_trail_reaches_the_model_and_says_what_it_leaves_out,
         after_compaction_the_archive_keeps_earlier_turns,
     ];
 }

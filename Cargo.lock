@@ -244,6 +244,7 @@ name = "ctxctl-transcript"
 version = "0.1.12"
 dependencies = [
  "ctxctl-domain",
+ "proptest",
  "serde",
  "serde_json",
  "thiserror",

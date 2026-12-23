@@ -98,61 +98,46 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
 
+    fn git(repo: &Path, args: &[&str]) {
+        let config = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+        let status = Command::new("git").arg("-C").arg(repo).args(config).args(args).status();
+        assert!(status.unwrap().success());
+    }
+
+    /// A checkout of `main` with one commit, which holds `Cargo.lock`.
+    fn checkout() -> TempDir {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join("Cargo.lock"), "v1\n").unwrap();
+        git(tmp.path(), &["init", "-b", "main"]);
+        git(tmp.path(), &["add", "Cargo.lock"]);
+        git(tmp.path(), &["commit", "-m", "init"]);
+        tmp
+    }
+
     #[test]
     fn porcelain_status_preserves_first_char_of_modified_tracked_file() {
-        let tmp = TempDir::new().unwrap();
-        let repo = tmp.path();
-        assert!(
-            Command::new("git")
-                .arg("-C")
-                .arg(repo)
-                .args(["init", "-b", "main"])
-                .status()
-                .unwrap()
-                .success()
-        );
-        assert!(
-            Command::new("git")
-                .arg("-C")
-                .arg(repo)
-                .args(["config", "user.email", "test@example.com"])
-                .status()
-                .unwrap()
-                .success()
-        );
-        assert!(
-            Command::new("git")
-                .arg("-C")
-                .arg(repo)
-                .args(["config", "user.name", "Test"])
-                .status()
-                .unwrap()
-                .success()
-        );
-        fs::write(repo.join("Cargo.lock"), "v1\n").unwrap();
-        assert!(
-            Command::new("git")
-                .arg("-C")
-                .arg(repo)
-                .args(["add", "Cargo.lock"])
-                .status()
-                .unwrap()
-                .success()
-        );
-        assert!(
-            Command::new("git")
-                .arg("-C")
-                .arg(repo)
-                .args(["commit", "-m", "init"])
-                .status()
-                .unwrap()
-                .success()
-        );
-        fs::write(repo.join("Cargo.lock"), "v2\n").unwrap();
+        let repo = checkout();
+        fs::write(repo.path().join("Cargo.lock"), "v2\n").unwrap();
 
-        let WorkspaceSnapshot::Dirty { changed_paths, .. } = observe_workspace(repo) else {
+        let WorkspaceSnapshot::Dirty { changed_paths, .. } = observe_workspace(repo.path()) else {
             panic!("expected a dirty checkout");
         };
         assert_eq!(changed_paths, vec!["Cargo.lock"]);
+    }
+
+    #[test]
+    fn a_snapshot_says_what_is_checked_out() {
+        let repo = checkout();
+        let WorkspaceSnapshot::Clean { branch, head } = observe_workspace(repo.path()) else {
+            panic!("expected a clean checkout");
+        };
+        assert_eq!(branch.as_deref(), Some("main"));
+
+        git(repo.path(), &["checkout", "--detach", &head]);
+        fs::write(repo.path().join("new.rs"), "").unwrap();
+        assert_eq!(
+            observe_workspace(repo.path()),
+            WorkspaceSnapshot::Detached { head, dirty: true }
+        );
     }
 }

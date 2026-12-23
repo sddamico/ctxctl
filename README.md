@@ -24,7 +24,7 @@ See [docs/phase2-eval-report.md](docs/phase2-eval-report.md) for the full 4-arm 
 
 ### MCP tools (`ctxctl mcp`)
 
-- `context_inspect`: current token usage, compaction count, heaviest archived events (`detail: "largest"` | `"turns"` | `"summary"`), or a confirmed `ArtifactTrail` (edits and writes first) plus a separate shared `WorkspaceSnapshot` (`detail: "trail"`)
+- `context_inspect`: current token usage, compaction count, heaviest archived events (`detail: "largest"` | `"turns"` | `"summary"`), or a confirmed `ArtifactTrail` (edits and writes first, including files that shell commands write) plus a separate shared `WorkspaceSnapshot` (`detail: "trail"`)
 - `context_search`: `mode: "literal"` (trigram substring search for exact paths, ticket keys, and SHAs) or `mode: "fts"` (BM25 full-text search), with an optional `provenance` filter
 - `context_read`: cursor-paginated slice of any archived event by `event_seq`
 
@@ -46,15 +46,20 @@ Every retrieved snippet and event slice is redacted on read and wrapped in `<arc
 
 #### Compaction limits
 
-The meter and `context_inspect` measure a session against its model's window, or against the point where it compacts if you set a lower one:
+The meter and `context_inspect` measure a session against its model's window, or against the point where it compacts if you set a lower one, and name which: `50.0k/1.0M (5% of window)` or `50.0k/200.0k (25% of limit in user config.toml)`. They read these settings, highest precedence first:
 
-| Harness | Setting |
+| Harness | Settings |
 |---|---|
-| Claude Code | `CLAUDE_CODE_AUTO_COMPACT_WINDOW`. For a model that Claude Code doesn't recognize, such as a gateway alias or a local model, `CLAUDE_CODE_MAX_CONTEXT_TOKENS` is the window |
-| Codex | `model_auto_compact_token_limit` in `$CODEX_HOME/config.toml` |
-| Antigravity | `AGY_CLI_AUTO_COMPACT_OVERRIDE` |
+| Claude Code | `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, then `autoCompactWindow` for the model (which `/autocompact` saves) or for every model in `managed-settings.json`, `.claude/settings.local.json`, `.claude/settings.json` and `~/.claude/settings.json`. For a model that Claude Code doesn't recognize, such as a gateway alias or a local model, `CLAUDE_CODE_MAX_CONTEXT_TOKENS` is the window |
+| Codex | `model_auto_compact_token_limit` in a trusted project's `.codex/config.toml`, `$CODEX_HOME/config.toml` and `/etc/codex/config.toml` |
+| Antigravity | `AGY_CLI_AUTO_COMPACT_OVERRIDE`, its only one |
 
-Limits set elsewhere aren't visible to `ctxctl`: Claude Code's `/autocompact`, `--autocompact` and settings files, and Codex's `-c` flags, profiles and project config.
+No harness tells its hooks, MCP servers or transcripts which limit is in force, so `ctxctl` can't see:
+
+- **Flags for one session**: Claude Code's `--autocompact` and `--settings`, and Codex's `-c` and `--profile`. The meter still names the file it read, which the flag overrides
+- **Where a session compacts if you set nothing**: about 400k tokens on Claude Code's 1M models, 90% of the full window on Codex, and a point that Antigravity sets for each model. The meter shows the window
+- **Limits delivered by an organization**, other than in `managed-settings.json`
+- **`autoCompactWindow` in a Claude Code subagent's frontmatter**, and `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`
 
 ### CLI commands
 

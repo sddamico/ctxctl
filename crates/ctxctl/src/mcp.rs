@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use ctxctl_app::CtxApp;
 use ctxctl_domain::{
-    EventPayload, EventSeq, InspectDetail, Provenance, ReadCutoff, SearchMode, SearchQuery, SessionKey,
+    EventPayload, EventSeq, InspectDetail, PolicyLimits, Provenance, ReadCutoff, SearchMode, SearchQuery, SessionKey,
 };
 use serde_json::{Value, json};
 
@@ -177,6 +177,7 @@ fn dispatch_tool_call(app: &CtxApp, params: &Value, eval_lock: Option<&EvalLock>
                     for item in &mut report.items {
                         item.preview = wrap_untrusted(&item.preview);
                     }
+                    report.fit_trail(PolicyLimits::tool_result_max_bytes(key.harness()));
                     tool_json(&report)
                 }
                 Err(e) => tool_error(e.to_string()),
@@ -283,7 +284,7 @@ fn tool_error(msg: String) -> Value {
 mod tests {
     use super::*;
     use ctxctl_app::AppConfig;
-    use ctxctl_domain::{Clock, PolicyLimits};
+    use ctxctl_domain::Clock;
     use std::fs;
     use std::sync::Arc;
     use tempfile::TempDir;
@@ -295,9 +296,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn mcp_wraps_all_retrieved_text_and_previews_as_untrusted() {
-        let tmp = TempDir::new().unwrap();
+    fn open_app(tmp: &TempDir) -> CtxApp {
         let cfg = AppConfig {
             state_dir: tmp.path().join("state"),
             claude_config_dir: tmp.path().join("claude"),
@@ -306,7 +305,13 @@ mod tests {
             context_limits: Default::default(),
             limits: PolicyLimits::default(),
         };
-        let app = CtxApp::open(cfg, Arc::new(FixedClock(1_700_000_000))).unwrap();
+        CtxApp::open(cfg, Arc::new(FixedClock(1_700_000_000))).unwrap()
+    }
+
+    #[test]
+    fn mcp_wraps_all_retrieved_text_and_previews_as_untrusted() {
+        let tmp = TempDir::new().unwrap();
+        let app = open_app(&tmp);
 
         let logs = tmp.path().join("agy/brain/conv-1/.system_generated/logs");
         fs::create_dir_all(&logs).unwrap();
@@ -355,15 +360,7 @@ mod tests {
     #[test]
     fn eval_lock_blocks_post_cutoff_canary_across_every_mcp_tool() {
         let tmp = TempDir::new().unwrap();
-        let cfg = AppConfig {
-            state_dir: tmp.path().join("state"),
-            claude_config_dir: tmp.path().join("claude"),
-            codex_home: tmp.path().join("codex"),
-            agy_data_dir: tmp.path().join("agy"),
-            context_limits: Default::default(),
-            limits: PolicyLimits::default(),
-        };
-        let app = CtxApp::open(cfg, Arc::new(FixedClock(1_700_000_000))).unwrap();
+        let app = open_app(&tmp);
 
         let transcript = tmp.path().join("claude.jsonl");
         let fixture = format!(
@@ -373,57 +370,48 @@ mod tests {
         );
         fs::write(&transcript, fixture).unwrap();
 
-        let lock = EvalLock {
-            session_key: SessionKey::Claude {
-                session_id: "sess-canary".into(),
-                agent_id: None,
-            },
-            transcript_path: transcript,
-            cutoff: ReadCutoff::At(EventSeq(5)),
-        };
-
-        for mode in ["literal", "fts"] {
-            let resp = handle_request(
-                &app,
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": 10,
-                    "method": "tools/call",
-                    "params": { "name": "context_search", "arguments": { "query": "CANARY_POST_CUTOFF_9911", "mode": mode } }
-                }),
-                Some(&lock),
-            )
-            .unwrap();
-            let txt = resp["result"]["content"][0]["text"].as_str().unwrap();
-            assert!(!txt.contains("CANARY_POST_CUTOFF_9911"), "mode={mode} leaked canary");
+        let calls = [
+            json!({ "name": "context_search", "arguments": { "query": "CANARY_POST_CUTOFF_9911", "mode": "literal" } }),
+            json!({ "name": "context_search", "arguments": { "query": "CANARY_POST_CUTOFF_9911", "mode": "fts" } }),
+            json!({ "name": "context_read", "arguments": { "event_seq": 7 } }),
+            json!({ "name": "context_inspect", "arguments": { "detail": "turns", "limit": 50 } }),
+        ];
+        for (cutoff, visible) in [(ReadCutoff::At(EventSeq(5)), false), (ReadCutoff::Live, true)] {
+            let lock = EvalLock {
+                session_key: SessionKey::Claude {
+                    session_id: "sess-canary".into(),
+                    agent_id: None,
+                },
+                transcript_path: transcript.clone(),
+                cutoff,
+            };
+            for call in &calls {
+                let request = json!({"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": call});
+                let response = handle_request(&app, &request, Some(&lock)).unwrap();
+                let text = response["result"]["content"][0]["text"].as_str().unwrap();
+                assert_eq!(text.contains("CANARY_POST_CUTOFF_9911"), visible, "{cutoff:?} {call}");
+            }
         }
+    }
 
-        let read_resp = handle_request(
-            &app,
-            &json!({
-                "jsonrpc": "2.0",
-                "id": 11,
-                "method": "tools/call",
-                "params": { "name": "context_read", "arguments": { "event_seq": 7 } }
-            }),
-            Some(&lock),
-        )
-        .unwrap();
-        assert_eq!(read_resp["result"]["isError"], true);
+    #[test]
+    fn inspect_lists_no_more_events_than_the_agent_asked_for() {
+        let tmp = TempDir::new().unwrap();
+        let app = open_app(&tmp);
+        let transcript = tmp.path().join("claude.jsonl");
+        fs::write(&transcript, include_str!("../../../tests/fixtures/claude_sample.jsonl")).unwrap();
+        app.bind_claude_tool_call("toolu_1", "s1".into(), None, &transcript)
+            .unwrap();
 
-        let inspect_resp = handle_request(
-            &app,
-            &json!({
-                "jsonrpc": "2.0",
-                "id": 12,
-                "method": "tools/call",
-                "params": { "name": "context_inspect", "arguments": { "detail": "turns", "limit": 50 } }
-            }),
-            Some(&lock),
-        )
-        .unwrap();
-        let inspect_txt = inspect_resp["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(!inspect_txt.contains("CANARY_POST_CUTOFF_9911"));
+        let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "context_inspect",
+            "arguments": { "limit": 2 },
+            "_meta": { "claudecode/toolUseId": "toolu_1" }
+        }});
+        let response = handle_request(&app, &request, None).unwrap();
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        let report: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(report["items"].as_array().unwrap().len(), 2);
     }
 
     #[test]

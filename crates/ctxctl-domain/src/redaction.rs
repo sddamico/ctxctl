@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Bump whenever redaction rules change so `ctxctl-store` invalidates stale cursors and reindexes.
-pub const REDACTOR_VERSION: u32 = 4;
+pub const REDACTOR_VERSION: u32 = 5;
 
 const REDACTED_MARKER: &str = "[REDACTED]";
 
@@ -282,30 +282,32 @@ fn names_next_secret(value: &str, after_value: &str) -> bool {
     next.starts_with(['=', ':']) && strip_secret_key(value).is_some()
 }
 
-/// What comes before a secret's name at the end of `text`.
+/// What comes before a secret's name at the end of `text`, such as `x-` in `x-api-key`.
 fn strip_secret_key(text: &str) -> Option<&str> {
-    const SECRET_KEYS: &[&str] = &[
-        "api_key",
-        "apikey",
-        "secret_key",
-        "access_token",
-        "auth_token",
-        "refresh_token",
-        "password",
-        "passwd",
-        "private_key",
-        "client_secret",
-        "token",
-        "secret",
-    ];
+    const NAMES: [&str; 4] = ["password", "passwd", "secret", "token"];
+    const KINDS_OF_KEY: [&str; 4] = ["access", "api", "private", "secret"];
 
-    let name = text.trim_end_matches(BETWEEN_NAME_AND_SEPARATOR);
-    SECRET_KEYS.iter().find_map(|key| {
-        let (before, last) = name.split_at_checked(name.len().checked_sub(key.len())?)?;
-        let starts_a_word = !before.ends_with(|c: char| c.is_ascii_alphanumeric())
-            || ESCAPED_WHITESPACE.iter().any(|escaped| before.ends_with(escaped));
-        (last.eq_ignore_ascii_case(key) && starts_a_word).then_some(before)
-    })
+    let text = text.trim_end_matches(BETWEEN_NAME_AND_SEPARATOR);
+    let before = if let Some(kind) = strip_suffix_ignore_ascii_case(text, "key") {
+        let kind = kind.strip_suffix(['_', '-']).unwrap_or(kind);
+        KINDS_OF_KEY
+            .iter()
+            .find_map(|name| strip_suffix_ignore_ascii_case(kind, name))?
+    } else {
+        NAMES
+            .iter()
+            .find_map(|name| strip_suffix_ignore_ascii_case(text, name))?
+    };
+    let name = text.strip_prefix(before)?;
+    let starts_a_word = !before.ends_with(|c: char| c.is_ascii_alphanumeric())
+        || (before.ends_with(|c: char| !c.is_ascii_uppercase()) && name.starts_with(|c: char| c.is_ascii_uppercase()))
+        || ESCAPED_WHITESPACE.iter().any(|escaped| before.ends_with(escaped));
+    starts_a_word.then_some(before)
+}
+
+fn strip_suffix_ignore_ascii_case<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
+    let (before, last) = text.split_at_checked(text.len().checked_sub(suffix.len())?)?;
+    last.eq_ignore_ascii_case(suffix).then_some(before)
 }
 
 #[cfg(test)]

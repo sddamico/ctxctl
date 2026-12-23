@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds ctxctl for every release target on this machine and attaches the
 # archives to the GitHub release of the tag HEAD carries, creating the release
-# if it doesn't exist yet. Run it after pushing the tag and waiting for CI to
-# pass on the tagged commit. Needs the tools in mise.toml and an authenticated gh.
+# if it doesn't exist yet. Run it after pushing the tag and waiting for the CI and
+# Harness tests workflows to pass on the tagged commit. Needs the tools in mise.toml and an authenticated gh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -29,12 +29,14 @@ if [ -n "$(git status --porcelain)" ]; then
 fi
 
 commit=$(git rev-parse HEAD)
-conclusion=$(gh run list --commit "$commit" --workflow CI --status success --limit 1 \
-  --json conclusion --jq '.[0].conclusion // ""')
-if [ "$conclusion" != success ]; then
-  echo "CI has no successful run for tagged commit $commit ($tag)" >&2
-  exit 1
-fi
+for workflow in CI "Harness tests"; do
+  conclusion=$(gh run list --commit "$commit" --workflow "$workflow" --status success --limit 1 \
+    --json conclusion --jq '.[0].conclusion // ""')
+  if [ "$conclusion" != success ]; then
+    echo "$workflow has no successful run for tagged commit $commit ($tag)" >&2
+    exit 1
+  fi
+done
 
 # Panic locations and bundled sqlite3.c carry builder source paths,
 # which would put the builder's home directory into every binary.

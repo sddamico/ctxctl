@@ -123,7 +123,7 @@ cargo run -p xtask -- plugins --check
 
 1. Bump `version` in the workspace `Cargo.toml` and the pin in `README.md`, then run `cargo run -p xtask -- plugins`
 2. Commit as `Release vX.Y.Z`, tag it, and push both
-3. Once CI passes on that commit, run `scripts/release-binaries`
+3. Once the `CI` and `Harness tests` workflows pass on that commit, run `scripts/release-binaries`
 
 ## Issue tracking
 

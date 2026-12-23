@@ -1,9 +1,12 @@
 use serde::{Deserialize, Serialize};
 
 /// Bump whenever redaction rules change so `ctxctl-store` invalidates stale cursors and reindexes.
-pub const REDACTOR_VERSION: u32 = 2;
+pub const REDACTOR_VERSION: u32 = 3;
 
 const REDACTED_MARKER: &str = "[REDACTED]";
+
+/// Whitespace as it looks inside a JSON string, which is how tool calls carry file contents and commands.
+const ESCAPED_WHITESPACE: [&str; 3] = ["\\n", "\\r", "\\t"];
 
 /// Canonical redacted text. All indexing, previews, reads, and quotes operate on this type.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,15 +78,18 @@ fn redact_pem_blocks(input: &str) -> String {
     let mut rest = input;
     while let Some((before, block)) = rest.split_once(BEGIN) {
         out.push_str(before);
-        let is_private = block
+        let private_key = block
             .split_once(DASHES)
-            .is_some_and(|(label, _)| label.contains("PRIVATE KEY") || label.contains("OPENSSH PRIVATE"));
-        if is_private
-            && let Some((_, end)) = block.split_once(END)
-            && let Some((_, after_block)) = end.split_once(DASHES)
-        {
+            .filter(|(label, _)| label.contains("PRIVATE KEY") || label.contains("OPENSSH PRIVATE"));
+        let after_key = private_key.and_then(|(_, body)| {
+            let after_footer = block.split_once(END).and_then(|(_, footer)| footer.split_once(DASHES));
+            after_footer
+                .map(|(_, after)| after)
+                .or_else(|| strip_cut_off_key_body(body))
+        });
+        if let Some(after_key) = after_key {
             out.push_str(REDACTED_MARKER);
-            rest = after_block;
+            rest = after_key;
         } else {
             out.push_str(BEGIN);
             rest = block;
@@ -93,10 +99,29 @@ fn redact_pem_blocks(input: &str) -> String {
     out
 }
 
+/// What follows the key lines after a header whose END line is missing, or `None` when no key follows it.
+fn strip_cut_off_key_body(body: &str) -> Option<&str> {
+    let is_base64 = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=');
+    let mut after_key = None;
+    let mut rest = body;
+    loop {
+        let (_, from_run) = split_before(rest, is_base64);
+        let (run, after_run) = split_before(from_run, |c| !is_base64(c));
+        if run.len() >= 16 {
+            after_key = Some(after_run);
+        } else if run.is_empty() || !run.chars().all(|c| c.is_ascii_digit()) {
+            // A short number can be a line number in front of a key line. Anything else ends the key.
+            return after_key;
+        }
+        rest = after_run;
+    }
+}
+
 fn redact_prefixed_tokens(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
     let mut at_word_start = true;
+    let mut previous = None;
     while let Some(c) = rest.chars().next() {
         if at_word_start && let Some(after_token) = strip_prefixed_token(rest) {
             out.push_str(REDACTED_MARKER);
@@ -104,7 +129,8 @@ fn redact_prefixed_tokens(input: &str) -> String {
         } else {
             out.push(c);
             rest = rest.strip_prefix(c).unwrap_or_default();
-            at_word_start = !c.is_ascii_alphanumeric();
+            at_word_start = !c.is_ascii_alphanumeric() || (previous == Some('\\') && matches!(c, 'n' | 'r' | 't'));
+            previous = Some(c);
         }
     }
     out
@@ -180,15 +206,15 @@ fn redact_assignments_in_line(line: &str) -> String {
         out.push_str(separator);
         out.push_str(gap);
 
-        let mut inner = value.chars();
+        let (escape, unescaped) = split_before(value, |c| c != '\\');
+        let mut inner = unescaped.chars();
         let (value, after_value) = match inner.next() {
             Some(quote @ ('"' | '\'')) => {
+                out.push_str(escape);
                 out.push(quote);
-                split_before(inner.as_str(), |c| c == quote)
+                split_quoted(inner.as_str(), quote, escape)
             }
-            _ => split_before(value, |c| {
-                matches!(c, ' ' | '\t' | ',' | ';' | ')' | '}' | ']' | '"' | '\'')
-            }),
+            _ => split_unquoted(value),
         };
         if value.len() >= 8 && !value.starts_with(['[', '$']) {
             out.push_str(REDACTED_MARKER);
@@ -199,6 +225,31 @@ fn redact_assignments_in_line(line: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// Splits a quoted value from its closing quote. A quote inside the value has more backslashes than `escape`.
+fn split_quoted<'a>(text: &'a str, quote: char, escape: &str) -> (&'a str, &'a str) {
+    text.match_indices(quote)
+        .map(|(at, _)| text.split_at(at).0)
+        .find_map(|before| {
+            let value = before.trim_end_matches('\\');
+            let backslashes = before.strip_prefix(value)?;
+            (backslashes.len() <= escape.len()).then(|| text.split_at(value.len()))
+        })
+        .unwrap_or((text, ""))
+}
+
+/// Splits an unquoted value from what follows it, which in a JSON string can be an escaped newline or quote.
+fn split_unquoted(text: &str) -> (&str, &str) {
+    let (value, _) = split_before(text, |c| {
+        matches!(c, ' ' | '\t' | ',' | ';' | ')' | '}' | ']' | '"' | '\'')
+    });
+    let end = ESCAPED_WHITESPACE
+        .iter()
+        .filter_map(|escaped| value.find(escaped))
+        .min()
+        .unwrap_or(value.trim_end_matches('\\').len());
+    text.split_at(end)
 }
 
 /// Splits at the first `=` or `:` that follows a secret's name.
@@ -228,13 +279,15 @@ fn ends_with_secret_key(name: &str) -> bool {
         "secret",
     ];
 
-    let name = name.trim_end_matches([' ', '\t', '"', '\'']);
+    let name = name.trim_end_matches([' ', '\t', '"', '\'', '\\']);
     SECRET_KEYS.iter().any(|key| {
         name.len()
             .checked_sub(key.len())
             .and_then(|at| name.split_at_checked(at))
             .is_some_and(|(before, last)| {
-                last.eq_ignore_ascii_case(key) && !before.ends_with(|c: char| c.is_ascii_alphanumeric())
+                last.eq_ignore_ascii_case(key)
+                    && (!before.ends_with(|c: char| c.is_ascii_alphanumeric())
+                        || ESCAPED_WHITESPACE.iter().any(|escaped| before.ends_with(escaped)))
             })
     })
 }
@@ -283,6 +336,55 @@ mod tests {
             ),
         ] {
             assert_eq!(Redactor.redact(raw).as_str(), expected);
+        }
+    }
+
+    #[test]
+    fn redacts_secrets_inside_json_strings() {
+        for (raw, expected) in [
+            (
+                r#"{"content":"{\"password\": \"hunter2hunter2\", \"user\": \"sam\"}"}"#,
+                r#"{"content":"{\"password\": \"[REDACTED]\", \"user\": \"sam\"}"}"#,
+            ),
+            (
+                r#"{"content":"USER=sam\npassword=hunter2hunter2\nPORT=80"}"#,
+                r#"{"content":"USER=sam\npassword=[REDACTED]\nPORT=80"}"#,
+            ),
+            (
+                r#"{"content":"TOKEN=$T\nPASSWORD=hunter2hunter2"}"#,
+                r#"{"content":"TOKEN=$T\nPASSWORD=[REDACTED]"}"#,
+            ),
+            (
+                r#"{"content":"keys:\nghp_abcdefghijklmnopqrst\n"}"#,
+                r#"{"content":"keys:\n[REDACTED]\n"}"#,
+            ),
+            (
+                r#"{"password": "hunter2\"hunter2", "user": "sam"}"#,
+                r#"{"password": "[REDACTED]", "user": "sam"}"#,
+            ),
+        ] {
+            assert_eq!(Redactor.redact(raw).as_str(), expected);
+        }
+    }
+
+    #[test]
+    fn redacts_a_private_key_whose_end_is_cut_off() {
+        let line = "MIIEpAIBAAKCAQEA".repeat(4);
+        for (raw, expected) in [
+            (
+                format!("-----BEGIN RSA PRIVATE KEY-----\n{line}\n{line}\n... (cut)"),
+                "[REDACTED]\n... (cut)",
+            ),
+            (
+                format!("1\t-----BEGIN PRIVATE KEY-----\n2\t{line}\n3\t{line}"),
+                "1\t[REDACTED]",
+            ),
+            (
+                "look for -----BEGIN PRIVATE KEY----- in the file".to_string(),
+                "look for -----BEGIN PRIVATE KEY----- in the file",
+            ),
+        ] {
+            assert_eq!(Redactor.redact(&raw).as_str(), expected);
         }
     }
 

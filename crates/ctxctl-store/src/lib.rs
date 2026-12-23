@@ -409,7 +409,9 @@ impl ArchiveStore {
              DROP TABLE IF EXISTS events_trigram;
              DROP TABLE IF EXISTS tool_calls;
              DROP TABLE IF EXISTS events;
-             DROP TABLE IF EXISTS ingest_meta;",
+             DROP TABLE IF EXISTS ingest_meta;
+             -- Dropped tables leave their text in free pages.
+             VACUUM;",
         )?;
         Self::init_session_db(conn)
     }
@@ -1642,6 +1644,37 @@ mod tests {
         let out4 = store.ingest_session(&key, &transcript, &clock).unwrap();
         assert_eq!(out4.state, IngestState::RotatedOrTruncated);
         assert_eq!(out4.indexed_through, Some(EventSeq(1)));
+    }
+
+    #[test]
+    fn a_rebuilt_archive_keeps_nothing_of_the_old_one_on_disk() {
+        let tmp = TempDir::new().unwrap();
+        let transcript = tmp.path().join("agy.jsonl");
+        let row = |step: u32, path: &str| {
+            format!(
+                "{{\"step_index\":{step},\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{{\"name\":\"read_file\",\"args\":{{\"Path\":\"{path}\"}}}}]}}\n"
+            )
+        };
+        let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
+        let key = SessionKey::Agy {
+            conversation_id: "conv-1".into(),
+        };
+        let archive_mentions = |path: &str| {
+            let record = store.get_session(&key).unwrap().unwrap();
+            let bytes = fs::read(store.session_db_path(&record.db_file)).unwrap();
+            String::from_utf8_lossy(&bytes).contains(path)
+        };
+
+        let before: String = (0..500).map(|step| row(step, "/old/path")).collect();
+        fs::write(&transcript, before).unwrap();
+        store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
+        assert!(archive_mentions("/old/path"));
+
+        fs::write(&transcript, row(0, "/new/path")).unwrap();
+        let rebuilt = store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
+        assert_eq!(rebuilt.state, IngestState::RotatedOrTruncated);
+        assert!(archive_mentions("/new/path"));
+        assert!(!archive_mentions("/old/path"));
     }
 
     #[test]

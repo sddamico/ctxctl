@@ -260,7 +260,7 @@ fn generate_deterministic_probes(
         if probes.len() >= max_probes.saturating_sub(1).max(1) {
             break;
         }
-        if !seen_tokens.insert(ident.clone()) {
+        if !clue_points_only_to(&clue, &ident, pre_events) || !seen_tokens.insert(ident.clone()) {
             continue;
         }
         probes.push(EvalProbe {
@@ -334,15 +334,18 @@ fn extract_identifiers(text: &str) -> Vec<String> {
         if tok.len() < 6 || tok.len() > 100 {
             continue;
         }
-        let is_code_path = tok.contains('/')
-            && !tok.starts_with("http")
-            && !tok.starts_with("/tmp/")
-            && [
+        let is_file = |part: &str| {
+            [
                 ".rs", ".ts", ".tsx", ".js", ".py", ".go", ".kt", ".java", ".toml", ".json", ".yaml", ".yml", ".md",
                 ".sql",
             ]
             .iter()
-            .any(|ext| tok.ends_with(ext));
+            .any(|ext| part.ends_with(ext))
+        };
+        // `CLAUDE.md/AGENTS.md` names two files, not a path.
+        let is_code_path = tok.rsplit_once('/').is_some_and(|(dir, file)| {
+            is_file(file) && !dir.split('/').any(is_file) && !tok.starts_with("http") && !tok.starts_with("/tmp/")
+        });
         let is_issue_key = is_ticket_key(tok);
         if is_code_path || is_issue_key {
             out.push(tok.to_string());
@@ -359,6 +362,21 @@ fn is_ticket_key(tok: &str) -> bool {
         && prefix.chars().all(|c| c.is_ascii_uppercase())
         && (2..=6).contains(&num.len())
         && num.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Whether every place the clue appears is followed by `ident`, so the question has one answer.
+fn clue_points_only_to(clue: &str, ident: &str, events: &[StoredRedactedEvent]) -> bool {
+    let mut found = false;
+    for ev in events {
+        let text = ev.text.as_str().replace('\n', " ");
+        for (at, _) in text.match_indices(clue) {
+            if !text[at + clue.len()..].trim_start().starts_with(ident) {
+                return false;
+            }
+            found = true;
+        }
+    }
+    found
 }
 
 fn extract_clue_phrase(text: &str, ident: &str) -> String {
@@ -471,6 +489,39 @@ mod tests {
                 assert!(!tok.contains("secret_future.rs"));
             }
         }
+    }
+
+    #[test]
+    fn a_clue_that_fits_several_identifiers_is_no_probe() {
+        let events = |texts: &[&str]| -> Vec<StoredRedactedEvent> {
+            texts
+                .iter()
+                .enumerate()
+                .map(|(i, t)| StoredRedactedEvent {
+                    seq: EventSeq(i as u64 + 1),
+                    provenance: Provenance::Assistant,
+                    tool_name: None,
+                    text: ctxctl_domain::Redactor.redact(t),
+                    is_compaction_boundary: false,
+                })
+                .collect()
+        };
+        let clue = extract_clue_phrase("run cat src/a.rs", "src/a.rs");
+
+        assert!(clue_points_only_to(
+            &clue,
+            "src/a.rs",
+            &events(&["run cat src/a.rs", "run cat\nsrc/a.rs"])
+        ));
+        assert!(!clue_points_only_to(
+            &clue,
+            "src/a.rs",
+            &events(&["run cat src/a.rs", "run cat src/b.rs"])
+        ));
+        assert_eq!(
+            extract_identifiers("edit CLAUDE.md/AGENTS.md or docs/AGENTS.md"),
+            ["docs/AGENTS.md"]
+        );
     }
 
     #[test]

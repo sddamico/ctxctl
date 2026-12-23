@@ -42,6 +42,7 @@ ctxctl       ctxctl-eval
 - **Frame archived text as untrusted**: wrap every snippet, read slice and `context_inspect` preview in `<archived-transcript-excerpt untrusted="true">`
 - **One SQLite file per session**: `registry.db` holds metadata and bindings; each session gets `sessions/<key>.db` (`0600`, in a `0700` state dir), so queries can't cross sessions and `purge` deletes the file
 - **Fast MCP startup**: `ctxctl mcp` never ingests on startup, because Claude Code's `alwaysLoad: true` puts it on the session startup path
+- **Raise `parser_version` when a parser changes**: archives indexed by the old one are then rebuilt on their next use
 - **Bound tool output**: a long session's trail ran to 386 KB before it was capped. Keep edits and creates ahead of reads and execs, drop the earliest first, and report what was omitted
 - **Keep hook output under 10,000 bytes**: past that, Claude Code and Codex save it to a file and show the agent only a preview. `PolicyLimits::post_compact_max_bytes` covers the whole post-compaction message
 - **MCP tools stay read-only**: keep their `readOnlyHint` annotations, or Codex asks for approval on every call
@@ -64,6 +65,7 @@ Schemas and `_meta` keys come from live captures in [docs/phase0-verification.md
 
 - Claude Code writes an empty `tool_result` when an `Edit` or `Write` succeeds. It still confirms the effect
 - Codex starts MCP servers with an empty env; forward variables through `env_vars` in its plugin manifest
+- Codex runs its tools from inside a script, so a tool call doesn't say what ran. Take effects from the `CommandExecution` and `FileChange` items in `item_completed` events
 - Codex hooks report the root session's `session_id`, so take the thread ID from the rollout filename
 - `agy` records compaction as `type: "CHECKPOINT"` and has no compaction hook, so nothing is injected after it. Prefer `transcript_full.jsonl`, since `transcript.jsonl` truncates fields
 

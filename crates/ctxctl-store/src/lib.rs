@@ -14,7 +14,7 @@ use ctxctl_domain::{
     ReadCursor, ReadCutoff, ReadError, ReadPage, RedactedText, Redactor, SearchHit, SearchMode, SearchQuery,
     SessionKey, ToolEffect, UsageSnapshot, WorkspaceSnapshot, estimate_tokens,
 };
-use ctxctl_transcript::parse_line;
+use ctxctl_transcript::{parse_line, parser_version};
 use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
 
@@ -424,6 +424,7 @@ impl ArchiveStore {
         Self::init_session_db(&conn)?;
 
         let existing = load_ingest_meta(&conn)?;
+        let indexed_by: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let mut reset_reason: Option<IngestState> = None;
 
         let (
@@ -436,6 +437,7 @@ impl ArchiveStore {
             mut compaction_gen,
         ) = if let Some(m) = existing {
             if m.redactor_version != REDACTOR_VERSION
+                || indexed_by != parser_version(key.harness())
                 || m.transcript_path != transcript_path.to_string_lossy()
                 || m.file_dev != file_dev
                 || m.file_ino != file_ino
@@ -584,6 +586,7 @@ impl ArchiveStore {
 
         let last_usage_json = last_usage.map(|u| serde_json::to_string(&u)).transpose()?;
         let cumulative_json = serde_json::to_string(&cumulative)?;
+        tx.pragma_update(None, "user_version", parser_version(key.harness()))?;
         tx.execute(
             "INSERT OR REPLACE INTO ingest_meta
              (id, transcript_path, file_dev, file_ino, byte_offset, pre_offset_hash, last_seq, redactor_version, ingest_state, model, context_window, last_usage_json, cumulative_usage_json, compaction_gen)
@@ -1533,6 +1536,37 @@ mod tests {
             .read_event(&key, EventSeq(6), None, 4000, ReadCutoff::At(EventSeq(5)))
             .unwrap_err();
         assert!(matches!(err, StoreError::Read(ReadError::EventNotFound(EventSeq(6)))));
+    }
+
+    #[test]
+    fn an_archive_from_an_older_parser_is_rebuilt() {
+        let tmp = TempDir::new().unwrap();
+        let transcript = tmp.path().join("rollout.jsonl");
+        fs::write(
+            &transcript,
+            include_str!("../../../tests/fixtures/codex_script_tools.jsonl"),
+        )
+        .unwrap();
+        let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
+        let key = SessionKey::Codex { thread_id: "t1".into() };
+        let first = store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
+        assert_eq!(
+            store
+                .ingest_session(&key, &transcript, &FixedClock(101))
+                .unwrap()
+                .new_events,
+            0
+        );
+
+        let rec = store.get_session(&key).unwrap().unwrap();
+        let conn = Connection::open(store.session_db_path(&rec.db_file)).unwrap();
+        conn.execute("UPDATE events SET effect_json = '[]'", []).unwrap();
+        conn.pragma_update(None, "user_version", 0).unwrap();
+        drop(conn);
+
+        let rebuilt = store.ingest_session(&key, &transcript, &FixedClock(102)).unwrap();
+        assert_eq!(rebuilt.new_events, first.new_events);
+        assert_eq!(store.artifact_trail(&key, ReadCutoff::Live).unwrap().entries.len(), 4);
     }
 
     #[test]

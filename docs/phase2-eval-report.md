@@ -85,6 +85,11 @@ Inspecting `dev` surfaced two real bugs in `ctxctl` (empty Claude `tool_result` 
 - **Stage 2 (`clear+lookup` vs. `native+lookup`, all `k`)**: `82.8% -> 82.8%` (`+0.0 pp`, 95% CI `[+0.0, +0.0]`) -> **`NoGo`**
 - **Stage 2 (`clear+lookup` vs. `native+lookup`, `k >= 3`)**: `77.8% -> 77.8%` (`+0.0 pp`, 95% CI `[+0.0, +0.0]`, `n = 9`) -> **`NoGo`**
 
+### Corrections (December 22, 2026)
+
+- **The ExactID misses on Codex-origin transcripts were bad questions.** Two of the three clues were `(await tools.exec_command({cmd:"cat`, which fits dozens of commands, and the third expected `CLAUDE.md/AGENTS.md`, which is two file names rather than a path. Claude Code and Antigravity missed some of the same probes. The generator now skips a clue that fits more than one answer. The scores above stand as measured; a new claim needs a new held-out set
+- **The trail scores cover Claude-origin transcripts only.** Through v0.1.7, `ctxctl` recorded no file edits from Codex transcripts, so those three sessions produced no trail probes and the gap went unnoticed
+
 ## Decision
 
 **Ship Stage 1 (`ProxyFree`). Do not build Stage 2 (`ResetProxy` / `claude-ctx`).**
@@ -129,5 +134,5 @@ To exercise post-compaction behavior inside real coding loops, we ran 4 multi-fi
 
 Key observations:
 - **Consistent efficiency lift**: on all 4 tasks, `ctxctl` used fewer input tokens (`-7.9%` total), fewer output tokens (`-10.6%` total), and less wall time (`-9.4%` total), while passing `4/4` vs. `3/4` on baseline (`stripe-clone` rose from `77/83` to `83/83`).
-- **Automatic hook injection did the work**: `SessionStart` (`compact`) fired on all 16 compactions (`16/16`) and injected `[ctxctl post-compaction state]` with the confirmed `ArtifactTrail`. The agent made 0 manual MCP archive calls because the injected trail plus files on disk already covered what it needed to resume without re-exploring.
+- **The hook fired on all 16 compactions**, and the agent made 0 MCP archive calls. The injected trail listed recent commands but no edited files, because v0.1.3 didn't record Codex's edits (see Corrections). These runs therefore don't show what a full trail does, and the lift can't be credited to one.
 - **Sample-size caveat**: `N = 4` is too small for pass-rate significance on its own; treat the pass-rate flip as directional alongside the 4-for-4 token and wall-time reduction.

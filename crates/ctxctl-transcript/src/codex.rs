@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use ctxctl_domain::{EffectStatus, EventPayload, Provenance, ToolEffect, UsageSnapshot};
 use serde_json::Value;
 
@@ -42,8 +44,10 @@ fn parse_event_msg(payload: Option<&serde_json::Map<String, Value>>) -> Result<O
     let Some(p) = payload else {
         return Ok(None);
     };
-    if p.get("type").and_then(Value::as_str) != Some("token_count") {
-        return Ok(None);
+    match p.get("type").and_then(Value::as_str) {
+        Some("token_count") => {}
+        Some("item_completed") => return Ok(p.get("item").and_then(parse_completed_item)),
+        _ => return Ok(None),
     }
     let Some(info) = p.get("info").and_then(Value::as_object) else {
         return Ok(None);
@@ -73,6 +77,91 @@ fn parse_event_msg(payload: Option<&serde_json::Map<String, Value>>) -> Result<O
         usage,
         context_window,
     }))
+}
+
+/// Codex runs its tools from inside a script, so the call itself doesn't say what ran.
+/// These records do: one per command and per patch, written when it finishes.
+fn parse_completed_item(item: &Value) -> Option<ParsedEvent> {
+    let status = if item.get("status").and_then(Value::as_str) == Some("completed") {
+        EffectStatus::Confirmed
+    } else {
+        EffectStatus::Attempted
+    };
+    let effects = match item.get("type").and_then(Value::as_str)? {
+        "FileChange" => file_change_effects(item, status),
+        "CommandExecution" => command_effects(item, status),
+        _ => return None,
+    };
+    if effects.is_empty() {
+        return None;
+    }
+    let changes: Vec<String> = effects
+        .iter()
+        .filter(|e| e.is_mutation())
+        .map(ToolEffect::render_line)
+        .collect();
+    let text = changes.join("\n");
+    Some(ParsedEvent {
+        provenance: Provenance::ToolResult,
+        payload: EventPayload::Text { text: text.clone() },
+        text_for_index: text,
+        tool_name: None,
+        tool_call_ids: Vec::new(),
+        tool_effects: effects.into_iter().map(|e| (None, e)).collect(),
+        confirmations: Vec::new(),
+        is_compaction_boundary: false,
+        model: None,
+        usage: None,
+        context_window: None,
+    })
+}
+
+fn file_change_effects(item: &Value, status: EffectStatus) -> Vec<ToolEffect> {
+    let Some(changes) = item.get("changes").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    changes
+        .iter()
+        .map(|(path, change)| {
+            let field = |name| change.get(name).and_then(Value::as_str);
+            let path = field("move_path").unwrap_or(path).to_string();
+            if field("type") == Some("add") {
+                ToolEffect::Create { path, status }
+            } else {
+                ToolEffect::Edit { path, status }
+            }
+        })
+        .collect()
+}
+
+fn command_effects(item: &Value, status: EffectStatus) -> Vec<ToolEffect> {
+    let cwd = item.get("cwd").and_then(Value::as_str).unwrap_or("");
+    let cwd = Path::new(cwd.strip_prefix("file://").unwrap_or(cwd));
+    let read_path = |cmd: &Value| {
+        let path = cmd.get("path").and_then(Value::as_str)?;
+        (cmd.get("type").and_then(Value::as_str) == Some("read")).then(|| cwd.join(path).to_string_lossy().into_owned())
+    };
+    let reads: Option<Vec<String>> = item
+        .get("parsed_cmd")
+        .and_then(Value::as_array)
+        .filter(|cmds| !cmds.is_empty())
+        .and_then(|cmds| cmds.iter().map(read_path).collect());
+    if let Some(paths) = reads {
+        return paths
+            .into_iter()
+            .map(|path| ToolEffect::Read { path, status })
+            .collect();
+    }
+    // `[shell, "-lc", script]`
+    let script = item.pointer("/command/2").and_then(Value::as_str);
+    script.map(|s| exec_effect(s, status)).into_iter().collect()
+}
+
+fn exec_effect(command: &str, status: EffectStatus) -> ToolEffect {
+    ToolEffect::Exec {
+        summary: command.chars().take(120).collect(),
+        status,
+    }
 }
 
 fn parse_response_item(payload: Option<&serde_json::Map<String, Value>>) -> Result<Option<ParsedEvent>, ParseError> {
@@ -214,24 +303,21 @@ fn extract_codex_tool_effect(name: &str, args_raw: &str) -> Option<ToolEffect> {
             path: p.to_string(),
             status: EffectStatus::Attempted,
         }),
-        "edit_file" | "apply_patch" => Some(ToolEffect::Edit {
-            path: path.unwrap_or("<patch>").to_string(),
+        "edit_file" => path.map(|p| ToolEffect::Edit {
+            path: p.to_string(),
             status: EffectStatus::Attempted,
         }),
         "write_file" => path.map(|p| ToolEffect::Create {
             path: p.to_string(),
             status: EffectStatus::Attempted,
         }),
-        "exec" | "shell" | "exec_command" | "shell_command" => {
+        "shell" | "shell_command" => {
             let summary = parsed_json
                 .as_ref()
                 .and_then(|v| v.get("cmd").or_else(|| v.get("command")))
                 .and_then(Value::as_str)
                 .unwrap_or(args_raw);
-            Some(ToolEffect::Exec {
-                summary: summary.chars().take(120).collect(),
-                status: EffectStatus::Attempted,
-            })
+            Some(exec_effect(summary, EffectStatus::Attempted))
         }
         _ => None,
     }

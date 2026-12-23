@@ -35,6 +35,15 @@ pub struct ParsedEvent {
     pub context_window: Option<u64>,
 }
 
+/// Version of what `parse_line` extracts per harness. Raise a harness's version when its parser
+/// changes, so archives indexed by the old one are rebuilt.
+pub fn parser_version(harness: Harness) -> u32 {
+    match harness {
+        Harness::Claude | Harness::Agy => 0,
+        Harness::Codex => 1,
+    }
+}
+
 /// Pure line parser dispatching by harness. Returns `Ok(None)` for bookkeeping lines.
 pub fn parse_line(harness: Harness, line: &str) -> Result<Option<ParsedEvent>, ParseError> {
     let trimmed = line.trim();
@@ -102,6 +111,38 @@ mod tests {
         assert_eq!(events[3].usage.unwrap().context_tokens, 42_000);
         assert_eq!(events[3].context_window, Some(200_000));
         assert!(events[4].is_compaction_boundary);
+    }
+
+    #[test]
+    fn codex_effects_come_from_what_its_scripts_ran() {
+        let effects: Vec<ToolEffect> = include_str!("../../../tests/fixtures/codex_script_tools.jsonl")
+            .lines()
+            .filter_map(|l| parse_line(Harness::Codex, l).unwrap())
+            .flat_map(|e| e.tool_effects.into_iter().map(|(_, effect)| effect))
+            .collect();
+
+        use EffectStatus::{Attempted, Confirmed};
+        assert_eq!(
+            effects,
+            [
+                ToolEffect::Read {
+                    path: "/repo/src/client.rs".into(),
+                    status: Confirmed
+                },
+                ToolEffect::Create {
+                    path: "/repo/src/backoff.rs".into(),
+                    status: Confirmed
+                },
+                ToolEffect::Edit {
+                    path: "/repo/src/client.rs".into(),
+                    status: Confirmed
+                },
+                ToolEffect::Exec {
+                    summary: "cargo test && git status".into(),
+                    status: Attempted
+                },
+            ]
+        );
     }
 
     #[test]

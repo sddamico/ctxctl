@@ -4,4 +4,5 @@ allow-panic-in-tests = true
 allow-unwrap-in-tests = true
 disallowed-methods = [
     { path = "std::time::SystemTime::now", reason = "take a `Clock`" },
+    { path = "rusqlite::Connection::transaction", reason = "it locks at the first write, so what it read before can be out of date; use `transaction_with_behavior(Immediate)`" },
 ]

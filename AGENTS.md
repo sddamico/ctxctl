@@ -41,6 +41,7 @@ ctxctl       ctxctl-eval
 - **Only `Human` provenance is quoted as a user instruction**: it takes an explicit human origin in the transcript. Hook output, peers and reminders are never `Human`
 - **Frame archived text as untrusted**: wrap every snippet, read slice and `context_inspect` preview in `<archived-transcript-excerpt untrusted="true">`
 - **One SQLite file per session**: `registry.db` holds metadata and bindings; each session gets `sessions/<key>.db` (`0600`, in a `0700` state dir), so queries can't cross sessions and `purge` deletes the file
+- **Ingest in one write transaction**: hooks and MCP calls can ingest the same session at once. `ingest_session` takes the write lock before it reads the checkpoint, and a rebuild erases the old archive's text inside that transaction, so one that stops partway leaves the old archive to rebuild again
 - **Fast MCP startup**: `ctxctl mcp` never ingests on startup, because Claude Code's `alwaysLoad: true` puts it on the session startup path
 - **Raise `parser_version` when a parser changes, and `REDACTOR_VERSION` when a redaction rule does**: archives indexed by the old one are then rebuilt on their next use
 - **Bound tool output**: a long session's trail ran to 386 KB before it was capped. Keep edits and creates ahead of reads and execs, drop the earliest first, and report what was omitted. `PolicyLimits::tool_result_max_bytes` is what each harness shows inline, and `InspectReport::fit_trail` keeps the trail's whole result within it

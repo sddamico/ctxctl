@@ -8,6 +8,8 @@ use std::io::{Read, Seek, SeekFrom};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use ctxctl_domain::{
     ArtifactTrail, Clock, CompactionGeneration, EffectStatus, EventPayload, EventSeq, Harness, HumanQuote, IngestState,
@@ -16,8 +18,11 @@ use ctxctl_domain::{
     SessionKey, SessionUsage, ToolEffect, WorkspaceSnapshot, estimate_tokens,
 };
 use ctxctl_transcript::{parse_line, parser_version};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params};
 use thiserror::Error;
+
+/// How long a connection waits for a lock that another process holds.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -100,8 +105,8 @@ impl ArchiveStore {
         }
         set_file_0600(path)?;
         let conn = Connection::open(path)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "busy_timeout", 5000)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        switch_to_wal(&conn)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         Ok(conn)
     }
@@ -362,8 +367,8 @@ impl ArchiveStore {
         Ok(())
     }
 
-    fn init_session_db(conn: &Connection) -> Result<(), StoreError> {
-        conn.execute_batch(
+    fn init_session_db(tx: &Transaction<'_>) -> Result<(), StoreError> {
+        tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS ingest_meta (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 transcript_path TEXT NOT NULL,
@@ -403,17 +408,23 @@ impl ArchiveStore {
         Ok(())
     }
 
-    fn reset_session_db(conn: &Connection) -> Result<(), StoreError> {
-        conn.execute_batch(
-            "DROP TABLE IF EXISTS events_fts;
+    /// Empty the archive and erase its text from the file. `VACUUM` would also erase it, but can't run
+    /// in the transaction that rebuilds the archive.
+    fn reset_session_db(tx: &Transaction<'_>) -> Result<(), StoreError> {
+        tx.execute_batch(
+            "PRAGMA secure_delete = ON;
+             -- secure_delete zeroes only the pages freed from here on, so fill those already free.
+             CREATE TABLE free_pages (filler BLOB);
+             INSERT INTO free_pages
+                SELECT zeroblob(freelist_count * page_size) FROM pragma_freelist_count, pragma_page_size;
+             DROP TABLE free_pages;
+             DROP TABLE IF EXISTS events_fts;
              DROP TABLE IF EXISTS events_trigram;
              DROP TABLE IF EXISTS tool_calls;
              DROP TABLE IF EXISTS events;
-             DROP TABLE IF EXISTS ingest_meta;
-             -- Dropped tables leave their text in free pages.
-             VACUUM;",
+             DROP TABLE IF EXISTS ingest_meta;",
         )?;
-        Self::init_session_db(conn)
+        Self::init_session_db(tx)
     }
 
     /// Incrementally ingest new complete JSONL lines from `transcript_path` into `sessions/<key>.db`.
@@ -428,23 +439,27 @@ impl ArchiveStore {
             return Err(StoreError::Read(ReadError::SourceUnavailable));
         }
 
-        let meta = fs::metadata(transcript_path)?;
+        let db_path = self.session_db_path(&rec.db_file);
+        let mut conn = Self::open_conn(&db_path)?;
+        // Lock before reading the checkpoint or the transcript's length: an ingest that waits here
+        // must continue from what the one before it wrote.
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::init_session_db(&tx)?;
+
+        let mut file = File::open(transcript_path)?;
+        let meta = file.metadata()?;
         let file_len = meta.len();
         let (file_dev, file_ino) = file_identity(&meta);
 
-        let db_path = self.session_db_path(&rec.db_file);
-        let mut conn = Self::open_conn(&db_path)?;
-        Self::init_session_db(&conn)?;
-
-        let indexed_by: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        let indexed: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM ingest_meta)", [], |r| r.get(0))?;
+        let indexed_by: u32 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let indexed: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM ingest_meta)", [], |r| r.get(0))?;
         let mut reset_reason: Option<IngestState> = None;
         // An older version's columns can differ too, so check before reading them.
         let existing = if indexed && indexed_by != parser_version(key.harness()) {
             reset_reason = Some(IngestState::RotatedOrTruncated);
             None
         } else {
-            load_ingest_meta(&conn)?
+            load_ingest_meta(&tx)?
         };
 
         let (mut byte_offset, mut last_seq, mut model, mut context_window, mut usage, mut compaction_gen) =
@@ -478,11 +493,11 @@ impl ArchiveStore {
             };
 
         if reset_reason.is_some() {
-            Self::reset_session_db(&conn)?;
+            // First, so that a rebuild never commits with the old count, which would silence the meter.
             self.reset_meter_turn(key)?;
+            Self::reset_session_db(&tx)?;
         }
 
-        let mut file = File::open(transcript_path)?;
         file.seek(SeekFrom::Start(byte_offset))?;
         let mut buf = Vec::new();
         file.read_to_end(&mut buf)?;
@@ -491,7 +506,6 @@ impl ArchiveStore {
         let mut saw_partial = false;
         let redactor = Redactor;
 
-        let tx = conn.transaction()?;
         for line in buf.split_inclusive(|&b| b == b'\n') {
             let Some(line_bytes) = line.strip_suffix(b"\n") else {
                 // Trailing bytes without newline: leave byte_offset before this incomplete line.
@@ -1189,6 +1203,20 @@ struct StoredIngestMeta {
     compaction_gen: u32,
 }
 
+/// Connections that switch a new file to WAL together block each other, and SQLite then returns
+/// `SQLITE_BUSY` at once, without waiting for the busy timeout.
+fn switch_to_wal(conn: &Connection) -> Result<(), StoreError> {
+    let started = Instant::now();
+    loop {
+        match conn.pragma_update(None, "journal_mode", "WAL") {
+            Err(e) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) && started.elapsed() < BUSY_TIMEOUT => {
+                thread::sleep(Duration::from_millis(1));
+            }
+            switched => return Ok(switched?),
+        }
+    }
+}
+
 fn load_ingest_meta(conn: &Connection) -> Result<Option<StoredIngestMeta>, StoreError> {
     let row = conn
         .query_row(
@@ -1245,7 +1273,7 @@ fn load_ingest_meta(conn: &Connection) -> Result<Option<StoredIngestMeta>, Store
 }
 
 /// Confirms every effect of a call. A call ID that turns up again means its latest event.
-fn confirm_tool_call(tx: &rusqlite::Transaction<'_>, call_id: &str) -> Result<(), StoreError> {
+fn confirm_tool_call(tx: &Transaction<'_>, call_id: &str) -> Result<(), StoreError> {
     let calls = tx
         .prepare_cached(
             "SELECT event_seq, effect_idx FROM tool_calls WHERE call_id = ?1
@@ -1426,6 +1454,8 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::io::Write;
+    use std::sync::Barrier;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use tempfile::TempDir;
 
     struct FixedClock(u64);
@@ -1733,6 +1763,83 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_ingests_index_every_row_once() {
+        const ROWS: usize = 100;
+        let tmp = TempDir::new().unwrap();
+        let (store, key) = ingested(&tmp, "session", "");
+        let transcript = store.get_session(&key).unwrap().unwrap().transcript_path;
+        let done = AtomicBool::new(false);
+
+        thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        let outcome = store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
+                        assert!(
+                            matches!(outcome.state, IngestState::Synced | IngestState::PartialLine),
+                            "{outcome:?}"
+                        );
+                    }
+                });
+            }
+            let mut growing = OpenOptions::new().append(true).open(&transcript).unwrap();
+            for row in 0..ROWS {
+                growing.write_all(prompt_row(&format!("row {row}")).as_bytes()).unwrap();
+                thread::sleep(Duration::from_millis(5));
+            }
+            done.store(true, Ordering::Relaxed);
+        });
+
+        store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
+        let events = store.load_redacted_events(&key, ReadCutoff::Live).unwrap();
+        let texts: Vec<&str> = events.iter().map(|event| event.text.as_str()).collect();
+        let expected: Vec<String> = (0..ROWS).map(|row| format!("row {row}")).collect();
+        assert_eq!(texts, expected);
+    }
+
+    #[test]
+    fn a_rebuild_that_fails_keeps_the_old_archive_and_runs_again() {
+        let tmp = TempDir::new().unwrap();
+        let (store, key) = ingested(&tmp, "session", &prompt_row("hello"));
+        let record = store.get_session(&key).unwrap().unwrap();
+        Connection::open(store.session_db_path(&record.db_file))
+            .unwrap()
+            .execute("UPDATE ingest_meta SET redactor_version = redactor_version - 1", [])
+            .unwrap();
+
+        // A directory opens like a file and fails when it is read, after the old archive is dropped.
+        store.ingest_session(&key, tmp.path(), &FixedClock(100)).unwrap_err();
+        assert!(
+            store.load_meter_inputs(&key).unwrap().is_some(),
+            "the old archive is gone"
+        );
+
+        let rebuilt = store
+            .ingest_session(&key, &record.transcript_path, &FixedClock(100))
+            .unwrap();
+        assert_eq!(rebuilt.state, IngestState::RotatedOrTruncated);
+        assert_eq!(rebuilt.new_events, 1);
+    }
+
+    #[test]
+    fn a_new_state_dir_can_be_opened_by_several_connections_at_once() {
+        const OPENERS: usize = 4;
+        let tmp = TempDir::new().unwrap();
+        for round in 0..300 {
+            let state_dir = tmp.path().join(round.to_string());
+            let start = Barrier::new(OPENERS);
+            thread::scope(|scope| {
+                for _ in 0..OPENERS {
+                    scope.spawn(|| {
+                        start.wait();
+                        ArchiveStore::open(&state_dir).map(drop).unwrap();
+                    });
+                }
+            });
+        }
+    }
+
+    #[test]
     fn a_rebuilt_archive_keeps_nothing_of_the_old_one_on_disk() {
         let tmp = TempDir::new().unwrap();
         let transcript = tmp.path().join("agy.jsonl");
@@ -1747,8 +1854,16 @@ mod tests {
         };
         let archive_mentions = |path: &str| {
             let record = store.get_session(&key).unwrap().unwrap();
-            let bytes = fs::read(store.session_db_path(&record.db_file)).unwrap();
-            String::from_utf8_lossy(&bytes).contains(path)
+            let db = store.session_db_path(&record.db_file);
+            let wal = PathBuf::from(format!("{}-wal", db.display()));
+            [db, wal].iter().any(|file| {
+                let bytes = if file.exists() {
+                    fs::read(file).unwrap()
+                } else {
+                    Vec::new()
+                };
+                String::from_utf8_lossy(&bytes).contains(path)
+            })
         };
 
         let before: String = (0..500).map(|step| row(step, "/old/path")).collect();
@@ -1756,11 +1871,23 @@ mod tests {
         store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
         assert!(archive_mentions("/old/path"));
 
+        // Leave text in free pages too, as SQLite does when it merges index segments.
+        let record = store.get_session(&key).unwrap().unwrap();
+        Connection::open(store.session_db_path(&record.db_file))
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE merged AS SELECT replace(effect_json, '/old/path', '/freed/path') AS text FROM events;
+                 DROP TABLE merged;",
+            )
+            .unwrap();
+        assert!(archive_mentions("/freed/path"));
+
         fs::write(&transcript, row(0, "/new/path")).unwrap();
         let rebuilt = store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
         assert_eq!(rebuilt.state, IngestState::RotatedOrTruncated);
         assert!(archive_mentions("/new/path"));
         assert!(!archive_mentions("/old/path"));
+        assert!(!archive_mentions("/freed/path"));
     }
 
     #[test]

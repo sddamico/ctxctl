@@ -1,4 +1,5 @@
-//! Decides which session a tool call or a hook belongs to, and which transcript is that session's.
+//! Decides which session a tool call or a hook belongs to, and which transcript is that session's. It is
+//! the only code that knows where each harness keeps its transcripts.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -6,7 +7,11 @@ use std::path::{Path, PathBuf};
 use ctxctl_domain::{Harness, ReadCutoff, SessionBindingError, SessionKey};
 use ctxctl_transcript::codex_thread_id;
 
-use crate::{AppError, CtxApp};
+use crate::{AppConfig, AppError, CtxApp};
+
+/// Claude Code keeps a session's subagents beside its transcript: `<session>/subagents/agent-<id>.jsonl`.
+const SUBAGENTS: &str = "subagents";
+const SUBAGENT_PREFIX: &str = "agent-";
 
 /// What a harness says about a tool call.
 #[derive(Clone, Debug)]
@@ -113,7 +118,8 @@ impl HookIdentity {
                 let transcript = match &agent_id {
                     Some(id) => main_transcript
                         .with_extension("")
-                        .join(format!("subagents/agent-{id}.jsonl")),
+                        .join(SUBAGENTS)
+                        .join(format!("{SUBAGENT_PREFIX}{id}.jsonl")),
                     None => main_transcript,
                 };
                 Ok(BoundSession::live(
@@ -158,7 +164,7 @@ impl CtxApp {
                 artifacts_dir,
             } => {
                 let dir =
-                    artifacts_dir.unwrap_or_else(|| self.config.agy_data_dir.join("brain").join(&conversation_id));
+                    artifacts_dir.unwrap_or_else(|| transcripts_dir(&self.config, Harness::Agy).join(&conversation_id));
                 written(SessionKey::Agy { conversation_id }, Some(agy_transcript(&dir)))
             }
         }
@@ -172,14 +178,11 @@ impl CtxApp {
     }
 
     fn codex_rollout(&self, key: &SessionKey) -> Result<Option<PathBuf>, AppError> {
-        let is_its_own = |path: &Path| {
-            path.extension().is_some_and(|ext| ext == "jsonl")
-                && codex_thread_id(path).is_some_and(|thread_id| SessionKey::Codex { thread_id } == *key)
-        };
+        let is_its_own = |path: &Path| codex_key(path).as_ref() == Some(key);
         let known = self.store.get_session(key)?.map(|session| session.transcript_path);
         Ok(known
             .filter(|path| is_its_own(path) && path.exists())
-            .or_else(|| find_file(self.config.codex_home.join("sessions"), is_its_own)))
+            .or_else(|| files_under(&transcripts_dir(&self.config, Harness::Codex)).find(|path| is_its_own(path))))
     }
 }
 
@@ -198,19 +201,95 @@ fn agy_transcript(artifacts_dir: &Path) -> PathBuf {
     if !full.exists() && short.exists() { short } else { full }
 }
 
-fn find_file(root: PathBuf, wanted: impl Fn(&Path) -> bool) -> Option<PathBuf> {
-    let mut dirs = vec![root];
-    while let Some(dir) = dirs.pop() {
-        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                dirs.push(path);
-            } else if wanted(&path) {
+/// A transcript on this machine, whether or not ctxctl has indexed it.
+#[derive(Clone, Debug)]
+pub struct LocalTranscript {
+    pub key: SessionKey,
+    pub path: PathBuf,
+    /// Claude Code keeps a directory for each project. The transcripts directly in it are the project's own
+    /// sessions, and those further down belong to subagents and Remote Control.
+    pub claude_project_dir: Option<PathBuf>,
+}
+
+/// Every session's transcript that the harnesses have kept, in no particular order.
+pub fn local_transcripts(config: &AppConfig) -> Vec<LocalTranscript> {
+    let dir = |harness| transcripts_dir(config, harness);
+    let claude = entries(&dir(Harness::Claude)).flat_map(|project| {
+        files_under(&project).filter_map(move |path| {
+            Some(LocalTranscript {
+                key: claude_key(&path)?,
+                path,
+                claude_project_dir: Some(project.clone()),
+            })
+        })
+    });
+    let codex = files_under(&dir(Harness::Codex)).filter_map(|path| Some((codex_key(&path)?, path)));
+    let agy = entries(&dir(Harness::Agy)).filter_map(|artifacts_dir| {
+        let conversation_id = artifacts_dir.file_name()?.to_str()?.to_string();
+        let path = agy_transcript(&artifacts_dir);
+        path.exists().then_some((SessionKey::Agy { conversation_id }, path))
+    });
+    let elsewhere = codex.chain(agy).map(|(key, path)| LocalTranscript {
+        key,
+        path,
+        claude_project_dir: None,
+    });
+    claude.chain(elsewhere).collect()
+}
+
+fn transcripts_dir(config: &AppConfig, harness: Harness) -> PathBuf {
+    match harness {
+        Harness::Claude => config.claude_config_dir.join("projects"),
+        Harness::Codex => config.codex_home.join("sessions"),
+        Harness::Agy => config.agy_data_dir.join("brain"),
+    }
+}
+
+/// The session that `HookIdentity::Claude` binds to this transcript.
+fn claude_key(transcript: &Path) -> Option<SessionKey> {
+    let name = jsonl_name(transcript)?;
+    let dir = transcript.parent()?;
+    let agent_id = name
+        .strip_prefix(SUBAGENT_PREFIX)
+        .filter(|_| dir.file_name().is_some_and(|dir| dir == SUBAGENTS));
+    let session_id = match agent_id {
+        Some(_) => dir.parent()?.file_name()?.to_str()?,
+        None => name,
+    };
+    Some(SessionKey::Claude {
+        session_id: session_id.into(),
+        agent_id: agent_id.map(str::to_string),
+    })
+}
+
+fn codex_key(rollout: &Path) -> Option<SessionKey> {
+    jsonl_name(rollout)?;
+    codex_thread_id(rollout).map(|thread_id| SessionKey::Codex { thread_id })
+}
+
+fn jsonl_name(path: &Path) -> Option<&str> {
+    path.file_name()?.to_str()?.strip_suffix(".jsonl")
+}
+
+fn files_under(dir: &Path) -> impl Iterator<Item = PathBuf> + use<> {
+    let mut unread: Vec<PathBuf> = entries(dir).collect();
+    std::iter::from_fn(move || {
+        loop {
+            let path = unread.pop()?;
+            if !path.is_dir() {
                 return Some(path);
             }
+            unread.extend(entries(&path));
         }
-    }
-    None
+    })
+}
+
+fn entries(dir: &Path) -> impl Iterator<Item = PathBuf> + use<> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
 }
 
 #[cfg(test)]
@@ -432,5 +511,59 @@ mod tests {
             assert_eq!(hook().transcript_path(), logs.join(name));
             assert_eq!(call().unwrap(), hook());
         }
+    }
+
+    #[test]
+    fn every_local_transcript_is_listed_under_the_session_that_its_hooks_bind() {
+        let tmp = TempDir::new().unwrap();
+        let config = AppConfig::rooted_at(tmp.path());
+        let project = tmp.path().join("claude/projects/-work-app");
+        let day = tmp.path().join("codex/sessions/2026/12/16");
+        let brain = tmp.path().join("agy/brain");
+        let remote = project.join("s1/remote-control/s2.jsonl");
+        let rollout = day.join(format!("rollout-2026-12-16T10-00-00-{}.jsonl", THREADS[0]));
+        let agy_logs = |conversation: &str| brain.join(conversation).join(".system_generated/logs");
+        let agy_hook = |conversation: &str| HookIdentity::Agy {
+            conversation_id: conversation.into(),
+            artifacts_dir: brain.join(conversation),
+        };
+        for path in [
+            project.join("s1.jsonl"),
+            project.join("s1/subagents/agent-a1.jsonl"),
+            remote.clone(),
+            project.join("s1/remote-control/s2/subagents/agent-a2.jsonl"),
+            rollout.clone(),
+            agy_logs("c1").join("transcript_full.jsonl"),
+            agy_logs("c1").join("transcript.jsonl"),
+            agy_logs("c2").join("transcript.jsonl"),
+            // Files that are nobody's transcript.
+            project.join("s1/tool-results/output.txt"),
+            rollout.with_extension("jsonl.zst"),
+            rollout.with_extension("txt"),
+            day.join("notes.jsonl"),
+            agy_logs("c1").join("chunks/transcript_full/00000000.jsonl"),
+            agy_logs("c3").join("chunks/transcript/00000000.jsonl"),
+        ] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+        }
+
+        let mut bound = [
+            claude_hook("s1", None, &project.join("s1.jsonl")),
+            claude_hook("s1", Some("a1"), &project.join("s1.jsonl")),
+            claude_hook("s2", None, &remote),
+            claude_hook("s2", Some("a2"), &remote),
+            HookIdentity::Codex { rollout }.bind().unwrap(),
+            agy_hook("c1").bind().unwrap(),
+            agy_hook("c2").bind().unwrap(),
+        ]
+        .map(|session| (session.key.canonical_id(), session.transcript_path));
+        let mut listed: Vec<_> = local_transcripts(&config)
+            .into_iter()
+            .map(|transcript| (transcript.key.canonical_id(), transcript.path))
+            .collect();
+        bound.sort();
+        listed.sort();
+        assert_eq!(listed, bound);
     }
 }

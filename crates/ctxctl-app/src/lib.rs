@@ -25,7 +25,7 @@ use thiserror::Error;
 pub use config::AppConfig;
 pub use context_limits::{CodexConfig, CompactAt, ConfigFile, ContextLimits};
 pub use lifecycle::{SessionStarted, StepError};
-pub use session::{BoundSession, CallIdentity, HookIdentity, PinnedSession};
+pub use session::{BoundSession, CallIdentity, HookIdentity, LocalTranscript, PinnedSession, local_transcripts};
 
 #[derive(Debug, Error)]
 pub enum AppError {

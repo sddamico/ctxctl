@@ -10,6 +10,8 @@
 
 **Pinned Session**: a session named when `ctxctl mcp` starts, which then answers every call from it. Only `ctxctl-eval` and `xtask compare` pin one.
 
+**Local Transcript**: a transcript that a harness keeps on this machine, with its `SessionKey`, whether or not `ctxctl` has indexed it. `xtask compare` and the eval's corpus scan read them all.
+
 **Source Event**: an immutable, ordered record (`EventSeq(u64)`) parsed from a harness transcript carrying `Provenance`, `EventPayload`, and optional normalized `ToolEffect`s.
 
 **Provenance**: where a `SourceEvent` came from — `Human`, `Assistant`, `ToolResult`, `System`, `Reminder`, `HookInjected`, `CompactSummary`, `Checkpoint`, `Peer`, or `Unattributed`. Only an explicit human origin (`origin.kind: "human"` on Claude Code, or `promptSource: "sdk"` or `"typed"` on a row with no origin; `user.text` in `content_item_kinds` on Codex) becomes `Human`, and only `Human` is quoted as a user instruction. `Peer` is a message from another agent, and `Unattributed` is a row that doesn't say where it came from.

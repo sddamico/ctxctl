@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-use ctxctl_app::AppConfig;
+use ctxctl_app::{AppConfig, local_transcripts};
 use ctxctl_domain::Harness;
 use serde_json::{Value, json};
 
@@ -32,7 +32,7 @@ pub fn run(root: &Path, old: &Path, new: Option<PathBuf>) -> Result<(), String> 
     };
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let mut transcripts = recorded_inputs(root, dir.path())?;
-    transcripts.extend(local_transcripts(&AppConfig::from_env()));
+    transcripts.extend(local(&AppConfig::from_env()));
     let next = AtomicUsize::new(0);
     let tally = Mutex::new(Tally::default());
 
@@ -112,42 +112,16 @@ fn recorded_inputs(root: &Path, dir: &Path) -> Result<Vec<Transcript>, String> {
     ])
 }
 
-fn local_transcripts(config: &AppConfig) -> Vec<Transcript> {
-    let mut found = Vec::new();
-    for (harness, root) in [
-        (Harness::Claude, config.claude_config_dir.join("projects")),
-        (Harness::Codex, config.codex_home.join("sessions")),
-        (Harness::Agy, config.agy_data_dir.join("brain")),
-    ] {
-        let mut dirs = vec![root];
-        while let Some(dir) = dirs.pop() {
-            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-                let path = entry.path();
-                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                    dirs.push(path);
-                } else if is_transcript(harness, &path) {
-                    let label = local_label(harness, &path);
-                    found.push(Transcript { harness, path, label });
-                }
-            }
-        }
-    }
+fn local(config: &AppConfig) -> Vec<Transcript> {
+    let mut found: Vec<Transcript> = local_transcripts(config)
+        .into_iter()
+        .map(|local| Transcript {
+            harness: local.key.harness(),
+            label: local.key.canonical_id(),
+            path: local.path,
+        })
+        .collect();
     // The longest take minutes, so start them first.
     found.sort_by_cached_key(|t| std::cmp::Reverse(fs::metadata(&t.path).map_or(0, |meta| meta.len())));
     found
-}
-
-fn local_label(harness: Harness, path: &Path) -> String {
-    let name = match harness {
-        Harness::Claude | Harness::Codex => path.file_stem(),
-        Harness::Agy => path.ancestors().nth(3).and_then(Path::file_name),
-    };
-    name.unwrap_or_default().to_string_lossy().into_owned()
-}
-
-fn is_transcript(harness: Harness, path: &Path) -> bool {
-    match harness {
-        Harness::Claude | Harness::Codex => path.extension().is_some_and(|ext| ext == "jsonl"),
-        Harness::Agy => path.file_name().is_some_and(|name| name == "transcript_full.jsonl"),
-    }
 }

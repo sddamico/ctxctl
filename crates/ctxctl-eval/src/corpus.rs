@@ -3,9 +3,9 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
-use ctxctl_app::AppConfig;
+use ctxctl_app::{AppConfig, LocalTranscript, local_transcripts};
 use ctxctl_domain::{Harness, SessionKey};
-use ctxctl_transcript::{codex_thread_id, parse_line};
+use ctxctl_transcript::parse_line;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,9 +37,7 @@ pub struct CorpusManifest {
 /// Scan local Claude Code and Codex session transcripts for multi-compaction candidates,
 /// assigning splits strictly by project lineage so dev and held-out never share a repo.
 pub fn scan_local_corpus(config: &AppConfig, now_unix_secs: u64) -> CorpusManifest {
-    let mut raw_candidates = Vec::new();
-    scan_claude_projects(&config.claude_config_dir.join("projects"), &mut raw_candidates);
-    scan_codex_sessions(&config.codex_home.join("sessions"), &mut raw_candidates);
+    let raw_candidates = local_transcripts(config).into_iter().filter_map(candidate);
 
     // Group by project_lineage and assign alternating groups (sorted by total compactions desc) to dev / held-out.
     let mut by_lineage: BTreeMap<String, Vec<CandidateSession>> = BTreeMap::new();
@@ -83,105 +81,44 @@ pub fn scan_local_corpus(config: &AppConfig, now_unix_secs: u64) -> CorpusManife
     }
 }
 
-fn scan_claude_projects(root: &Path, out: &mut Vec<CandidateSession>) {
-    let Ok(projects) = fs::read_dir(root) else {
-        return;
+/// The session, if it is long enough to replay and compacted at least once.
+fn candidate(transcript: LocalTranscript) -> Option<CandidateSession> {
+    let LocalTranscript {
+        key,
+        path,
+        claude_project_dir,
+    } = transcript;
+    let harness = key.harness();
+    if harness == Harness::Agy
+        || claude_project_dir
+            .as_deref()
+            .is_some_and(|dir| path.parent() != Some(dir))
+    {
+        return None;
+    }
+    let bytes = fs::metadata(&path).ok()?.len();
+    if bytes < 8_192 {
+        return None;
+    }
+    let (compaction_count, total_events) = count_compactions(&path, harness)?;
+    if compaction_count == 0 {
+        return None;
+    }
+    let project_lineage = match claude_project_dir {
+        Some(dir) => normalize_claude_lineage(&dir.file_name()?.to_string_lossy()),
+        None => read_codex_cwd(&path).unwrap_or_else(|| "codex-unknown".into()),
     };
-    for proj in projects.flatten() {
-        let proj_path = proj.path();
-        if !proj_path.is_dir() {
-            continue;
-        }
-        let slug = proj.file_name().to_string_lossy().to_string();
-        let lineage = normalize_claude_lineage(&slug);
-        let Ok(entries) = fs::read_dir(&proj_path) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                continue;
-            }
-            let Ok(meta) = fs::metadata(&path) else {
-                continue;
-            };
-            if meta.len() < 8_192 {
-                continue;
-            }
-            if let Some((compactions, total_events)) = count_compactions(&path, Harness::Claude)
-                && compactions >= 1
-            {
-                let sid = path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("unknown")
-                    .to_string();
-                let key = SessionKey::Claude {
-                    session_id: sid,
-                    agent_id: None,
-                };
-                out.push(CandidateSession {
-                    canonical_id: key.canonical_id(),
-                    session_key: key,
-                    harness: Harness::Claude,
-                    project_lineage: lineage.clone(),
-                    transcript_path: path,
-                    compaction_count: compactions,
-                    total_events,
-                    bytes: meta.len(),
-                    split: Split::Dev,
-                });
-            }
-        }
-    }
-}
-
-fn scan_codex_sessions(root: &Path, out: &mut Vec<CandidateSession>) {
-    if !root.exists() {
-        return;
-    }
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-                let Ok(meta) = fs::metadata(&path) else {
-                    continue;
-                };
-                if meta.len() < 8_192 {
-                    continue;
-                }
-                if let Some((compactions, total_events)) = count_compactions(&path, Harness::Codex)
-                    && compactions >= 1
-                {
-                    let tid = codex_thread_id(&path).unwrap_or_else(|| {
-                        path.file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("unknown")
-                            .to_string()
-                    });
-                    let lineage = read_codex_cwd(&path).unwrap_or_else(|| "codex-unknown".into());
-                    let key = SessionKey::Codex { thread_id: tid };
-                    out.push(CandidateSession {
-                        canonical_id: key.canonical_id(),
-                        session_key: key,
-                        harness: Harness::Codex,
-                        project_lineage: lineage,
-                        transcript_path: path,
-                        compaction_count: compactions,
-                        total_events,
-                        bytes: meta.len(),
-                        split: Split::Dev,
-                    });
-                }
-            }
-        }
-    }
+    Some(CandidateSession {
+        canonical_id: key.canonical_id(),
+        session_key: key,
+        harness,
+        project_lineage,
+        transcript_path: path,
+        compaction_count,
+        total_events,
+        bytes,
+        split: Split::Dev,
+    })
 }
 
 fn count_compactions(path: &Path, harness: Harness) -> Option<(usize, usize)> {

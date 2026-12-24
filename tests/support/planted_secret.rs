@@ -179,12 +179,16 @@ fn basic_credentials() -> impl Strategy<Value = (String, String)> {
     ]);
     let scheme = select(vec!["Basic ", "basic ", "BASIC  ", "Basic%20"]);
     let password = words_joined_by(&["-", "_", ".", "+", "=", ":", "@", "!", "%", "&", " ", ">", "?", "é"]);
-    (around, scheme, select(vec!["", "sam", "sam@example.com"]), password).prop_map(
-        |((before, after), scheme, user, password)| {
-            let credentials = base64(&format!("{user}:{password}"));
-            (format!("{before}{scheme}{credentials}{after}"), credentials)
-        },
-    )
+    let user = select(vec!["", "sam", "sam@example.com"]);
+    // `echo` adds a newline to what it encodes.
+    let end = select(vec!["", "\n"]);
+    (around, scheme, user, password, end).prop_map(|((before, after), scheme, user, password, end)| {
+        let mut credentials = base64(&format!("{user}:{password}{end}"));
+        if scheme.ends_with("%20") {
+            credentials = credentials.replace('+', "%2B").replace('/', "%2F").replace('=', "%3D");
+        }
+        (format!("{before}{scheme}{credentials}{after}"), credentials)
+    })
 }
 
 fn base64(text: &str) -> String {

@@ -227,10 +227,11 @@ fn redact_basic_credentials(input: &str) -> String {
         let from_token = after
             .strip_prefix(ENCODED_SPACE)
             .unwrap_or_else(|| after.trim_start_matches([' ', '\t']));
-        let (token, after_token) = split_before(from_token, |c| !is_token_char(c));
+        let (token, after_token) = split_basic_token(from_token);
         let in_header = strip_suffix_ignore_ascii_case(through_scheme, SCHEME).is_some_and(ends_with_authorization);
         let is_api_key = || in_header && token.len() >= 16 && token.contains(|c: char| c.is_ascii_digit());
-        if from_token.len() < after.len() && token.len() >= 8 && (decodes_to_user_and_password(token) || is_api_key()) {
+        if from_token.len() < after.len() && token.len() >= 8 && (decodes_to_user_and_password(&token) || is_api_key())
+        {
             out.push_str(after.strip_suffix(from_token).unwrap_or_default());
             out.push_str(REDACTED_MARKER);
             rest = after_token;
@@ -240,17 +241,49 @@ fn redact_basic_credentials(input: &str) -> String {
     out
 }
 
+/// Splits off a token and decodes the base64 characters that are percent-encoded in it.
+fn split_basic_token(text: &str) -> (String, &str) {
+    const PERCENT_ENCODED: [(&str, char); 3] = [("%2b", '+'), ("%2f", '/'), ("%3d", '=')];
+
+    let mut token = String::new();
+    let mut rest = text;
+    loop {
+        let (plain, after) = split_before(rest, |c| !is_token_char(c));
+        token.push_str(plain);
+        let decoded = PERCENT_ENCODED
+            .iter()
+            .find_map(|(encoded, c)| Some((*c, strip_prefix_ignore_ascii_case(after, encoded)?)));
+        let Some((c, after_encoded)) = decoded else {
+            return (token, after);
+        };
+        token.push(c);
+        rest = after_encoded;
+    }
+}
+
 /// Whether `text` ends with the header's name and what separates it from its value, in a request, JSON or code.
 fn ends_with_authorization(text: &str) -> bool {
-    let name = text.trim_end_matches([' ', '\t', '"', '\'', '`', '\\', ':', '=', '>', ',']);
+    const BETWEEN: [char; 13] = [' ', '\t', '\r', '\n', '"', '\'', '`', '\\', ':', '=', '>', ',', ']'];
+
+    let mut name = text.trim_end_matches(BETWEEN);
+    while let Some(before) = ESCAPED_WHITESPACE.iter().find_map(|escaped| name.strip_suffix(escaped)) {
+        name = before.trim_end_matches(BETWEEN);
+    }
     strip_suffix_ignore_ascii_case(name, "authorization").is_some()
 }
 
 fn decodes_to_user_and_password(token: &str) -> bool {
+    // The shortest that pads to 8 characters. Shorter ones decode to `:` too often, as "Os.environ" does.
+    const SHORTEST: usize = 6;
+
     let (base64, _) = split_before(token, |c| matches!(c, '=' | '.'));
-    decode_base64(base64)
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .is_some_and(|text| text.contains(':') && !text.contains(char::is_control))
+    let decoded = decode_base64(base64).and_then(|bytes| String::from_utf8(bytes).ok());
+    base64.len() >= SHORTEST
+        && decoded.is_some_and(|text| {
+            // `echo user:pass | base64` encodes the newline that echo adds.
+            let credentials = text.trim_end_matches(['\r', '\n']);
+            credentials.contains(':') && !credentials.contains(char::is_control)
+        })
 }
 
 /// Decodes unpadded base64 in the standard or the URL-safe alphabet. Drops a last character that is cut off.
@@ -281,6 +314,11 @@ fn base64_value(digit: u8) -> Option<u8> {
         _ => return None,
     };
     digit.checked_sub(first)?.checked_add(offset)
+}
+
+fn strip_prefix_ignore_ascii_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let (start, rest) = text.split_at_checked(prefix.len())?;
+    start.eq_ignore_ascii_case(prefix).then_some(rest)
 }
 
 fn split_after_ignore_ascii_case<'a>(text: &'a str, needle: &str) -> Option<(&'a str, &'a str)> {
@@ -488,6 +526,13 @@ mod tests {
             // sam:>>>???hunter2 in the standard and URL-safe alphabets
             ("AUTH='Basic c2FtOj4+Pj8/P2h1bnRlcjI='", "AUTH='Basic [REDACTED]'"),
             ("AUTH='Basic c2FtOj4-Pj8_P2h1bnRlcjI'", "AUTH='Basic [REDACTED]'"),
+            // What `echo sam:pass | base64` prints, with the newline that echo adds
+            ("AUTH='Basic c2FtOnBhc3MK'", "AUTH='Basic [REDACTED]'"),
+            // sam:>>>???hunter2 with its `+`, `/` and `=` percent-encoded
+            (
+                "OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic%20c2FtOj4%2BPj8%2fP2h1bnRlcjI%3D,x-team=a",
+                "OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic%20[REDACTED],x-team=a",
+            ),
             // An API key that isn't a user and password
             (
                 r#"headers = {"Authorization": "Basic os_v2_app_hunter2hunter2"}"#,
@@ -496,6 +541,18 @@ mod tests {
             (
                 r#"request.set("Authorization", "Basic os_v2_app_hunter2hunter2")"#,
                 r#"request.set("Authorization", "Basic [REDACTED]")"#,
+            ),
+            (
+                r#"headers["Authorization"] = "Basic os_v2_app_hunter2hunter2""#,
+                r#"headers["Authorization"] = "Basic [REDACTED]""#,
+            ),
+            (
+                "request.set(\n  \"Authorization\",\n  \"Basic os_v2_app_hunter2hunter2\"\n)",
+                "request.set(\n  \"Authorization\",\n  \"Basic [REDACTED]\"\n)",
+            ),
+            (
+                r#"{"code":"set(\n\t\"Authorization\",\r\n\t\"Basic os_v2_app_hunter2hunter2\")"}"#,
+                r#"{"code":"set(\n\t\"Authorization\",\r\n\t\"Basic [REDACTED]\")"}"#,
             ),
         ] {
             assert_eq!(Redactor.redact(raw).as_str(), expected);
@@ -513,6 +570,7 @@ mod tests {
             "Authorization: Basic base64(user:pass)",
             "WWW-Authenticate: Basic realm=\"staging\"",
             "## Basic Overview, Basic Options and basically everything",
+            "Basic Os.environ, Basic One.two.three, Basic Old.config and Basic Ok=default",
             "basic src/auth/login2.rs and basic 550e8400-e29b-41d4-a716-446655440000",
             r#"auth = "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()"#,
         ] {

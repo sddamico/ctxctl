@@ -8,7 +8,9 @@ use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use ctxctl_domain::{Clock, Harness, PolicyLimits, ReadCutoff, ReadPayload, SearchMode, SearchQuery, SessionKey};
+use ctxctl_domain::{
+    Clock, Harness, PolicyLimits, ReadCursor, ReadCutoff, ReadPayload, SearchMode, SearchQuery, SessionKey,
+};
 use ctxctl_store::{ArchiveStore, EventOrder};
 use planted_secret::{PlantedSecret, planted_secret};
 use proptest::collection::vec;
@@ -270,7 +272,7 @@ fn the_pages_of_a_read_join_up_to_the_whole_event(
         };
         prop_assert!(text.char_len() <= page_chars);
         joined.push_str(text.as_str());
-        cursor = page.next_cursor;
+        cursor = page.next_cursor.map(ReadCursor::encode);
         if cursor.is_none() {
             break;
         }

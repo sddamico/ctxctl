@@ -26,6 +26,8 @@
 
 **Redacted Text**: canonical text emitted by `SourceReader` after deterministic secret redaction. Raw unredacted transcript text never leaves `ctxctl-store`; indexing, literal confirmation, previews, reads, names of tools and models, and checkpoint quotes all consume `RedactedText` with unified redacted-character offsets and cursors.
 
+**Framed Text**: `RedactedText` in the `<archived-transcript-excerpt untrusted="true">` tags that tell a model not to take it as instructions, with any such tag inside it escaped. `Framed` in `crates/ctxctl` is the only maker.
+
 **Ingest State**: the incremental ingestion state of a transcript file — `Synced`, `PartialLine`, `RotatedOrTruncated`, or `Forked`, verified by file identity, length, and pre-offset digest.
 
 **Read Cutoff**: `ReadCutoff::Live` or `ReadCutoff::At(EventSeq)`, enforced on every archive query so Tier 1 replay can never read past `t_cut`.

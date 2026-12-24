@@ -179,21 +179,16 @@ impl ArchiveStore {
         if char_offset > 0 && char_offset >= redacted.char_len() {
             return Err(ReadError::InvalidCursor.into());
         }
-        let (payload, next_cursor) = match kind {
-            EventKind::Text => {
-                let (text, next) = page(&redacted, char_offset, max_chars);
-                (ReadPayload::Text { text }, next)
-            }
-            EventKind::Truncated { original_bytes } => {
-                let (preview, next) = page(&redacted, char_offset, max_chars);
-                (
-                    ReadPayload::Truncated {
-                        preview,
-                        original_bytes,
-                    },
-                    next,
-                )
-            }
+        let (text, next) = redacted.slice_chars(char_offset, max_chars.max(1));
+        let (payload, next) = match kind {
+            EventKind::Text => (ReadPayload::Text { text }, next),
+            EventKind::Truncated { original_bytes } => (
+                ReadPayload::Truncated {
+                    preview: text,
+                    original_bytes,
+                },
+                next,
+            ),
             EventKind::Image { media_type } => (ReadPayload::Image { media_type }, None),
         };
 
@@ -202,8 +197,9 @@ impl ArchiveStore {
             provenance,
             tool_name: redact_name(tool_name),
             payload,
+            char_offset,
             total_chars: redacted.char_len(),
-            next_cursor,
+            next_cursor: next.map(ReadCursor::at),
         })
     }
 
@@ -379,21 +375,6 @@ impl SessionArchive {
     }
 }
 
-/// The part of the text that starts at `char_offset`, and the cursor for what follows it.
-fn page(text: &RedactedText, char_offset: usize, max_chars: usize) -> (RedactedText, Option<String>) {
-    let (slice, next) = text.slice_chars(char_offset, max_chars.max(1));
-    (
-        slice,
-        next.map(|off| {
-            ReadCursor {
-                redactor_version: REDACTOR_VERSION,
-                char_offset: off,
-            }
-            .encode()
-        }),
-    )
-}
-
 fn cutoff_max_seq(cutoff: ReadCutoff) -> i64 {
     match cutoff {
         ReadCutoff::Live => i64::MAX,
@@ -427,7 +408,9 @@ fn extract_snippet(redacted: &RedactedText, query: &str, radius: usize) -> Redac
         Some(at) => text.char_indices().take_while(|&(i, _)| i < at).count(),
         None => 0,
     };
-    let end = center_char.saturating_add(query.chars().count()).saturating_add(radius);
+    // The snippet stays short however long the query is.
+    let shown = query.chars().count().min(radius);
+    let end = center_char.saturating_add(shown).saturating_add(radius);
     redacted.excerpt(center_char.saturating_sub(radius), end)
 }
 
@@ -599,15 +582,10 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let (store, key) = ingested(&tmp, "session", &prompt_row("0123456789"));
         let read = |cursor: &str| store.read_event(&key, EventSeq(1), Some(cursor), 4, ReadCutoff::Live);
-        let next = store
-            .read_event(&key, EventSeq(1), None, 4, ReadCutoff::Live)
-            .unwrap()
-            .next_cursor;
+        let page = store.read_event(&key, EventSeq(1), None, 4, ReadCutoff::Live);
+        let next = page.unwrap().next_cursor.map(ReadCursor::encode);
         assert_eq!(next, Some(format!("v{REDACTOR_VERSION}:4")));
-        assert_eq!(
-            read(&next.unwrap()).unwrap().next_cursor,
-            Some(format!("v{REDACTOR_VERSION}:8"))
-        );
+        assert_eq!(read(&next.unwrap()).unwrap().next_cursor, Some(ReadCursor::at(8)));
 
         for (cursor, refusal) in [
             ("8", ReadError::InvalidCursor),
@@ -668,6 +646,10 @@ mod tests {
         let (before, after) = ("é".repeat(50), "ü".repeat(50));
         let cut = snippet(&format!("{before}Needle{after}"), "needle", 10);
         assert_eq!(cut, format!("…{}Needle{}…", "é".repeat(10), "ü".repeat(10)));
+
+        let query = "x".repeat(50);
+        let long = snippet(&format!("{before}{query}{after}"), &query, 10);
+        assert_eq!(long, format!("…{}{}…", "é".repeat(10), "x".repeat(20)), "a long query");
     }
 
     #[test]

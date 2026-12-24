@@ -15,7 +15,7 @@ use ctxctl_app::{AppConfig, local_transcripts};
 use ctxctl_domain::Harness;
 use serde_json::{Value, json};
 
-use capture::{Server, capture_both};
+use capture::{Frame, Server, capture_both};
 use diff::{Tally, compare};
 
 struct Transcript {
@@ -25,11 +25,24 @@ struct Transcript {
     label: String,
 }
 
+struct Build {
+    binary: PathBuf,
+    frame: Frame,
+}
+
+impl Build {
+    fn new(binary: PathBuf) -> Result<Self, String> {
+        let frame = Frame::of(&binary)?;
+        Ok(Self { binary, frame })
+    }
+}
+
 pub fn run(root: &Path, old: &Path, new: Option<PathBuf>) -> Result<(), String> {
     let new = match new {
         Some(path) => path,
         None => build(root)?,
     };
+    let builds = [Build::new(old.into())?, Build::new(new)?];
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let mut transcripts = recorded_inputs(root, dir.path())?;
     transcripts.extend(local(&AppConfig::from_env()));
@@ -45,7 +58,7 @@ pub fn run(root: &Path, old: &Path, new: Option<PathBuf>) -> Result<(), String> 
                     if at.is_multiple_of(100) {
                         eprintln!("{at} of {} transcripts", transcripts.len());
                     }
-                    let found = compare_builds(transcript, old, &new);
+                    let found = compare_builds(transcript, &builds);
                     if let Ok(mut tally) = tally.lock() {
                         tally.add(transcript.harness, &transcript.label, found);
                     }
@@ -71,12 +84,15 @@ fn build(root: &Path) -> Result<PathBuf, String> {
     Ok(root.join("target/release/ctxctl"))
 }
 
-fn compare_builds(transcript: &Transcript, old: &Path, new: &Path) -> Result<diff::Comparison, String> {
+fn compare_builds(transcript: &Transcript, [old, new]: &[Build; 2]) -> Result<diff::Comparison, String> {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     // A live session keeps writing, so both builds read the same copy.
     let copy = dir.path().join("transcript.jsonl");
     fs::copy(&transcript.path, &copy).map_err(|e| e.to_string())?;
-    let start = |binary, state_dir| Server::start(binary, &dir.path().join(state_dir), transcript.harness, &copy);
+    let start = |build: &Build, state_dir| {
+        let state_dir = dir.path().join(state_dir);
+        Server::start(&build.binary, build.frame, &state_dir, transcript.harness, &copy)
+    };
     let (old, new) = capture_both(&mut start(old, "old")?, &mut start(new, "new")?)?;
     Ok(compare(&old, &new))
 }

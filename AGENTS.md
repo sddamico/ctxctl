@@ -62,7 +62,7 @@ Review has to catch the rest: wording or untyped JSON in the backend, and a rule
 - **No second copy of transcripts**: the FTS5 indexes are contentless. Reads go back to the source transcript and redact again
 - **Never merge `ArtifactTrail` with `WorkspaceSnapshot`**: several sessions can share a checkout, so git state can't be attributed to one of them
 - **Only `Human` provenance is quoted as a user instruction**: it takes an explicit human origin in the transcript. Hook output, peers and reminders are never `Human`
-- **Frame archived text as untrusted**: wrap every snippet, read slice and `context_inspect` preview in `<archived-transcript-excerpt untrusted="true">`
+- **Frame archived text as untrusted**: every snippet, read slice and `context_inspect` preview is a `Framed`, which wraps it in `<archived-transcript-excerpt untrusted="true">` and puts a `\` after the `<` of any such tag in the text, so the text can't close its own frame. Our own words, such as `[source unavailable]`, go outside a frame. `Frame` in `xtask compare` reads this back, so change both together
 - **Say so when an event can't be read back**: its transcript can change or go after it was indexed. A search leaves the event out and counts it, inspect says so in its preview, and a read or an eval's history fails
 - **Tell the agent only what it can act on**: `AppError` has one case per outcome. The text of `Archive` and `OpenArchive` leaves out the cause, which can quote SQLite and name files, and the frontend prints it on stderr
 - **One SQLite file per session**: `registry.db` holds metadata and bindings; each session gets `sessions/<key>.db` (`0600`, in a `0700` state dir), so queries can't cross sessions and `purge` deletes the file
@@ -71,7 +71,8 @@ Review has to catch the rest: wording or untyped JSON in the backend, and a rule
 - **Fast MCP startup**: `ctxctl mcp` never ingests on startup, because Claude Code's `alwaysLoad: true` puts it on the session startup path
 - **Raise `parser_version` when a parser changes, `REDACTOR_VERSION` when a redaction rule does, and every `parser_version` when `ingest_session` stores something else**: archives made by the old code are then rebuilt on their next use. The `versions` test in `ctxctl-store` fails until you do. Then record the new results with `UPDATE_GOLDEN=1 cargo test -p ctxctl-store --test versions`
 - **Give the `versions` test an input for each new branch**: add a row to `tests/fixtures/transcripts/<harness>_every_row.jsonl`, or a command or text to `crates/ctxctl-store/tests/versions/inputs.rs`. Record it before you change the parser, because the test can't tell what the old code made of an input it never saw. Only `xtask compare` can, at the next release
-- **Bound tool output**: a long session's trail ran to 386 KB before it was capped. Keep edits and creates ahead of reads and execs, drop the earliest first, and report what was omitted. `PolicyLimits::tool_result_max_bytes` is what each harness shows inline, and `InspectAnswer` in `ctxctl`'s `mcp/present.rs` keeps the trail's whole result within it
+- **Bound tool output**: a long session's trail ran to 386 KB before it was capped. Keep edits and creates ahead of reads and execs, drop the earliest first, and report what was omitted. `PolicyLimits::tool_result_max_bytes` is what each harness shows inline, and `ctxctl`'s `mcp/present.rs` keeps every answer within it: lists drop their last entries and count them, and a read stops earlier with a cursor that goes on from there. Measure the JSON that is sent, because escapes make it longer than the text
+- **Refuse wrong arguments, and say what is allowed**: `mcp/args.rs` makes both a tool's schema and the check on its arguments from one list, which takes its names from the domain's enums and its bounds from `PolicyLimits`. An argument the tool doesn't have is refused too. Before you make one stricter, count what models have sent in local transcripts
 - **Keep hook output under 10,000 bytes**: past that, Claude Code and Codex save it to a file and show the agent only a preview. `PolicyLimits::post_compact_max_bytes` covers the whole post-compaction message
 - **MCP tools stay read-only**: keep their `readOnlyHint` annotations, or Codex asks for approval on every call
 
@@ -86,7 +87,7 @@ What fails when a rule is broken:
 | No second copy | `the_archive_keeps_no_copy_of_what_was_said` |
 | Trail and workspace stay apart | review |
 | Only `Human` is quoted | `everything_said_in_a_session_is_archived_under_who_said_it`, `only_what_the_human_said_is_quoted` |
-| Archived text is framed | `mcp_wraps_all_retrieved_text_and_previews_as_untrusted` |
+| Archived text is framed | only `mcp/frame.rs` can make a `Framed`; `mcp_wraps_all_retrieved_text_and_previews_as_untrusted`, `archived_text_cannot_close_the_frame_around_it` |
 | Say so when an event can't be read back | `a_search_leaves_out_an_event_it_cannot_read_back_and_says_so`, `a_history_with_an_event_that_cannot_be_read_back_is_refused` |
 | Tell the agent only what it can act on | `a_broken_archive_is_explained_on_stderr_and_not_to_the_agent` |
 | One SQLite file per session | clippy denies every way to open a file outside `open_conn`; `only_its_owner_can_open_the_archive` |
@@ -94,7 +95,8 @@ What fails when a rule is broken:
 | One write transaction | clippy denies every way to start a transaction outside `begin_write`, which locks at once; `overlapping_ingests_index_every_row_once` |
 | Fast MCP startup | `an_mcp_server_indexes_nothing_until_a_tool_is_called` |
 | Raise the versions | the `versions` test; `xtask compare` before a release |
-| Bounded tool output | `a_trail_cut_to_a_byte_budget_keeps_the_latest_changes_and_counts_the_rest`; for anything but the trail, review |
+| Bounded tool output | `the_longest_answers_fit_what_each_harness_shows`, `the_pages_of_a_read_fit_and_join_up_to_the_whole_event`, `a_trail_cut_to_a_byte_budget_keeps_the_latest_changes_and_counts_the_rest` |
+| Refuse wrong arguments | `wrong_arguments_are_refused_with_what_is_allowed`, `what_models_send_is_accepted`, `every_name_is_listed_as_it_is_written` |
 | Hook output under 10,000 bytes | `a_long_session_s_files_fit_in_what_a_hook_may_print` |
 | MCP tools are read-only | `all_mcp_tools_declare_read_only_annotations` |
 

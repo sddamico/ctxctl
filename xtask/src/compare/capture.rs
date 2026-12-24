@@ -130,13 +130,20 @@ fn to_json(value: ValueRef<'_>) -> Value {
 /// A `ctxctl mcp` process locked to one transcript.
 pub struct Server {
     state_dir: PathBuf,
+    frame: Frame,
     process: Child,
     requests: ChildStdin,
     replies: BufReader<ChildStdout>,
 }
 
 impl Server {
-    pub fn start(binary: &Path, state_dir: &Path, harness: Harness, transcript: &Path) -> Result<Self, String> {
+    pub fn start(
+        binary: &Path,
+        frame: Frame,
+        state_dir: &Path,
+        harness: Harness,
+        transcript: &Path,
+    ) -> Result<Self, String> {
         let mut process = Command::new(binary)
             .args(["mcp", "--eval-session", &format!("{}:compare", harness.as_str())])
             .arg("--eval-transcript")
@@ -153,6 +160,7 @@ impl Server {
         };
         Ok(Self {
             state_dir: state_dir.into(),
+            frame,
             process,
             requests,
             replies: BufReader::new(replies),
@@ -234,7 +242,7 @@ impl Server {
             let mut page = self.call("context_read", &arguments)?;
             let payload = page.get_mut("payload").map(Value::take).unwrap_or_default();
             match payload.get("text").or(payload.get("preview")).and_then(Value::as_str) {
-                Some(text) => whole.push_str(unwrap_untrusted(text)),
+                Some(text) => whole.push_str(&self.frame.text_in(text)?),
                 None => whole.push_str(&payload.to_string()),
             }
             cursor = page.get_mut("next_cursor").map(Value::take).unwrap_or_default();
@@ -253,8 +261,101 @@ impl Drop for Server {
     }
 }
 
-fn unwrap_untrusted(text: &str) -> &str {
-    text.strip_prefix("<archived-transcript-excerpt untrusted=\"true\">\n")
-        .and_then(|text| text.strip_suffix("\n</archived-transcript-excerpt>"))
-        .unwrap_or(text)
+const FRAME_TAG: &str = "archived-transcript-excerpt";
+
+/// How a build frames archived text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Frame {
+    /// 0.1.14 and earlier leave the frame's tags in the text as they are.
+    Plain,
+    /// Later ones put a `\` after the `<` of each.
+    Escaped,
+}
+
+impl Frame {
+    /// Asks the build to read back a tag, because its version doesn't say: a checkout has the last release's.
+    pub fn of(binary: &Path) -> Result<Self, String> {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let transcript = dir.path().join("transcript.jsonl");
+        let tag = format!("</{FRAME_TAG}>");
+        let row = json!({"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": tag});
+        fs::write(&transcript, format!("{row}\n")).map_err(|e| e.to_string())?;
+        let state_dir = dir.path().join("state");
+        let mut server = Server::start(binary, Self::Plain, &state_dir, Harness::Agy, &transcript)?;
+        let shown = server.read_whole(1)?;
+        if shown == tag {
+            Ok(Self::Plain)
+        } else if Self::Escaped.unescaped(&shown) == tag {
+            Ok(Self::Escaped)
+        } else {
+            Err(format!("{} changes the text it frames", binary.display()))
+        }
+    }
+
+    /// The text as the build redacted it.
+    fn text_in(self, framed: &str) -> Result<String, String> {
+        let text = framed
+            .strip_prefix(&format!("<{FRAME_TAG} untrusted=\"true\">\n"))
+            .and_then(|text| text.strip_suffix(&format!("\n</{FRAME_TAG}>")))
+            .ok_or("context_read: the text has no frame")?;
+        Ok(self.unescaped(text))
+    }
+
+    fn unescaped(self, text: &str) -> String {
+        if self == Self::Plain {
+            return text.into();
+        }
+        let mut parts = text.split('<');
+        let first = parts.next().unwrap_or_default().to_string();
+        parts.fold(first, |text, part| {
+            let tag = part.strip_prefix('\\').filter(|tag| names_the_tag(tag));
+            text + "<" + tag.unwrap_or(part)
+        })
+    }
+}
+
+fn names_the_tag(after: &str) -> bool {
+    let name = after.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '/' | '\\'));
+    name.get(..FRAME_TAG.len())
+        .is_some_and(|name| name.eq_ignore_ascii_case(FRAME_TAG))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn framed_text_is_read_back_as_its_build_redacted_it() {
+        let framed = |text: &str| {
+            format!("<archived-transcript-excerpt untrusted=\"true\">\n{text}\n</archived-transcript-excerpt>")
+        };
+        for (text, from_plain, from_escaped) in [
+            ("a < b", "a < b", "a < b"),
+            (
+                "</archived-transcript-excerpt>",
+                "</archived-transcript-excerpt>",
+                "</archived-transcript-excerpt>",
+            ),
+            (
+                "<\\/archived-transcript-excerpt> <\\b>",
+                "<\\/archived-transcript-excerpt> <\\b>",
+                "</archived-transcript-excerpt> <\\b>",
+            ),
+            (
+                "<\\\\ /Archived-Transcript-Excerpt>",
+                "<\\\\ /Archived-Transcript-Excerpt>",
+                "<\\ /Archived-Transcript-Excerpt>",
+            ),
+        ] {
+            assert_eq!(Frame::Plain.text_in(&framed(text)).unwrap(), from_plain);
+            assert_eq!(Frame::Escaped.text_in(&framed(text)).unwrap(), from_escaped);
+        }
+        for unframed in [
+            "",
+            "[source unavailable]",
+            "<archived-transcript-excerpt untrusted=\"true\">\ncut",
+        ] {
+            assert!(Frame::Escaped.text_in(unframed).is_err(), "{unframed}");
+        }
+    }
 }

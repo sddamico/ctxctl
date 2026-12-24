@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{EventSeq, Provenance, ReadCutoff, ReadError, RedactedText};
+use crate::{EventSeq, Provenance, REDACTOR_VERSION, ReadCutoff, ReadError, RedactedText};
 
 /// Explicit search mode (no punctuation auto-sniffing).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -8,6 +8,17 @@ use crate::{EventSeq, Provenance, ReadCutoff, ReadError, RedactedText};
 pub enum SearchMode {
     Literal,
     Fts,
+}
+
+impl SearchMode {
+    pub const ALL: [Self; 2] = [Self::Literal, Self::Fts];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Literal => "literal",
+            Self::Fts => "fts",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +54,13 @@ pub struct ReadCursor {
 }
 
 impl ReadCursor {
+    pub fn at(char_offset: usize) -> Self {
+        Self {
+            redactor_version: REDACTOR_VERSION,
+            char_offset,
+        }
+    }
+
     pub fn encode(self) -> String {
         format!("v{}:{}", self.redactor_version, self.char_offset)
     }
@@ -68,8 +86,49 @@ pub struct ReadPage {
     pub provenance: Provenance,
     pub tool_name: Option<RedactedText>,
     pub payload: ReadPayload,
+    /// Where the page starts in the event's text.
+    pub char_offset: usize,
     pub total_chars: usize,
-    pub next_cursor: Option<String>,
+    /// Where the event's text goes on.
+    pub next_cursor: Option<ReadCursor>,
+}
+
+impl ReadPage {
+    /// The page, or as much of its start as `fits`. The cursor follows, so the next page goes on where
+    /// this one stops. It keeps at least one character, or a reader would never get past it.
+    ///
+    /// `fits` may not refuse a page and accept a longer one.
+    #[must_use]
+    pub fn cut_to_fit(self, fits: impl Fn(&Self) -> bool) -> Self {
+        let (ReadPayload::Text { text } | ReadPayload::Truncated { preview: text, .. }) = &self.payload else {
+            return self;
+        };
+        if fits(&self) {
+            return self;
+        }
+        let (mut fitting, mut too_long) = (1_usize, text.char_len());
+        while fitting.saturating_add(1) < too_long {
+            let chars = fitting.midpoint(too_long);
+            if fits(&self.first_chars(chars)) {
+                fitting = chars;
+            } else {
+                too_long = chars;
+            }
+        }
+        self.first_chars(fitting)
+    }
+
+    fn first_chars(&self, chars: usize) -> Self {
+        let mut page = self.clone();
+        if let ReadPayload::Text { text } | ReadPayload::Truncated { preview: text, .. } = &mut page.payload {
+            let (start, cut_at) = text.slice_chars(0, chars);
+            *text = start;
+            if let Some(cut_at) = cut_at {
+                page.next_cursor = Some(ReadCursor::at(self.char_offset.saturating_add(cut_at)));
+            }
+        }
+        page
+    }
 }
 
 /// The part of an event that one read returns.
@@ -103,6 +162,19 @@ pub enum InspectDetail {
     #[default]
     Largest,
     Trail,
+}
+
+impl InspectDetail {
+    pub const ALL: [Self; 4] = [Self::Summary, Self::Turns, Self::Largest, Self::Trail];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Summary => "summary",
+            Self::Turns => "turns",
+            Self::Largest => "largest",
+            Self::Trail => "trail",
+        }
+    }
 }
 
 /// One event in a list of them.

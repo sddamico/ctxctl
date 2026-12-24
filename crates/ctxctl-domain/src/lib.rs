@@ -127,6 +127,19 @@ pub enum Provenance {
 }
 
 impl Provenance {
+    pub const ALL: [Self; 10] = [
+        Self::Human,
+        Self::Assistant,
+        Self::ToolResult,
+        Self::System,
+        Self::Reminder,
+        Self::HookInjected,
+        Self::CompactSummary,
+        Self::Checkpoint,
+        Self::Peer,
+        Self::Unattributed,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Provenance::Human => "human",
@@ -143,19 +156,7 @@ impl Provenance {
     }
 
     pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "human" => Some(Provenance::Human),
-            "assistant" => Some(Provenance::Assistant),
-            "tool_result" => Some(Provenance::ToolResult),
-            "system" => Some(Provenance::System),
-            "reminder" => Some(Provenance::Reminder),
-            "hook_injected" => Some(Provenance::HookInjected),
-            "compact_summary" => Some(Provenance::CompactSummary),
-            "checkpoint" => Some(Provenance::Checkpoint),
-            "peer" => Some(Provenance::Peer),
-            "unattributed" => Some(Provenance::Unattributed),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|provenance| provenance.as_str() == s)
     }
 }
 
@@ -421,6 +422,7 @@ pub struct CompactionGeneration(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PolicyLimits {
     pub default_inspect_limit: usize,
+    pub max_inspect_limit: usize,
     pub event_preview_chars: usize,
     /// Most entries of each kind in the trail that `context_inspect` lists. A larger limit in the
     /// request lists more file changes, and a smaller one fewer reads and execs.
@@ -428,9 +430,13 @@ pub struct PolicyLimits {
     pub inspect_trail_max_reads: usize,
     pub inspect_trail_max_execs: usize,
     pub default_search_limit: usize,
+    /// Models ask for 50 or 100 hits when they want all of them.
+    pub max_search_limit: usize,
     pub literal_min_chars: usize,
     pub snippet_radius_chars: usize,
     pub default_read_max_chars: usize,
+    pub min_read_chars: usize,
+    pub max_read_chars: usize,
     pub post_compact_max_bytes: usize,
     pub post_compact_max_reads: usize,
     pub post_compact_max_execs: usize,
@@ -440,14 +446,18 @@ impl Default for PolicyLimits {
     fn default() -> Self {
         Self {
             default_inspect_limit: 15,
+            max_inspect_limit: 200,
             event_preview_chars: 120,
             inspect_trail_mutations: 200,
             inspect_trail_max_reads: 30,
             inspect_trail_max_execs: 15,
             default_search_limit: 10,
+            max_search_limit: 100,
             literal_min_chars: 3,
             snippet_radius_chars: 200,
             default_read_max_chars: 4_000,
+            min_read_chars: 100,
+            max_read_chars: 20_000,
             // Above 10,000 characters (Claude Code) or 2,500 tokens at 4 bytes each (Codex),
             // hook output goes to a file and the agent sees only a preview.
             post_compact_max_bytes: 9_500,
@@ -647,20 +657,23 @@ mod tests {
         }
     }
 
+    /// serde refuses an unknown name with a message that quotes every name it knows.
+    fn names_in_json<T: serde::de::DeserializeOwned>() -> Vec<String> {
+        let refusal = serde_json::from_str::<T>("\"\"").err().unwrap().to_string();
+        let quoted = refusal.split('`').skip(1).step_by(2).skip(1);
+        quoted.map(str::to_string).collect()
+    }
+
+    /// The names that MCP offers and the archive stores are the ones that JSON reads, with none left out.
     #[test]
-    fn provenance_reads_back_as_it_was_stored() {
-        for provenance in [
-            Provenance::Human,
-            Provenance::Assistant,
-            Provenance::ToolResult,
-            Provenance::System,
-            Provenance::Reminder,
-            Provenance::HookInjected,
-            Provenance::CompactSummary,
-            Provenance::Checkpoint,
-            Provenance::Peer,
-            Provenance::Unattributed,
-        ] {
+    fn every_name_is_listed_as_it_is_written() {
+        assert_eq!(names_in_json::<Provenance>(), Provenance::ALL.map(Provenance::as_str));
+        assert_eq!(names_in_json::<SearchMode>(), SearchMode::ALL.map(SearchMode::as_str));
+        assert_eq!(
+            names_in_json::<InspectDetail>(),
+            InspectDetail::ALL.map(InspectDetail::as_str)
+        );
+        for provenance in Provenance::ALL {
             assert_eq!(Provenance::parse(provenance.as_str()), Some(provenance));
         }
     }

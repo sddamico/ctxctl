@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 42a529cbae5b304f0fb1958f71dbd9b9d97a52d2dd16d0e545e28d26965104bc # shrinks to AListCutToAByteBudgetKeepsItsStartAndCountsTheRestArgs = AListCutToAByteBudgetKeepsItsStartAndCountsTheRestArgs { texts: ["Aa  𝕒A 🌀 0 00🌀¡ⶸA\"\u{11f00} ୋ￼ 𑬀ෘ0ꬨ ೠ𐕯", "®ᝠ🀰0 ®🄀￼\u{dca}", "A𐰀a", " AΣA", ""], max_bytes: 1003 }
+cc ea03181c8b25d81d8f870d715f06bcabfaa23840653e756b8826f6eb3c4f2115 # shrinks to AListCutToAByteBudgetKeepsItsStartAndCountsTheRestArgs = AListCutToAByteBudgetKeepsItsStartAndCountsTheRestArgs { texts: ["🌀𑜰🫟\\𛄲\\ΣA 🌀ૐὟ฿𖭣 0 a\u{1da9b}0A 0AΣa\u{a4b}ਵ\u{11370}0#", " \\aΣA®", "᥀0ﷰ®A\"\u{10a0c}Σ 🡠 ##🡐AA  প𑏗એ𑐀AぁઓaΣ", "#ᝠaૹኲౘ𐝀𑩐ⵯ® AaAa𑢠𐾰𑣿𐻂A0ቘ00࿎aA\"¡ୟ🇦", "\"Aa", "", "", "", "", ""], max_bytes: 1282 }

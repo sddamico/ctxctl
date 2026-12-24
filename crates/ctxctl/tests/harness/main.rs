@@ -373,6 +373,36 @@ fn a_long_trail_reaches_the_model_and_says_what_it_leaves_out(harness: &'static 
     assert!(found.contains(earliest), "{earliest} is not in {found}");
 }
 
+fn a_long_event_reaches_the_model_a_page_at_a_time(harness: &'static dyn Harness) {
+    const MAX_CHARS: usize = 20_000;
+
+    let mut session = Session::new(harness);
+    // More bytes in one page of this than any harness shows.
+    session.prompt(
+        &format!("the staging port is 48213 {}", "漢".repeat(30_000)),
+        [Reply::text("noted")],
+    );
+    let mut ask = |tool, args| {
+        let call = Reply::calls([Call::Ctxctl { tool, args }]);
+        let requests = session.prompt("look it up", [call, Reply::text("found it")]);
+        // This fails if the harness cut the answer or saved it to a file.
+        session.ctxctl_result(&requests)
+    };
+    let found = ask(
+        "context_search",
+        json!({"query": "staging port is", "mode": "literal", "provenance": ["human"]}),
+    );
+    let mut cursor = Value::Null;
+    for _ in 0..2 {
+        let args = json!({"event_seq": found["hits"][0]["event_seq"], "max_chars": MAX_CHARS, "cursor": cursor});
+        let page = ask("context_read", args);
+        let chars = page["payload"]["text"].as_str().unwrap().matches('漢').count();
+        assert!((2_000..MAX_CHARS - 100).contains(&chars), "{chars} characters");
+        assert_ne!(page["next_cursor"], cursor);
+        cursor = page["next_cursor"].clone();
+    }
+}
+
 fn after_compaction_the_model_gets_its_latest_files(harness: &'static dyn Harness) {
     let mut session = Session::new(harness);
     let tokens = session.compaction_tokens();
@@ -446,6 +476,7 @@ harness_tests! {
         only_the_prompt_is_archived_as_human,
         the_meter_reports_the_last_turn,
         a_long_trail_reaches_the_model_and_says_what_it_leaves_out,
+        a_long_event_reaches_the_model_a_page_at_a_time,
         the_meter_measures_against_the_limit_that_the_harness_obeys,
         after_compaction_the_model_gets_its_latest_files,
         after_compaction_the_archive_keeps_earlier_turns,
@@ -459,6 +490,7 @@ harness_tests! {
         only_the_prompt_is_archived_as_human,
         the_meter_reports_the_last_turn,
         a_long_trail_reaches_the_model_and_says_what_it_leaves_out,
+        a_long_event_reaches_the_model_a_page_at_a_time,
         the_meter_measures_against_the_limit_that_the_harness_obeys,
         after_compaction_the_model_gets_its_latest_files,
         after_compaction_the_archive_keeps_earlier_turns,
@@ -473,6 +505,7 @@ harness_tests! {
         only_the_prompt_is_archived_as_human,
         the_meter_reports_the_last_turn,
         a_long_trail_reaches_the_model_and_says_what_it_leaves_out,
+        a_long_event_reaches_the_model_a_page_at_a_time,
         after_compaction_the_archive_keeps_earlier_turns,
     ];
 }

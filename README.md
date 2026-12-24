@@ -28,7 +28,9 @@ See [docs/phase2-eval-report.md](docs/phase2-eval-report.md) for the full 4-arm 
 - `context_search`: `mode: "literal"` (trigram substring search for exact paths, ticket keys, and SHAs) or `mode: "fts"` (BM25 full-text search), with an optional `provenance` filter
 - `context_read`: cursor-paginated slice of any archived event by `event_seq`
 
-Every retrieved snippet and event slice is redacted on read and wrapped in `<archived-transcript-excerpt untrusted="true">...</archived-transcript-excerpt>` tags.
+An answer never takes more than its harness shows inline. `items_omitted`, `hits_omitted` and `trail_omitted` count what was left out, and a page of `context_read` can stop before `max_chars`, with a `next_cursor` that goes on from there. A search also counts the `unreadable_events` that match but whose transcript has since changed. Wrong arguments get an error that says what the tool takes.
+
+Every retrieved snippet and event slice is redacted on read and wrapped in `<archived-transcript-excerpt untrusted="true">...</archived-transcript-excerpt>` tags. If the text holds such a tag itself, a `\` after its `<` keeps it from closing the frame.
 
 ### Lifecycle hooks and session isolation
 

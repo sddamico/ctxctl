@@ -362,7 +362,11 @@ pub enum WorkspaceSnapshot {
     Dirty {
         branch: Option<String>,
         head: String,
+        /// The first of them. `changed_count` says how many there are.
         changed_paths: Vec<String>,
+        /// Missing from the snapshots that 0.1.14 and earlier stored.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        changed_count: Option<usize>,
     },
     Detached {
         head: String,

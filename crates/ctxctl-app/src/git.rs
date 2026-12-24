@@ -1,7 +1,10 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
-use ctxctl_domain::WorkspaceSnapshot;
+use ctxctl_domain::{Redactor, WorkspaceSnapshot};
+
+const MAX_LISTED_PATHS: usize = 50;
+const MAX_REASON_CHARS: usize = 200;
 
 /// Capture a timestamped shared-checkout git observation (never merged into per-session `ArtifactTrail`).
 pub fn observe_workspace(cwd: &Path) -> WorkspaceSnapshot {
@@ -10,30 +13,15 @@ pub fn observe_workspace(cwd: &Path) -> WorkspaceSnapshot {
             reason: "working directory does not exist".into(),
         };
     }
-    let git_dir_out = match Command::new("git")
-        .arg("-C")
-        .arg(cwd)
-        .args(["rev-parse", "--git-dir"])
-        .output()
-    {
-        Ok(o) => o,
-        Err(e) => {
-            return WorkspaceSnapshot::Unavailable {
-                reason: format!("git invocation failed: {e}"),
-            };
-        }
-    };
-    if !git_dir_out.status.success() {
-        return WorkspaceSnapshot::NotARepo;
-    }
+    observe(cwd).unwrap_or_else(|failure| match failure {
+        GitFailure::NotARepo => WorkspaceSnapshot::NotARepo,
+        GitFailure::Failed { reason, .. } => WorkspaceSnapshot::Unavailable { reason },
+    })
+}
 
-    let raw_git_dir = String::from_utf8_lossy(&git_dir_out.stdout).trim().to_string();
-    let git_dir = if Path::new(&raw_git_dir).is_absolute() {
-        PathBuf::from(raw_git_dir)
-    } else {
-        cwd.join(raw_git_dir)
-    };
-
+fn observe(cwd: &Path) -> Result<WorkspaceSnapshot, GitFailure> {
+    // `join` keeps an absolute path as it is.
+    let git_dir = cwd.join(git_stdout(cwd, &["rev-parse", "--git-dir"])?.trim());
     for (marker, op) in [
         ("rebase-merge", "rebase"),
         ("rebase-apply", "rebase"),
@@ -43,53 +31,80 @@ pub fn observe_workspace(cwd: &Path) -> WorkspaceSnapshot {
         ("BISECT_LOG", "bisect"),
     ] {
         if git_dir.join(marker).exists() {
-            return WorkspaceSnapshot::OperationInProgress {
+            return Ok(WorkspaceSnapshot::OperationInProgress {
                 operation: op.to_string(),
-            };
+            });
         }
     }
 
-    let head = git_stdout(cwd, &["rev-parse", "--short", "HEAD"]).unwrap_or_else(|| "unborn".into());
-    let branch_raw = git_stdout(cwd, &["rev-parse", "--abbrev-ref", "HEAD"]);
-    let status_out = git_stdout_raw(cwd, &["status", "--porcelain"]).unwrap_or_default();
-    let changed_paths: Vec<String> = status_out
-        .lines()
-        .filter_map(|l| l.get(3..))
-        .map(|path| path.trim().to_string())
-        .take(50)
-        .collect();
-
-    if branch_raw.as_deref() == Some("HEAD") {
-        return WorkspaceSnapshot::Detached {
-            head,
-            dirty: !changed_paths.is_empty(),
-        };
-    }
-
-    if changed_paths.is_empty() {
-        WorkspaceSnapshot::Clean {
-            branch: branch_raw,
-            head,
+    let (head, branch) = match git_stdout(cwd, &["rev-parse", "--quiet", "--verify", "--short", "HEAD"]) {
+        Ok(head) => {
+            let branch = git_stdout(cwd, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+            (head.trim().to_string(), Some(branch.trim().to_string()))
         }
+        // With `--quiet --verify`, this only means that there is no commit yet.
+        Err(GitFailure::Failed { exit_code: Some(1), .. }) => ("unborn".to_string(), None),
+        Err(failure) => return Err(failure),
+    };
+    let status = git_stdout(cwd, &["status", "--porcelain"])?;
+    let changed: Vec<&str> = status.lines().filter_map(|line| line.get(3..)).collect();
+
+    Ok(if branch.as_deref() == Some("HEAD") {
+        WorkspaceSnapshot::Detached {
+            head,
+            dirty: !changed.is_empty(),
+        }
+    } else if changed.is_empty() {
+        WorkspaceSnapshot::Clean { branch, head }
     } else {
         WorkspaceSnapshot::Dirty {
-            branch: branch_raw,
+            branch,
             head,
-            changed_paths,
+            changed_count: Some(changed.len()),
+            changed_paths: changed
+                .into_iter()
+                .take(MAX_LISTED_PATHS)
+                .map(|path| path.trim().to_string())
+                .collect(),
         }
-    }
+    })
 }
 
-fn git_stdout(cwd: &Path, args: &[&str]) -> Option<String> {
-    git_stdout_raw(cwd, args).map(|s| s.trim().to_string())
+enum GitFailure {
+    NotARepo,
+    Failed { exit_code: Option<i32>, reason: String },
 }
 
-fn git_stdout_raw(cwd: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git").arg("-C").arg(cwd).args(args).output().ok()?;
-    if !out.status.success() {
-        return None;
+fn git_stdout(cwd: &Path, args: &[&str]) -> Result<String, GitFailure> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args(args)
+        // Only the message tells a folder outside any checkout from one that git can't read.
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(|e| GitFailure::Failed {
+            exit_code: None,
+            reason: format!("git invocation failed: {e}"),
+        })?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    // A linked worktree whose repository is gone gets the same message with a path instead of this.
+    if stderr.starts_with("fatal: not a git repository (or any") {
+        return Err(GitFailure::NotARepo);
+    }
+    let said = stderr.lines().find(|line| line.starts_with("fatal:"));
+    let said = Redactor.redact(said.unwrap_or("no error message"));
+    Err(GitFailure::Failed {
+        exit_code: out.status.code(),
+        reason: format!(
+            "git {} failed: {}",
+            args.first().unwrap_or(&""),
+            said.slice_chars(0, MAX_REASON_CHARS).0
+        ),
+    })
 }
 
 #[cfg(test)]
@@ -139,5 +154,52 @@ mod tests {
             observe_workspace(repo.path()),
             WorkspaceSnapshot::Detached { head, dirty: true }
         );
+    }
+
+    #[test]
+    fn a_checkout_that_git_cannot_read_is_unavailable() {
+        let unreadable = |file: &str| {
+            let repo = checkout();
+            fs::write(repo.path().join("Cargo.lock"), "v2\n").unwrap();
+            fs::write(repo.path().join(".git").join(file), "[broken").unwrap();
+            observe_workspace(repo.path())
+        };
+        for file in ["index", "config"] {
+            let snapshot = unreadable(file);
+            let WorkspaceSnapshot::Unavailable { reason } = &snapshot else {
+                panic!("expected a broken {file} to be reported, got {snapshot:?}");
+            };
+            assert!(reason.contains(file), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_folder_outside_any_checkout_is_not_a_failure() {
+        let tmp = TempDir::new().unwrap();
+        assert_eq!(observe_workspace(tmp.path()), WorkspaceSnapshot::NotARepo);
+
+        git(tmp.path(), &["init", "-b", "main"]);
+        let WorkspaceSnapshot::Clean { head, .. } = observe_workspace(tmp.path()) else {
+            panic!("expected a checkout with no commits to be clean");
+        };
+        assert_eq!(head, "unborn");
+    }
+
+    #[test]
+    fn every_changed_path_is_counted_and_only_the_first_are_listed() {
+        let repo = checkout();
+        for n in 0..300 {
+            fs::write(repo.path().join(format!("{n}.rs")), "").unwrap();
+        }
+        let WorkspaceSnapshot::Dirty {
+            changed_paths,
+            changed_count,
+            ..
+        } = observe_workspace(repo.path())
+        else {
+            panic!("expected a dirty checkout");
+        };
+        assert_eq!(changed_count, Some(300));
+        assert_eq!(changed_paths.len(), MAX_LISTED_PATHS);
     }
 }

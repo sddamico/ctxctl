@@ -297,6 +297,34 @@ mod tests {
     }
 
     #[test]
+    fn a_snapshot_that_0_1_14_stored_still_reads() {
+        let tmp = TempDir::new().unwrap();
+        let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
+        let key = SessionKey::Agy {
+            conversation_id: "a".into(),
+        };
+        open_conn(&store.registry_path)
+            .unwrap()
+            .execute(
+                "INSERT INTO workspace_snapshots (canonical_id, captured_at, snapshot_json) VALUES (?1, 100, ?2)",
+                params![
+                    key.canonical_id(),
+                    r#"{"state":"dirty","branch":"main","head":"abc1234","changed_paths":["a.rs"]}"#
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            store.latest_workspace_snapshot(&key).unwrap(),
+            Some(WorkspaceSnapshot::Dirty {
+                branch: Some("main".into()),
+                head: "abc1234".into(),
+                changed_paths: vec!["a.rs".into()],
+                changed_count: None,
+            })
+        );
+    }
+
+    #[test]
     fn purge_unlinks_per_session_db_atomically() {
         let tmp = TempDir::new().unwrap();
         let transcript = tmp.path().join("codex.jsonl");

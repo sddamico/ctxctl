@@ -96,10 +96,11 @@ fn workspace(snapshot: &WorkspaceSnapshot) -> String {
             branch,
             head,
             changed_paths,
+            changed_count,
         } => format!(
             "dirty ({} @ {head}, {} changed: {})",
             branch.as_deref().unwrap_or("unknown"),
-            changed_paths.len(),
+            changed_count.unwrap_or(changed_paths.len()),
             changed_paths.iter().take(8).cloned().collect::<Vec<_>>().join(", ")
         ),
         WorkspaceSnapshot::Detached { head, dirty } => {
@@ -178,7 +179,8 @@ mod tests {
         let workspace = WorkspaceSnapshot::Dirty {
             branch: Some("main".into()),
             head: "abc1234".into(),
-            changed_paths: (1..=9).map(|n| format!("{n}.rs")).collect(),
+            changed_paths: (1..=50).map(|n| format!("{n}.rs")).collect(),
+            changed_count: Some(300),
         };
         assert_eq!(
             post_compaction_message(&context(Some(workspace)), PolicyLimits::default()),
@@ -196,7 +198,7 @@ mod tests {
              - exec (Attempted) cargo test case_2\n\
              - exec (Confirmed) cargo test case_3\n\
              Workspace Snapshot (shared checkout, not attributed to this session): \
-             dirty (main @ abc1234, 9 changed: 1.rs, 2.rs, 3.rs, 4.rs, 5.rs, 6.rs, 7.rs, 8.rs)\n\
+             dirty (main @ abc1234, 300 changed: 1.rs, 2.rs, 3.rs, 4.rs, 5.rs, 6.rs, 7.rs, 8.rs)\n\
              Earlier turns remain searchable in your session archive — use context_search and context_read instead of guessing."
         );
     }
@@ -235,6 +237,15 @@ mod tests {
     fn each_state_of_the_workspace_has_its_own_words() {
         let head = || "abc1234".to_string();
         for (snapshot, words) in [
+            (
+                WorkspaceSnapshot::Dirty {
+                    branch: Some("main".into()),
+                    head: head(),
+                    changed_paths: vec!["a.rs".into(), "b.rs".into()],
+                    changed_count: None,
+                },
+                "dirty (main @ abc1234, 2 changed: a.rs, b.rs)",
+            ),
             (
                 WorkspaceSnapshot::Clean {
                     branch: Some("main".into()),

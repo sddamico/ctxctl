@@ -20,7 +20,7 @@
 
 **Artifact Trail**: the pure session-scoped fold of this session's `ToolEffect`s up to a `ReadCutoff`, one entry per changed file, read file or command, ordered by most recent touch. When it is capped, the earliest entries are left out. Never merged with working-tree-global git state.
 
-**Workspace Snapshot**: a timestamped git observation of a working tree (`Clean`, `Dirty`, `Detached`, `OperationInProgress`, `NotARepo`, `Unavailable`), labeled as shared checkout state and never attributed to one session. Captured at `SessionStart` on Claude Code and Codex, and at `PreCompact` on Claude Code.
+**Workspace Snapshot**: a timestamped git observation of a working tree (`Clean`, `Dirty`, `Detached`, `OperationInProgress`, `NotARepo`, `Unavailable`), labeled as shared checkout state and never attributed to one session. `Unavailable` says why git couldn't answer, and `Dirty` counts every changed path but lists only the first 50. Captured at `SessionStart` on Claude Code and Codex, and at `PreCompact` on Claude Code.
 
 **Archive**: `registry.db` (sessions, per-call bindings, workspace snapshots) plus per-session `sessions/<key>.db` (`0600`) holding contentless word + trigram FTS5 indexes over `RedactedText` and `IngestState` metadata. `SessionArchive` is one session's file, opened once for all that a call reads from it.
 

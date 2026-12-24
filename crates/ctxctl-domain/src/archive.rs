@@ -1,9 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    ArtifactTrail, CompactionGeneration, CompactionLimit, EventPayload, EventSeq, Provenance, ReadCutoff, ReadError,
-    RedactedText, TrailOmitted, UsageSnapshot, WorkspaceSnapshot,
-};
+use crate::{EventSeq, Provenance, ReadCutoff, ReadError, RedactedText};
 
 /// Explicit search mode (no punctuation auto-sniffing).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,12 +19,12 @@ pub struct SearchQuery {
     pub cutoff: ReadCutoff,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchHit {
     pub event_seq: EventSeq,
     pub provenance: Provenance,
-    pub tool_name: Option<String>,
-    pub snippet: String,
+    pub tool_name: Option<RedactedText>,
+    pub snippet: RedactedText,
     pub redacted_char_len: usize,
 }
 
@@ -58,14 +55,30 @@ impl ReadCursor {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadPage {
     pub event_seq: EventSeq,
     pub provenance: Provenance,
-    pub tool_name: Option<String>,
-    pub payload: EventPayload,
+    pub tool_name: Option<RedactedText>,
+    pub payload: ReadPayload,
     pub total_chars: usize,
     pub next_cursor: Option<String>,
+}
+
+/// The part of an event that one read returns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReadPayload {
+    Text {
+        text: RedactedText,
+    },
+    Image {
+        media_type: Option<RedactedText>,
+    },
+    /// The harness kept only the start of the event.
+    Truncated {
+        preview: RedactedText,
+        original_bytes: Option<u64>,
+    },
 }
 
 /// What the human said in one event.
@@ -85,59 +98,22 @@ pub enum InspectDetail {
     Trail,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InspectEventItem {
+/// One event in a list of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventSummary {
     pub event_seq: EventSeq,
     pub provenance: Provenance,
-    pub tool_name: Option<String>,
+    pub tool_name: Option<RedactedText>,
     pub est_tokens: u64,
-    pub preview: String,
+    pub preview: EventPreview,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct InspectReport {
-    pub indexed_through: Option<EventSeq>,
-    pub total_events: usize,
-    pub compaction_generation: CompactionGeneration,
-    pub model: Option<String>,
-    pub last_usage: Option<UsageSnapshot>,
-    pub context_window: Option<u64>,
-    /// Left out if the window is smaller.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub compaction_limit: Option<CompactionLimit>,
-    pub estimated_active_tokens: u64,
-    pub estimated_cost_usd: Option<f64>,
-    pub items: Vec<InspectEventItem>,
-    pub artifact_trail: Option<ArtifactTrail>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trail_omitted: Option<TrailOmitted>,
-    pub workspace_snapshot: Option<WorkspaceSnapshot>,
-}
-
-impl InspectReport {
-    /// Leave out trail entries until the report's JSON is at most `max_bytes`, and count them in
-    /// `trail_omitted`. Everything else in the report stays, whatever its size.
-    pub fn fit_trail(&mut self, max_bytes: usize) {
-        if json_bytes(self) <= max_bytes {
-            return;
-        }
-        let Some(trail) = self.artifact_trail.replace(ArtifactTrail::default()) else {
-            return;
-        };
-        let already_omitted = self.trail_omitted.unwrap_or_default();
-        // Counts as long as they can get, so the final ones take no more room than this.
-        let (_, all) = trail.bounded(0, 0, 0);
-        self.trail_omitted = Some(already_omitted.plus(all));
-
-        let left = max_bytes.saturating_sub(json_bytes(self));
-        let (fitting, omitted) = trail.bounded_by_cost(left, |eff| json_bytes(eff).saturating_add(1));
-        self.artifact_trail = Some(fitting);
-        self.trail_omitted = Some(already_omitted.plus(omitted));
-    }
-}
-
-fn json_bytes(value: &impl Serialize) -> usize {
-    serde_json::to_string(value).map_or(0, |json| json.len())
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EventPreview {
+    /// How the event starts, on one line.
+    Text(RedactedText),
+    /// The transcript is gone, or no longer has the event where it was indexed.
+    SourceUnavailable,
 }
 
 #[cfg(test)]

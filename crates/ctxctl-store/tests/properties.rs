@@ -8,11 +8,8 @@ use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use ctxctl_domain::{
-    Clock, EventPayload, Harness, InspectDetail, ModelCatalog, PolicyLimits, ReadCutoff, SearchMode, SearchQuery,
-    SessionKey,
-};
-use ctxctl_store::ArchiveStore;
+use ctxctl_domain::{Clock, Harness, PolicyLimits, ReadCutoff, ReadPayload, SearchMode, SearchQuery, SessionKey};
+use ctxctl_store::{ArchiveStore, EventOrder};
 use planted_secret::{PlantedSecret, planted_secret};
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -86,13 +83,14 @@ impl Archive {
     /// Everything the archive tells an agent about the session.
     fn contents(&self) -> String {
         let mut out = String::new();
-        for detail in [InspectDetail::Turns, InspectDetail::Largest, InspectDetail::Trail] {
-            let report = self
-                .store
-                .inspect(&self.key, detail, 200, ReadCutoff::Live, &ModelCatalog);
-            writeln!(out, "{:?}", report.unwrap()).unwrap();
+        let live = ReadCutoff::Live;
+        for order in [EventOrder::Oldest, EventOrder::Heaviest] {
+            let events = self.store.list_events(&self.key, order, 200, usize::MAX, live);
+            writeln!(out, "{:?}", events.unwrap()).unwrap();
         }
-        writeln!(out, "{:?}", self.store.load_meter_inputs(&self.key).unwrap()).unwrap();
+        writeln!(out, "{:?}", self.store.event_counts(&self.key, live).unwrap()).unwrap();
+        writeln!(out, "{:?}", self.store.artifact_trail(&self.key, live).unwrap()).unwrap();
+        writeln!(out, "{:?}", self.store.recorded_usage(&self.key, live).unwrap()).unwrap();
         writeln!(
             out,
             "{:?}",
@@ -264,11 +262,11 @@ fn the_pages_of_a_read_join_up_to_the_whole_event(
             ReadCutoff::Live,
         );
         let page = read.unwrap();
-        let EventPayload::Text { text } = page.payload else {
+        let ReadPayload::Text { text } = page.payload else {
             panic!("expected text");
         };
-        prop_assert!(text.chars().count() <= page_chars);
-        joined.push_str(&text);
+        prop_assert!(text.char_len() <= page_chars);
+        joined.push_str(text.as_str());
         cursor = page.next_cursor;
         if cursor.is_none() {
             break;

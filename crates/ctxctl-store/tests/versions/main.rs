@@ -16,9 +16,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-use ctxctl_domain::{Clock, EventPayload, Harness, REDACTOR_VERSION, Redactor, SessionKey};
+use ctxctl_domain::{Clock, Harness, REDACTOR_VERSION, Redactor, SessionKey};
 use ctxctl_store::ArchiveStore;
-use ctxctl_transcript::{ParsedEvent, parse_line, parser_version};
+use ctxctl_transcript::{EventPayload, ParsedEvent, parse_line, parser_version};
 use rusqlite::Connection;
 use rusqlite::types::ValueRef;
 use serde::de::DeserializeOwned;

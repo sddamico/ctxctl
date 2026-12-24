@@ -6,10 +6,17 @@ use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use ctxctl_domain::{EventPayload, Harness, ReadError, RedactedText, Redactor};
-use ctxctl_transcript::parse_line;
+use ctxctl_domain::{Harness, ReadError, RedactedText, Redactor};
+use ctxctl_transcript::{EventPayload, parse_line};
 
 use crate::StoreError;
+
+/// What an event is, besides its text.
+pub(crate) enum EventKind {
+    Text,
+    Image { media_type: Option<RedactedText> },
+    Truncated { original_bytes: Option<u64> },
+}
 
 /// Single canonical redacted read path: reads exact raw span from source transcript, parses, and redacts.
 pub(crate) fn read_redacted_event(
@@ -17,26 +24,23 @@ pub(crate) fn read_redacted_event(
     harness: Harness,
     source_offset: u64,
     source_len: u64,
-) -> Result<(RedactedText, EventPayload), StoreError> {
+) -> Result<(RedactedText, EventKind), ReadError> {
     let parsed = read_source_line(transcript_path, source_offset, source_len)
         .and_then(|line| parse_line(harness, &line).ok().flatten())
         .ok_or(ReadError::SourceUnavailable)?;
-    let redactor = Redactor;
-    let text = redactor.redact(&parsed.text_for_index);
-    let payload = match parsed.payload {
-        EventPayload::Text { .. } => EventPayload::Text {
-            text: text.as_str().to_string(),
+    let kind = match parsed.payload {
+        EventPayload::Text { .. } => EventKind::Text,
+        EventPayload::Image { media_type } => EventKind::Image {
+            media_type: redact_name(media_type),
         },
-        EventPayload::Truncated {
-            preview,
-            original_bytes,
-        } => EventPayload::Truncated {
-            preview: redactor.redact(&preview).into_inner(),
-            original_bytes,
-        },
-        image @ EventPayload::Image { .. } => image,
+        EventPayload::Truncated { original_bytes, .. } => EventKind::Truncated { original_bytes },
     };
-    Ok((text, payload))
+    Ok((Redactor.redact(&parsed.text_for_index), kind))
+}
+
+/// The archive stores a tool's and a model's name as the transcript gives it.
+pub(crate) fn redact_name(name: Option<String>) -> Option<RedactedText> {
+    name.map(|name| Redactor.redact(&name))
 }
 
 fn read_source_line(transcript_path: &Path, offset: u64, len: u64) -> Option<String> {

@@ -58,7 +58,7 @@ Review has to catch the rest: wording or untyped JSON in the backend, and a rule
 - **No dependency cycles**: harness tool schemas stop in `ctxctl-transcript`; hook I/O lives in `ctxctl`
 - **Bind per call, never per process**: one MCP process can serve several sessions. Every `tools/call` resolves its session from the harness's `_meta` and returns `SessionBindingError` on a miss. Never fall back to `cwd`, recency or inherited env
 - **One place pairs a session with its transcript**: `ctxctl-app`'s `session.rs` turns what a harness says about a call or hook into a `BoundSession`, and every use case that reads an archive takes one. Indexing another session's transcript replaces the archive, so nothing else may make the pair
-- **One redacted text path**: raw transcript text never leaves `ctxctl-store`. Indexing, literal matching, previews, reads and quotes all use `RedactedText`, and the trail stores `ToolEffect::redacted`
+- **One redacted text path**: raw transcript text never leaves `ctxctl-store`. Indexing, literal matching, previews, reads and quotes all use `RedactedText`, and so does every field of a result that holds text from a transcript, down to the names of tools and models. The trail stores `ToolEffect::redacted`
 - **No second copy of transcripts**: the FTS5 indexes are contentless. Reads go back to the source transcript and redact again
 - **Never merge `ArtifactTrail` with `WorkspaceSnapshot`**: several sessions can share a checkout, so git state can't be attributed to one of them
 - **Only `Human` provenance is quoted as a user instruction**: it takes an explicit human origin in the transcript. Hook output, peers and reminders are never `Human`
@@ -69,7 +69,7 @@ Review has to catch the rest: wording or untyped JSON in the backend, and a rule
 - **Fast MCP startup**: `ctxctl mcp` never ingests on startup, because Claude Code's `alwaysLoad: true` puts it on the session startup path
 - **Raise `parser_version` when a parser changes, `REDACTOR_VERSION` when a redaction rule does, and every `parser_version` when `ingest_session` stores something else**: archives made by the old code are then rebuilt on their next use. The `versions` test in `ctxctl-store` fails until you do. Then record the new results with `UPDATE_GOLDEN=1 cargo test -p ctxctl-store --test versions`
 - **Give the `versions` test an input for each new branch**: add a row to `tests/fixtures/transcripts/<harness>_every_row.jsonl`, or a command or text to `crates/ctxctl-store/tests/versions/inputs.rs`. Record it before you change the parser, because the test can't tell what the old code made of an input it never saw. Only `xtask compare` can, at the next release
-- **Bound tool output**: a long session's trail ran to 386 KB before it was capped. Keep edits and creates ahead of reads and execs, drop the earliest first, and report what was omitted. `PolicyLimits::tool_result_max_bytes` is what each harness shows inline, and `InspectReport::fit_trail` keeps the trail's whole result within it
+- **Bound tool output**: a long session's trail ran to 386 KB before it was capped. Keep edits and creates ahead of reads and execs, drop the earliest first, and report what was omitted. `PolicyLimits::tool_result_max_bytes` is what each harness shows inline, and `InspectAnswer` in `ctxctl`'s `mcp/present.rs` keeps the trail's whole result within it
 - **Keep hook output under 10,000 bytes**: past that, Claude Code and Codex save it to a file and show the agent only a preview. `PolicyLimits::post_compact_max_bytes` covers the whole post-compaction message
 - **MCP tools stay read-only**: keep their `readOnlyHint` annotations, or Codex asks for approval on every call
 
@@ -80,7 +80,7 @@ What fails when a rule is broken:
 | `ctxctl-domain` is pure, no cycles | `layers`; the crate's `clippy.toml` |
 | One place pairs a session with its transcript | `BoundSession`'s fields are private to `session.rs` |
 | Bind per call | clippy denies env vars and the working directory to code without an `#[expect]`; `interleaved_mcp_calls_across_harnesses_and_teammates_stay_strictly_isolated` |
-| One redacted text path | only a `Redactor` can make a `RedactedText`; clippy denies `parse_line` in `ctxctl-app` and `ctxctl`; the planted-secret property tests |
+| One redacted text path | only a `Redactor` can make a `RedactedText`, and the store returns no other text from a transcript but the trail; clippy denies `parse_line` in `ctxctl-app` and `ctxctl`; the planted-secret property tests |
 | No second copy | `the_archive_keeps_no_copy_of_what_was_said` |
 | Trail and workspace stay apart | review |
 | Only `Human` is quoted | `everything_said_in_a_session_is_archived_under_who_said_it`, `only_what_the_human_said_is_quoted` |

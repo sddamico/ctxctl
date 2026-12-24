@@ -25,7 +25,7 @@ use connection::ensure_dir_0700;
 use source::fnv1a64;
 
 pub use ingest::IngestOutcome;
-pub use query::{MeterInputs, StoredRedactedEvent};
+pub use query::{EventCounts, EventOrder, RecordedUsage, StoredRedactedEvent};
 pub use registry::{CallBinding, SessionRecord};
 
 #[derive(Debug, Error)]

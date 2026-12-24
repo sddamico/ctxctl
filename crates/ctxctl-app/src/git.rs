@@ -102,7 +102,7 @@ fn git_stdout(cwd: &Path, args: &[&str]) -> Result<String, GitFailure> {
         reason: format!(
             "git {} failed: {}",
             args.first().unwrap_or(&""),
-            said.slice_chars(0, MAX_REASON_CHARS).0
+            said.slice_chars(0, MAX_REASON_CHARS).0.as_str()
         ),
     })
 }

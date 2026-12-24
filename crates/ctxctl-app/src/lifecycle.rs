@@ -35,29 +35,24 @@ impl CtxApp {
         if !self.ingest_if_written(session)? {
             return Ok(None);
         }
-        let Some(inputs) = self.store.load_meter_inputs(key)? else {
+        let Some(recorded) = self.store.recorded_usage(key, session.cutoff())? else {
             return Ok(None);
         };
-        let Some(last) = inputs.usage.last() else {
+        let Some(last) = recorded.usage.last() else {
             return Ok(None);
         };
-        if !self.store.claim_meter_turn(key, inputs.usage.turns)? {
+        if !self.store.claim_meter_turn(key, recorded.usage.turns)? {
             return Ok(None);
         }
-        let spec = inputs.model.as_deref().and_then(|m| self.catalog.lookup(m));
-        let known = inputs.context_window.or_else(|| spec.map(|s| s.context_window));
-        let limits = &self.config.context_limits;
-        let context_window = limits.window(key.harness(), known);
-        let compaction_limit = limits.compaction(key.harness(), inputs.model.as_deref(), context_window);
-        let estimated_cost_usd = spec.map(|s| s.estimate_cost_usd(inputs.usage.cumulative));
-        let elapsed_secs = self.clock.now_unix_secs().saturating_sub(inputs.started_at);
+        let usage = self.context_usage(key.harness(), Some(&recorded));
+        let elapsed_secs = self.clock.now_unix_secs().saturating_sub(recorded.started_at);
         Ok(Some(MeterSnapshot {
-            turn: inputs.usage.turns,
+            turn: recorded.usage.turns,
             context_tokens: last.context_tokens,
-            context_window,
-            compaction_limit,
-            cumulative: inputs.usage.cumulative,
-            estimated_cost_usd,
+            context_window: usage.context_window,
+            compaction_limit: usage.compaction_limit,
+            cumulative: recorded.usage.cumulative,
+            estimated_cost_usd: usage.estimated_cost_usd,
             elapsed_secs,
         }))
     }

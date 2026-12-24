@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use archive::{
-    HumanQuote, InspectDetail, InspectEventItem, InspectReport, ReadCursor, ReadPage, SearchHit, SearchMode,
+    EventPreview, EventSummary, HumanQuote, InspectDetail, ReadCursor, ReadPage, ReadPayload, SearchHit, SearchMode,
     SearchQuery,
 };
 pub use redaction::{REDACTED_MARKER, REDACTOR_VERSION, RedactedText, Redactor};
@@ -159,22 +159,6 @@ impl Provenance {
     }
 }
 
-/// Discriminated payload kind returned by `context_read`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum EventPayload {
-    Text {
-        text: String,
-    },
-    Image {
-        media_type: Option<String>,
-    },
-    Truncated {
-        preview: String,
-        original_bytes: Option<u64>,
-    },
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EffectStatus {
@@ -236,7 +220,8 @@ impl TrailOmitted {
         self.mutations == 0 && self.reads == 0 && self.execs == 0
     }
 
-    fn plus(self, other: Self) -> Self {
+    #[must_use]
+    pub fn plus(self, other: Self) -> Self {
         Self {
             mutations: self.mutations.saturating_add(other.mutations),
             reads: self.reads.saturating_add(other.reads),
@@ -436,6 +421,12 @@ pub struct CompactionGeneration(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PolicyLimits {
     pub default_inspect_limit: usize,
+    pub event_preview_chars: usize,
+    /// Most entries of each kind in the trail that `context_inspect` lists. A larger limit in the
+    /// request lists more file changes, and a smaller one fewer reads and execs.
+    pub inspect_trail_mutations: usize,
+    pub inspect_trail_max_reads: usize,
+    pub inspect_trail_max_execs: usize,
     pub default_search_limit: usize,
     pub literal_min_chars: usize,
     pub snippet_radius_chars: usize,
@@ -449,6 +440,10 @@ impl Default for PolicyLimits {
     fn default() -> Self {
         Self {
             default_inspect_limit: 15,
+            event_preview_chars: 120,
+            inspect_trail_mutations: 200,
+            inspect_trail_max_reads: 30,
+            inspect_trail_max_execs: 15,
             default_search_limit: 10,
             literal_min_chars: 3,
             snippet_radius_chars: 200,

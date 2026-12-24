@@ -24,7 +24,7 @@
 
 **Archive**: `registry.db` (sessions, per-call bindings, workspace snapshots) plus per-session `sessions/<key>.db` (`0600`) holding contentless word + trigram FTS5 indexes over `RedactedText` and `IngestState` metadata. `SessionArchive` is one session's file, opened once for all that a call reads from it.
 
-**Redacted Text**: canonical text emitted by `SourceReader` after deterministic secret redaction. Raw unredacted transcript text never leaves `ctxctl-store`; indexing, literal confirmation, previews, reads, and checkpoint quotes all consume `RedactedText` with unified redacted-character offsets and cursors.
+**Redacted Text**: canonical text emitted by `SourceReader` after deterministic secret redaction. Raw unredacted transcript text never leaves `ctxctl-store`; indexing, literal confirmation, previews, reads, names of tools and models, and checkpoint quotes all consume `RedactedText` with unified redacted-character offsets and cursors.
 
 **Ingest State**: the incremental ingestion state of a transcript file — `Synced`, `PartialLine`, `RotatedOrTruncated`, or `Forked`, verified by file identity, length, and pre-offset digest.
 
@@ -43,6 +43,8 @@
 **Context Window**: the most tokens a model accepts, read from the transcript or the `ModelCatalog`. For a Claude Code model that neither knows, it is `CLAUDE_CODE_MAX_CONTEXT_TOKENS`.
 
 **Compaction Limit**: how full a session gets before its harness compacts it, as set by the user in that harness (`ContextLimits`), with the name of the variable or file that sets it. The meter and `context_inspect` measure against this if it is below the context window, and against the window otherwise.
+
+**Context Usage**: a session's context window, compaction limit and estimated cost. `ctxctl-app` works it out once, for both the meter and `context_inspect`.
 
 **Checkpoint**: a self-contained replacement for a session's history (handoff, `ArtifactTrail`, `Human` quotes and an archive pointer, at most 40,000 characters), compiled by `build_checkpoint`. Only the `clear-*` arms of `ctxctl-eval` use it; `ctxctl` never replaces a live session's history. As a `Provenance`, it marks a checkpoint found in a transcript.
 

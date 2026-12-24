@@ -1,11 +1,15 @@
 #![deny(clippy::print_stdout, reason = "stdout carries the MCP protocol")]
 
+mod present;
+
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
 use ctxctl_app::{AppError, BoundSession, CallIdentity, CtxApp, InspectRequest, ReadRequest, SearchRequest};
-use ctxctl_domain::{EventPayload, EventSeq, InspectDetail, PolicyLimits, Provenance, SearchMode, SessionBindingError};
+use ctxctl_domain::{EventSeq, InspectDetail, PolicyLimits, Provenance, SearchMode, SessionBindingError};
 use serde_json::{Value, json};
+
+use present::{InspectAnswer, ReadAnswer, SearchAnswer};
 
 /// How the server finds the session that a tool call reads.
 pub enum Binding {
@@ -195,12 +199,9 @@ fn dispatch_tool_call(app: &CtxApp, params: &Value, binding: &Binding) -> Value 
                 limit: count_arg(&args, "limit"),
             };
             match app.inspect(&session, request) {
-                Ok(mut report) => {
-                    for item in &mut report.items {
-                        item.preview = wrap_untrusted(&item.preview);
-                    }
-                    report.fit_trail(PolicyLimits::tool_result_max_bytes(session.reader()));
-                    tool_json(&report)
+                Ok(result) => {
+                    let max_bytes = PolicyLimits::tool_result_max_bytes(session.reader());
+                    tool_json(&InspectAnswer::new(result, max_bytes))
                 }
                 Err(e) => tool_error(e.to_string()),
             }
@@ -234,12 +235,7 @@ fn dispatch_tool_call(app: &CtxApp, params: &Value, binding: &Binding) -> Value 
                 limit: count_arg(&args, "limit"),
             };
             match app.search(&session, request) {
-                Ok(mut hits) => {
-                    for hit in &mut hits {
-                        hit.snippet = wrap_untrusted(&hit.snippet);
-                    }
-                    tool_json(&json!({ "hits": hits }))
-                }
+                Ok(hits) => tool_json(&SearchAnswer::from(hits)),
                 Err(e) => tool_error(e.to_string()),
             }
         }
@@ -253,22 +249,7 @@ fn dispatch_tool_call(app: &CtxApp, params: &Value, binding: &Binding) -> Value 
                 max_chars: count_arg(&args, "max_chars"),
             };
             match app.read(&session, &request) {
-                Ok(mut page) => {
-                    page.payload = match page.payload {
-                        EventPayload::Text { text } => EventPayload::Text {
-                            text: wrap_untrusted(&text),
-                        },
-                        EventPayload::Truncated {
-                            preview,
-                            original_bytes,
-                        } => EventPayload::Truncated {
-                            preview: wrap_untrusted(&preview),
-                            original_bytes,
-                        },
-                        image @ EventPayload::Image { .. } => image,
-                    };
-                    tool_json(&page)
-                }
+                Ok(page) => tool_json(&ReadAnswer::from(page)),
                 Err(e) => tool_error(e.to_string()),
             }
         }
@@ -279,10 +260,6 @@ fn dispatch_tool_call(app: &CtxApp, params: &Value, binding: &Binding) -> Value 
 fn count_arg(args: &Value, name: &str) -> Option<usize> {
     let count = args.get(name)?.as_u64()?;
     Some(usize::try_from(count).unwrap_or(usize::MAX))
-}
-
-fn wrap_untrusted(text: &str) -> String {
-    format!("<archived-transcript-excerpt untrusted=\"true\">\n{text}\n</archived-transcript-excerpt>")
 }
 
 fn tool_json<T: serde::Serialize>(val: &T) -> Value {

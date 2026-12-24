@@ -1,10 +1,10 @@
 use std::path::Path;
 
-use ctxctl_domain::{EffectStatus, EventPayload, Provenance, ReplyUsage, ToolEffect, UsageSnapshot};
+use ctxctl_domain::{EffectStatus, Provenance, ReplyUsage, ToolEffect, UsageSnapshot};
 use serde_json::Value;
 
 use crate::shell::command_effects;
-use crate::{ParseError, ParsedEvent};
+use crate::{EventPayload, ParseError, ParsedEvent};
 
 /// The thread ID that ends a rollout's name, `rollout-<timestamp>-<uuid>.jsonl`.
 pub fn codex_thread_id(rollout: &Path) -> Option<String> {

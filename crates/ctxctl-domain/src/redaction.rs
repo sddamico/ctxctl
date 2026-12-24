@@ -29,15 +29,24 @@ impl RedactedText {
     }
 
     /// Slice by redacted character offset and max character length (UTF-8 safe).
-    pub fn slice_chars(&self, char_offset: usize, max_chars: usize) -> (&str, Option<usize>) {
-        let total = self.char_len();
-        if char_offset >= total {
-            return ("", None);
-        }
-        let byte_at = |char_idx: usize| self.0.char_indices().nth(char_idx).map_or(self.0.len(), |(at, _)| at);
-        let end_char = char_offset.saturating_add(max_chars).min(total);
-        let slice = self.0.get(byte_at(char_offset)..byte_at(end_char)).unwrap_or_default();
-        (slice, (end_char < total).then_some(end_char))
+    pub fn slice_chars(&self, char_offset: usize, max_chars: usize) -> (Self, Option<usize>) {
+        let end = char_offset.saturating_add(max_chars);
+        let slice = self.0.chars().skip(char_offset).take(max_chars).collect();
+        (Self(slice), (end < self.char_len()).then_some(end))
+    }
+
+    /// The characters from `start` up to `end`, with a `…` where the text goes on.
+    #[must_use]
+    pub fn excerpt(&self, start: usize, end: usize) -> Self {
+        let (Self(slice), next) = self.slice_chars(start, end.saturating_sub(start));
+        let before = if start > 0 { "…" } else { "" };
+        let after = if next.is_some() { "…" } else { "" };
+        Self(format!("{before}{slice}{after}"))
+    }
+
+    #[must_use]
+    pub fn on_one_line(&self) -> Self {
+        Self(self.0.replace('\n', " "))
     }
 }
 
@@ -654,10 +663,10 @@ mod tests {
     fn slice_chars_handles_multibyte_utf8() {
         let rt = Redactor.redact("héllo 🚀 world");
         let (first, next) = rt.slice_chars(0, 7);
-        assert_eq!(first, "héllo 🚀");
+        assert_eq!(first.as_str(), "héllo 🚀");
         assert_eq!(next, Some(7));
         let (second, end) = rt.slice_chars(7, 20);
-        assert_eq!(second, " world");
+        assert_eq!(second.as_str(), " world");
         assert_eq!(end, None);
     }
 }

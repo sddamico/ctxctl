@@ -13,7 +13,7 @@ mod codex;
 mod python;
 mod shell;
 
-use ctxctl_domain::{EventPayload, Harness, Provenance, ReplyUsage, ToolEffect};
+use ctxctl_domain::{Harness, Provenance, ReplyUsage, ToolEffect};
 use thiserror::Error;
 
 pub use codex::codex_thread_id;
@@ -28,6 +28,21 @@ pub enum ParseError {
 pub struct ToolConfirmation {
     pub call_id: String,
     pub is_error: bool,
+}
+
+/// What a row holds, before its text is redacted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EventPayload {
+    Text {
+        text: String,
+    },
+    Image {
+        media_type: Option<String>,
+    },
+    Truncated {
+        preview: String,
+        original_bytes: Option<u64>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]

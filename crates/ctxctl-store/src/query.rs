@@ -1,31 +1,46 @@
-//! What an archive answers: searches, reads, `context_inspect`, the trail, the meter's inputs and the whole history.
+//! What an archive holds: searches, reads, lists and counts of its events, the trail and the usage it recorded.
 
 use ctxctl_domain::{
-    ArtifactTrail, CompactionGeneration, EventPayload, EventSeq, HumanQuote, InspectDetail, InspectEventItem,
-    InspectReport, ModelCatalog, PolicyLimits, Provenance, REDACTOR_VERSION, ReadCursor, ReadCutoff, ReadError,
-    ReadPage, RedactedText, SearchHit, SearchMode, SearchQuery, SessionKey, SessionUsage, ToolEffect,
+    ArtifactTrail, CompactionGeneration, EventPreview, EventSeq, EventSummary, HumanQuote, PolicyLimits, Provenance,
+    REDACTOR_VERSION, ReadCursor, ReadCutoff, ReadError, ReadPage, ReadPayload, RedactedText, SearchHit, SearchMode,
+    SearchQuery, SessionKey, SessionUsage, ToolEffect,
 };
 use rusqlite::{OptionalExtension, params};
 
 use crate::session_archive::{SessionArchive, load_ingest_meta};
-use crate::source::read_redacted_event;
+use crate::source::{EventKind, read_redacted_event, redact_name};
 use crate::{ArchiveStore, StoreError};
 
 #[derive(Clone, Debug)]
 pub struct StoredRedactedEvent {
     pub seq: EventSeq,
     pub provenance: Provenance,
-    pub tool_name: Option<String>,
     pub text: RedactedText,
     pub is_compaction_boundary: bool,
 }
 
+/// What the transcript says about its model and tokens.
 #[derive(Clone, Debug)]
-pub struct MeterInputs {
+pub struct RecordedUsage {
     pub started_at: u64,
-    pub model: Option<String>,
+    pub model: Option<RedactedText>,
     pub context_window: Option<u64>,
     pub usage: SessionUsage,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EventCounts {
+    pub indexed_through: Option<EventSeq>,
+    pub total: usize,
+    pub compactions: CompactionGeneration,
+    /// In the events since the latest compaction.
+    pub estimated_active_tokens: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EventOrder {
+    Heaviest,
+    Oldest,
 }
 
 impl ArchiveStore {
@@ -107,11 +122,11 @@ impl ArchiveStore {
             if query.mode == SearchMode::Literal && !redacted.as_str().to_ascii_lowercase().contains(&needle_lower) {
                 continue;
             }
-            let snippet = extract_snippet(redacted.as_str(), &query.query, limits.snippet_radius_chars);
+            let snippet = extract_snippet(&redacted, &query.query, limits.snippet_radius_chars);
             hits.push(SearchHit {
                 event_seq: EventSeq(seq),
                 provenance: prov,
-                tool_name,
+                tool_name: redact_name(tool_name),
                 snippet,
                 redacted_char_len: char_len,
             });
@@ -157,33 +172,31 @@ impl ArchiveStore {
         };
         let (off, len, prov_s, tool_name) = row;
         let provenance = Provenance::parse(&prov_s).unwrap_or(Provenance::Unattributed);
-        let (redacted, payload) = read_redacted_event(&rec.transcript_path, rec.harness, off, len)?;
-        let total_chars = redacted.char_len();
-
-        let (sliced_payload, next_cursor) = match payload {
-            EventPayload::Text { .. } => {
+        let (redacted, kind) = read_redacted_event(&rec.transcript_path, rec.harness, off, len)?;
+        let (payload, next_cursor) = match kind {
+            EventKind::Text => {
                 let (text, next) = page(&redacted, char_offset, max_chars);
-                (EventPayload::Text { text }, next)
+                (ReadPayload::Text { text }, next)
             }
-            EventPayload::Truncated { original_bytes, .. } => {
+            EventKind::Truncated { original_bytes } => {
                 let (preview, next) = page(&redacted, char_offset, max_chars);
                 (
-                    EventPayload::Truncated {
+                    ReadPayload::Truncated {
                         preview,
                         original_bytes,
                     },
                     next,
                 )
             }
-            image @ EventPayload::Image { .. } => (image, None),
+            EventKind::Image { media_type } => (ReadPayload::Image { media_type }, None),
         };
 
         Ok(ReadPage {
             event_seq: seq,
             provenance,
-            tool_name,
-            payload: sliced_payload,
-            total_chars,
+            tool_name: redact_name(tool_name),
+            payload,
+            total_chars: redacted.char_len(),
             next_cursor,
         })
     }
@@ -195,148 +208,73 @@ impl ArchiveStore {
         archive.artifact_trail(cutoff)
     }
 
-    pub fn inspect(
+    pub fn event_counts(&self, key: &SessionKey, cutoff: ReadCutoff) -> Result<EventCounts, StoreError> {
+        let Some(SessionArchive { conn, .. }) = self.open_archive(key)? else {
+            return Ok(EventCounts::default());
+        };
+        let counts = conn.query_row(
+            "SELECT MAX(seq), COUNT(*), COUNT(*) FILTER (WHERE is_compaction_boundary = 1),
+                    COALESCE(SUM(est_tokens) FILTER (WHERE seq >= (
+                        SELECT COALESCE(MAX(seq), 0) FROM events WHERE is_compaction_boundary = 1 AND seq <= ?1
+                    )), 0)
+             FROM events WHERE seq <= ?1",
+            params![cutoff_max_seq(cutoff)],
+            |r| {
+                Ok(EventCounts {
+                    indexed_through: r.get::<_, Option<u64>>(0)?.map(EventSeq),
+                    total: r.get(1)?,
+                    compactions: CompactionGeneration(r.get(2)?),
+                    estimated_active_tokens: r.get(3)?,
+                })
+            },
+        )?;
+        Ok(counts)
+    }
+
+    pub fn list_events(
         &self,
         key: &SessionKey,
-        detail: InspectDetail,
+        order: EventOrder,
         limit: usize,
+        preview_chars: usize,
         cutoff: ReadCutoff,
-        catalog: &ModelCatalog,
-    ) -> Result<InspectReport, StoreError> {
-        let Some(archive) = self.open_archive(key)? else {
-            return Ok(InspectReport {
-                indexed_through: None,
-                total_events: 0,
-                compaction_generation: CompactionGeneration(0),
-                model: None,
-                last_usage: None,
-                context_window: None,
-                compaction_limit: None,
-                estimated_active_tokens: 0,
-                estimated_cost_usd: None,
-                items: Vec::new(),
-                artifact_trail: None,
-                trail_omitted: None,
-                workspace_snapshot: None,
-            });
+    ) -> Result<Vec<EventSummary>, StoreError> {
+        let Some(SessionArchive { record: rec, conn }) = self.open_archive(key)? else {
+            return Ok(Vec::new());
         };
-        let SessionArchive { record: rec, conn } = &archive;
-        let meta = load_ingest_meta(conn)?;
-        let max_seq = cutoff_max_seq(cutoff);
-
-        let total_events: usize =
-            conn.query_row("SELECT COUNT(*) FROM events WHERE seq <= ?1", params![max_seq], |r| {
-                r.get(0)
-            })?;
-        let indexed_through: Option<EventSeq> = conn
-            .query_row("SELECT MAX(seq) FROM events WHERE seq <= ?1", params![max_seq], |r| {
-                r.get::<_, Option<u64>>(0)
-            })?
-            .map(EventSeq);
-
-        // Active estimated tokens count only events since the latest compaction boundary within cutoff.
-        let latest_compact_seq: i64 = conn.query_row(
-            "SELECT COALESCE(MAX(seq), 0) FROM events WHERE is_compaction_boundary = 1 AND seq <= ?1",
-            params![max_seq],
-            |r| r.get(0),
-        )?;
-        let estimated_active_tokens: u64 = conn.query_row(
-            "SELECT COALESCE(SUM(est_tokens), 0) FROM events WHERE seq >= ?1 AND seq <= ?2",
-            params![latest_compact_seq, max_seq],
-            |r| r.get(0),
-        )?;
-        let compaction_gen: u32 = conn.query_row(
-            "SELECT COUNT(*) FROM events WHERE is_compaction_boundary = 1 AND seq <= ?1",
-            params![max_seq],
-            |r| r.get(0),
-        )?;
-
-        let (model, context_window, last_usage, estimated_cost_usd) = if let Some(m) = meta {
-            let spec = m.model.as_deref().and_then(|name| catalog.lookup(name));
-            let win = m.context_window.or_else(|| spec.map(|s| s.context_window));
-            let cost = spec.map(|s| s.estimate_cost_usd(m.usage.cumulative));
-            (m.model, win, m.usage.last(), cost)
-        } else {
-            (None, None, None, None)
+        let order = match order {
+            EventOrder::Heaviest => "est_tokens DESC, seq DESC",
+            EventOrder::Oldest => "seq ASC",
         };
-
-        let items = match detail {
-            InspectDetail::Largest | InspectDetail::Turns => {
-                let order = if detail == InspectDetail::Largest {
-                    "est_tokens DESC, seq DESC"
-                } else {
-                    "seq ASC"
-                };
-                let sql = format!(
-                    "SELECT seq, source_offset, source_len, provenance, tool_name, est_tokens
-                     FROM events WHERE seq <= ?1 ORDER BY {order} LIMIT ?2"
-                );
-                let mut stmt = conn.prepare(&sql)?;
-                let rows = stmt.query_map(params![max_seq, sql_limit(limit)], |r| {
-                    Ok((
-                        r.get::<_, u64>(0)?,
-                        r.get::<_, u64>(1)?,
-                        r.get::<_, u64>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, Option<String>>(4)?,
-                        r.get::<_, u64>(5)?,
-                    ))
-                })?;
-                let mut out = Vec::new();
-                for row in rows {
-                    let (seq, off, len, prov_s, tool_name, est_tokens) = row?;
-                    let preview = match read_redacted_event(&rec.transcript_path, rec.harness, off, len) {
-                        Ok((rt, _)) => {
-                            let (slice, _) = rt.slice_chars(0, 120);
-                            slice.replace('\n', " ")
-                        }
-                        Err(_) => "[source unavailable]".to_string(),
-                    };
-                    out.push(InspectEventItem {
-                        event_seq: EventSeq(seq),
-                        provenance: Provenance::parse(&prov_s).unwrap_or(Provenance::Unattributed),
-                        tool_name,
-                        est_tokens,
-                        preview,
-                    });
-                }
-                out
-            }
-            InspectDetail::Summary | InspectDetail::Trail => Vec::new(),
-        };
-
-        let (artifact_trail, trail_omitted, workspace_snapshot) = if detail == InspectDetail::Trail {
-            let full_trail = archive.artifact_trail(cutoff)?;
-            // Prioritize all mutations (up to max(limit, 200)) while bounding high-volume reads/execs
-            // so `context_inspect(detail="trail")` stays compact under harness tool-output caps.
-            let max_mutations = limit.max(200);
-            let max_reads = limit.min(30);
-            let max_execs = limit.min(15);
-            let (bounded, omitted) = full_trail.bounded(max_mutations, max_reads, max_execs);
-            (
-                Some(bounded),
-                (!omitted.is_empty()).then_some(omitted),
-                self.latest_workspace_snapshot(key)?,
-            )
-        } else {
-            (None, None, None)
-        };
-
-        Ok(InspectReport {
-            indexed_through,
-            total_events,
-            compaction_generation: CompactionGeneration(compaction_gen),
-            model,
-            last_usage,
-            context_window,
-            compaction_limit: None,
-            estimated_active_tokens,
-            estimated_cost_usd,
-            items,
-            artifact_trail,
-            trail_omitted,
-            workspace_snapshot,
+        let mut stmt = conn.prepare(&format!(
+            "SELECT seq, source_offset, source_len, provenance, tool_name, est_tokens
+             FROM events WHERE seq <= ?1 ORDER BY {order} LIMIT ?2"
+        ))?;
+        let rows = stmt.query_map(params![cutoff_max_seq(cutoff), sql_limit(limit)], |r| {
+            Ok((
+                r.get::<_, u64>(0)?,
+                r.get::<_, u64>(1)?,
+                r.get::<_, u64>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, u64>(5)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (seq, off, len, prov_s, tool_name, est_tokens) = row?;
+            let preview = match read_redacted_event(&rec.transcript_path, rec.harness, off, len) {
+                Ok((text, _)) => EventPreview::Text(text.slice_chars(0, preview_chars).0.on_one_line()),
+                Err(_) => EventPreview::SourceUnavailable,
+            };
+            Ok(EventSummary {
+                event_seq: EventSeq(seq),
+                provenance: Provenance::parse(&prov_s).unwrap_or(Provenance::Unattributed),
+                tool_name: redact_name(tool_name),
+                est_tokens,
+                preview,
+            })
         })
+        .collect()
     }
 
     pub fn load_human_quotes(&self, key: &SessionKey, cutoff: ReadCutoff) -> Result<Vec<HumanQuote>, StoreError> {
@@ -374,7 +312,7 @@ impl ArchiveStore {
         };
         let max_seq = cutoff_max_seq(cutoff);
         let mut stmt = conn.prepare(
-            "SELECT seq, source_offset, source_len, provenance, tool_name, is_compaction_boundary
+            "SELECT seq, source_offset, source_len, provenance, is_compaction_boundary
              FROM events WHERE seq <= ?1 ORDER BY seq ASC",
         )?;
         let rows = stmt.query_map(params![max_seq], |r| {
@@ -383,19 +321,17 @@ impl ArchiveStore {
                 r.get::<_, u64>(1)?,
                 r.get::<_, u64>(2)?,
                 r.get::<_, String>(3)?,
-                r.get::<_, Option<String>>(4)?,
-                r.get::<_, i64>(5)? != 0,
+                r.get::<_, i64>(4)? != 0,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (seq, off, len, prov_s, tool_name, is_compact) = row?;
+            let (seq, off, len, prov_s, is_compact) = row?;
             let prov = Provenance::parse(&prov_s).unwrap_or(Provenance::Unattributed);
             if let Ok((text, _)) = read_redacted_event(&rec.transcript_path, rec.harness, off, len) {
                 out.push(StoredRedactedEvent {
                     seq: EventSeq(seq),
                     provenance: prov,
-                    tool_name,
                     text,
                     is_compaction_boundary: is_compact,
                 });
@@ -404,16 +340,18 @@ impl ArchiveStore {
         Ok(out)
     }
 
-    pub fn load_meter_inputs(&self, key: &SessionKey) -> Result<Option<MeterInputs>, StoreError> {
+    /// `None` when the session went on after the cutoff, because the archive keeps only the latest totals.
+    pub fn recorded_usage(&self, key: &SessionKey, cutoff: ReadCutoff) -> Result<Option<RecordedUsage>, StoreError> {
         let Some(SessionArchive { record: rec, conn }) = self.open_archive(key)? else {
             return Ok(None);
         };
-        let Some(meta) = load_ingest_meta(&conn)? else {
-            return Ok(None);
-        };
-        Ok(Some(MeterInputs {
+        let meta = load_ingest_meta(&conn)?.filter(|meta| match cutoff {
+            ReadCutoff::Live => true,
+            ReadCutoff::At(seq) => meta.last_seq <= seq.0,
+        });
+        Ok(meta.map(|meta| RecordedUsage {
             started_at: rec.started_at,
-            model: meta.model,
+            model: redact_name(meta.model),
             context_window: meta.context_window,
             usage: meta.usage,
         }))
@@ -437,10 +375,10 @@ impl SessionArchive {
 }
 
 /// The part of the text that starts at `char_offset`, and the cursor for what follows it.
-fn page(text: &RedactedText, char_offset: usize, max_chars: usize) -> (String, Option<String>) {
+fn page(text: &RedactedText, char_offset: usize, max_chars: usize) -> (RedactedText, Option<String>) {
     let (slice, next) = text.slice_chars(char_offset, max_chars.max(1));
     (
-        slice.to_string(),
+        slice,
         next.map(|off| {
             ReadCursor {
                 redactor_version: REDACTOR_VERSION,
@@ -471,8 +409,8 @@ fn sanitize_fts_query(raw: &str) -> Option<String> {
     if terms.is_empty() { None } else { Some(terms.join(" ")) }
 }
 
-fn extract_snippet(text: &str, query: &str, radius: usize) -> String {
-    let chars: Vec<char> = text.chars().collect();
+fn extract_snippet(redacted: &RedactedText, query: &str, radius: usize) -> RedactedText {
+    let text = redacted.as_str();
     let lower_text = text.to_ascii_lowercase();
     let lower_q = query.to_ascii_lowercase();
     let match_byte = lower_text.find(&lower_q).or_else(|| {
@@ -484,20 +422,8 @@ fn extract_snippet(text: &str, query: &str, radius: usize) -> String {
         Some(at) => text.char_indices().take_while(|&(i, _)| i < at).count(),
         None => 0,
     };
-    let start = center_char.saturating_sub(radius);
-    let end = center_char
-        .saturating_add(query.chars().count())
-        .saturating_add(radius)
-        .min(chars.len());
-    let mut out = String::new();
-    if start > 0 {
-        out.push('…');
-    }
-    out.extend(chars.get(start..end).unwrap_or_default());
-    if end < chars.len() {
-        out.push('…');
-    }
-    out
+    let end = center_char.saturating_add(query.chars().count()).saturating_add(radius);
+    redacted.excerpt(center_char.saturating_sub(radius), end)
 }
 
 #[cfg(test)]
@@ -505,7 +431,7 @@ mod tests {
     use super::*;
     use std::fs;
 
-    use ctxctl_domain::{EffectStatus, IngestState, Redactor};
+    use ctxctl_domain::{EffectStatus, IngestState, REDACTED_MARKER, Redactor};
     use serde_json::json;
     use tempfile::TempDir;
 
@@ -548,25 +474,24 @@ mod tests {
             )
             .unwrap();
         assert_eq!(hits.len(), 1);
-        assert!(!hits[0].snippet.contains("BEARER_FAKE_SECRET_1234567890"));
-        assert!(hits[0].snippet.contains("[REDACTED]"));
+        assert!(!hits[0].snippet.as_str().contains("BEARER_FAKE_SECRET_1234567890"));
+        assert!(hits[0].snippet.as_str().contains("[REDACTED]"));
 
         let page = store
             .read_event(&key, hits[0].event_seq, None, 4000, ReadCutoff::Live)
             .unwrap();
-        if let EventPayload::Text { text } = page.payload {
+        if let ReadPayload::Text { text } = page.payload {
+            let text = text.as_str();
             assert!(!text.contains("BEARER_FAKE_SECRET_1234567890"));
             assert!(text.contains("[REDACTED]"));
         } else {
             panic!("expected text payload");
         }
 
-        let report = store
-            .inspect(&key, InspectDetail::Largest, 10, ReadCutoff::Live, &ModelCatalog)
+        let listed = store
+            .list_events(&key, EventOrder::Heaviest, 10, usize::MAX, ReadCutoff::Live)
             .unwrap();
-        for item in &report.items {
-            assert!(!item.preview.contains("BEARER_FAKE_SECRET_1234567890"));
-        }
+        assert!(!format!("{listed:?}").contains("BEARER_FAKE_SECRET_1234567890"));
         // Confirm tool_result correlated Read -> Confirmed.
         let trail = store.artifact_trail(&key, ReadCutoff::Live).unwrap();
         assert_eq!(
@@ -605,9 +530,8 @@ mod tests {
                     hits,
                     reads,
                     store.artifact_trail(key, cutoff).unwrap(),
-                    store
-                        .inspect(key, InspectDetail::Turns, 10, cutoff, &ModelCatalog)
-                        .unwrap(),
+                    store.event_counts(key, cutoff).unwrap(),
+                    store.list_events(key, EventOrder::Oldest, 10, 120, cutoff).unwrap(),
                     store.load_human_quotes(key, cutoff).unwrap(),
                     store.load_redacted_events(key, cutoff).unwrap(),
                 )
@@ -681,57 +605,91 @@ mod tests {
 
     #[test]
     fn a_snippet_is_centered_on_the_match_and_marks_where_it_is_cut() {
-        assert_eq!(extract_snippet("the staging port", "staging", 200), "the staging port");
+        let snippet = |text: &str, query, radius| extract_snippet(&Redactor.redact(text), query, radius).into_inner();
+        assert_eq!(snippet("the staging port", "staging", 200), "the staging port");
 
         let (before, after) = ("é".repeat(50), "ü".repeat(50));
-        let snippet = extract_snippet(&format!("{before}Needle{after}"), "needle", 10);
-        assert_eq!(snippet, format!("…{}Needle{}…", "é".repeat(10), "ü".repeat(10)));
+        let cut = snippet(&format!("{before}Needle{after}"), "needle", 10);
+        assert_eq!(cut, format!("…{}Needle{}…", "é".repeat(10), "ü".repeat(10)));
     }
 
     #[test]
-    fn inspect_lists_the_heaviest_events_or_all_in_the_order_they_happened() {
+    fn events_are_listed_heaviest_first_or_in_the_order_they_happened() {
         let tmp = TempDir::new().unwrap();
         let rows: String = [10, 400, 200].map(|chars| prompt_row(&"x".repeat(chars))).concat();
         let (store, key) = ingested(&tmp, "session", &rows);
-        let listed = |detail| -> Vec<u64> {
-            let report = store.inspect(&key, detail, 2, ReadCutoff::Live, &ModelCatalog).unwrap();
-            report.items.iter().map(|item| item.event_seq.0).collect()
+        let listed = |order| -> Vec<u64> {
+            let events = store.list_events(&key, order, 2, 120, ReadCutoff::Live).unwrap();
+            events.iter().map(|event| event.event_seq.0).collect()
         };
-        assert_eq!(listed(InspectDetail::Largest), [2, 3]);
-        assert_eq!(listed(InspectDetail::Turns), [1, 2]);
+        assert_eq!(listed(EventOrder::Heaviest), [2, 3]);
+        assert_eq!(listed(EventOrder::Oldest), [1, 2]);
     }
 
     #[test]
-    fn empty_claude_tool_result_confirms_write_and_trail_inspect_bounds_reads_execs() {
+    fn a_secret_in_a_name_is_hidden_like_any_other_text() {
+        let secret = format!("ghp_{}", "a1B2".repeat(9));
+        let rows = [
+            json!({"type": "assistant", "message": {"role": "assistant", "id": "m1", "model": secret,
+                "usage": {"input_tokens": 9},
+                "content": [{"type": "tool_use", "id": "t1", "name": secret, "input": {"note": "walrus"}}]}}),
+            json!({"type": "user", "message": {"role": "user", "content": [
+                {"type": "image", "source": {"media_type": secret}}]}}),
+        ];
         let tmp = TempDir::new().unwrap();
-        let transcript = tmp.path().join("claude_confirm.jsonl");
-        let mut lines = String::new();
-        lines.push_str("{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"repl_1\",\"name\":\"Write\",\"input\":{\"file_path\":\"src/new_file.rs\"}}]}}\n");
-        lines.push_str("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"repl_1\",\"content\":\"\",\"is_error\":false}]}}\n");
-        for i in 0..45 {
-            lines.push_str(&format!(
-                "{{\"type\":\"assistant\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"tool_use\",\"id\":\"r_{i}\",\"name\":\"Read\",\"input\":{{\"file_path\":\"src/r_{i}.rs\"}}}}]}}}}\n"
-            ));
-        }
-        fs::write(&transcript, lines).unwrap();
-
+        let transcript = tmp.path().join("claude.jsonl");
+        fs::write(&transcript, rows.map(|row| format!("{row}\n")).concat()).unwrap();
         let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
         let key = SessionKey::Claude {
-            session_id: "s-confirm".into(),
+            session_id: "s1".into(),
             agent_id: None,
         };
         store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
 
-        let report = store
-            .inspect(&key, InspectDetail::Trail, 10, ReadCutoff::Live, &ModelCatalog)
-            .unwrap();
-        let trail = report.artifact_trail.unwrap();
-        assert!(trail.entries.contains(&ToolEffect::Create {
-            path: "src/new_file.rs".into(),
-            status: EffectStatus::Confirmed,
-        }));
-        let omitted = report.trail_omitted.expect("expected read omissions");
-        assert_eq!(omitted.mutations, 0);
-        assert_eq!(omitted.reads, 35);
+        let live = ReadCutoff::Live;
+        let read = |seq| store.read_event(&key, EventSeq(seq), None, 4000, live).unwrap();
+        for answer in [
+            format!("{:?}", search(&store, &key, &query("walrus", SearchMode::Fts))),
+            format!(
+                "{:?}",
+                store.list_events(&key, EventOrder::Oldest, 1, 120, live).unwrap()
+            ),
+            format!("{:?}", read(1)),
+            format!("{:?}", read(2)),
+            format!("{:?}", store.recorded_usage(&key, live).unwrap()),
+        ] {
+            assert!(
+                answer.contains(REDACTED_MARKER) && !answer.contains(&secret),
+                "{answer}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cutoff_hides_usage_that_counts_what_came_after_it() {
+        let reply = |id: &str| {
+            json!({"type": "assistant", "message": {"role": "assistant", "id": id, "model": "claude-opus-5-5",
+                "usage": {"input_tokens": 9}, "content": [{"type": "text", "text": "done"}]}})
+        };
+        let tmp = TempDir::new().unwrap();
+        let transcript = tmp.path().join("claude.jsonl");
+        fs::write(&transcript, format!("{}\n{}\n", reply("m1"), reply("m2"))).unwrap();
+        let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
+        let key = SessionKey::Claude {
+            session_id: "s1".into(),
+            agent_id: None,
+        };
+        store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
+        for (cutoff, known) in [
+            (ReadCutoff::At(EventSeq(1)), false),
+            (ReadCutoff::At(EventSeq(2)), true),
+            (ReadCutoff::Live, true),
+        ] {
+            assert_eq!(
+                store.recorded_usage(&key, cutoff).unwrap().is_some(),
+                known,
+                "{cutoff:?}"
+            );
+        }
     }
 }

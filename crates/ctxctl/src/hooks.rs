@@ -317,7 +317,11 @@ mod tests {
         fs::write(&sub, claude_transcript("the port is 5150", 7_000)).unwrap();
         let meter = hook(ClaudeHookEvent::PostToolBatch).unwrap();
         assert!(meter.contains("[ctx] turn 1 (last) | 7.0k/"), "{meter}");
-        let found: Vec<String> = search().unwrap().into_iter().map(|hit| hit.snippet).collect();
+        let found: Vec<String> = search()
+            .unwrap()
+            .into_iter()
+            .map(|hit| hit.snippet.into_inner())
+            .collect();
         assert_eq!(found, ["the port is 5150"]);
     }
 

@@ -182,6 +182,7 @@ dependencies = [
  "ctxctl-app",
  "ctxctl-domain",
  "ctxctl-render",
+ "proptest",
  "serde",
  "serde_json",
  "tempfile",

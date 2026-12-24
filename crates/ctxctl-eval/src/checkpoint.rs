@@ -91,16 +91,16 @@ pub fn build_checkpoint(input: &CheckpointInput) -> Result<String, CheckpointErr
 
 fn compact_quote(text: &RedactedText, seq: EventSeq, max_chars: usize) -> String {
     if text.char_len() <= max_chars {
-        return text.as_str().replace('\n', " ");
+        return text.on_one_line().into_inner();
     }
     let (head, _) = text.slice_chars(0, QUOTE_EDGE_CHARS);
     let tail_start = text.char_len().saturating_sub(QUOTE_EDGE_CHARS);
     let (tail, _) = text.slice_chars(tail_start, QUOTE_EDGE_CHARS);
     format!(
         "{} [... omitted; context_read({}) ...] {}",
-        head.replace('\n', " "),
+        head.on_one_line().as_str(),
         seq.0,
-        tail.replace('\n', " ")
+        tail.on_one_line().as_str()
     )
 }
 

@@ -58,8 +58,8 @@ const PURE: &[(Effect, &str)] = &[
 const LAYERS: &[Layer] = &[
     Layer {
         name: "ctxctl-domain",
-        uses: &["serde", "serde_json", "thiserror"],
-        tests_use: &["proptest"],
+        uses: &["serde", "thiserror"],
+        tests_use: &["proptest", "serde_json"],
         known_crossings: &[],
         denies: PURE,
         except: &[],
@@ -135,7 +135,7 @@ const LAYERS: &[Layer] = &[
             "serde",
             "serde_json",
         ],
-        tests_use: &["tempfile", "tiny_http"],
+        tests_use: &["proptest", "tempfile", "tiny_http"],
         known_crossings: &[],
         denies: &[
             (Effect::Files, NO_IO),

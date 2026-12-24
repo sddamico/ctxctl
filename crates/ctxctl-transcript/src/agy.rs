@@ -1,8 +1,8 @@
-use ctxctl_domain::{EffectStatus, EventPayload, METER_PREFIX, Provenance, ReplyUsage, ToolEffect, UsageSnapshot};
+use ctxctl_domain::{EffectStatus, METER_PREFIX, Provenance, ReplyUsage, ToolEffect, UsageSnapshot};
 use serde_json::{Map, Value};
 
 use crate::shell::command_effects;
-use crate::{ParseError, ParsedEvent, ToolConfirmation};
+use crate::{EventPayload, ParseError, ParsedEvent, ToolConfirmation};
 
 /// How far the step that a row describes has got.
 enum StepStatus {

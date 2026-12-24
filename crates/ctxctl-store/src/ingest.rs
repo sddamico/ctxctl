@@ -5,10 +5,10 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use ctxctl_domain::{
-    Clock, EffectStatus, EventPayload, EventSeq, IngestState, REDACTOR_VERSION, ReadError, Redactor, SessionKey,
-    SessionUsage, ToolEffect, estimate_tokens,
+    Clock, EffectStatus, EventSeq, IngestState, REDACTOR_VERSION, ReadError, Redactor, SessionKey, SessionUsage,
+    ToolEffect, estimate_tokens,
 };
-use ctxctl_transcript::{parse_line, parser_version};
+use ctxctl_transcript::{EventPayload, parse_line, parser_version};
 use rusqlite::{Transaction, params};
 
 use crate::connection::{begin_write, open_conn};
@@ -351,8 +351,11 @@ mod tests {
                 status: EffectStatus::Confirmed
             }]
         );
-        let meter = store.load_meter_inputs(&key).unwrap().unwrap();
-        assert_eq!(meter.model.as_deref(), Some("claude-opus-5-6"));
+        let meter = store.recorded_usage(&key, ReadCutoff::Live).unwrap().unwrap();
+        assert_eq!(
+            meter.model.as_ref().map(|model| model.as_str()),
+            Some("claude-opus-5-6")
+        );
         assert_eq!(meter.usage.turns, 1);
         assert_eq!(meter.usage.last().unwrap().context_tokens, 42_000);
         assert_eq!(meter.usage.cumulative.output_tokens, 90);
@@ -490,7 +493,7 @@ mod tests {
         // A directory opens like a file and fails when it is read, after the old archive is dropped.
         store.ingest_session(&key, tmp.path(), &FixedClock(100)).unwrap_err();
         assert!(
-            store.load_meter_inputs(&key).unwrap().is_some(),
+            store.recorded_usage(&key, ReadCutoff::Live).unwrap().is_some(),
             "the old archive is gone"
         );
 
@@ -600,7 +603,15 @@ mod tests {
         let count = json!({"type": "event_msg", "payload": {"type": "token_count", "info": {
             "total_token_usage": {"input_tokens": 9}, "last_token_usage": {"input_tokens": 9}}}});
         assert_eq!(ingest(&codex, count).indexed_through, None);
-        assert_eq!(store.load_meter_inputs(&codex).unwrap().unwrap().usage.turns, 1);
+        assert_eq!(
+            store
+                .recorded_usage(&codex, ReadCutoff::Live)
+                .unwrap()
+                .unwrap()
+                .usage
+                .turns,
+            1
+        );
 
         let claude = SessionKey::Claude {
             session_id: "s1".into(),

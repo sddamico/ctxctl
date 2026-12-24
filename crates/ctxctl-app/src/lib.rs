@@ -10,6 +10,7 @@ pub mod config;
 mod context_limits;
 mod diagnose;
 mod git;
+mod inspect;
 mod lifecycle;
 mod session;
 
@@ -17,8 +18,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ctxctl_domain::{
-    Clock, EventSeq, InspectDetail, InspectReport, ModelCatalog, Provenance, ReadPage, SearchHit, SearchMode,
-    SearchQuery, SessionBindingError,
+    Clock, EventSeq, ModelCatalog, Provenance, ReadPage, SearchHit, SearchMode, SearchQuery, SessionBindingError,
 };
 use ctxctl_store::{ArchiveStore, IngestOutcome, SessionRecord, StoreError};
 use thiserror::Error;
@@ -26,6 +26,7 @@ use thiserror::Error;
 pub use config::AppConfig;
 pub use context_limits::{CodexConfig, CompactAt, ConfigFile, ContextLimits};
 pub use diagnose::{Finding, SetIn, Severity, diagnose};
+pub use inspect::{ContextUsage, InspectRequest, InspectResult, InspectedDetail};
 pub use lifecycle::{SessionStarted, StepError};
 pub use session::{BoundSession, CallIdentity, HookIdentity, LocalTranscript, PinnedSession, local_transcripts};
 
@@ -47,13 +48,6 @@ impl Clock for SystemClock {
         let now = SystemTime::now();
         now.duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
     }
-}
-
-/// What `context_inspect` was asked for. The backend fills in what the caller leaves out.
-#[derive(Clone, Copy, Debug)]
-pub struct InspectRequest {
-    pub detail: InspectDetail,
-    pub limit: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -97,19 +91,6 @@ impl CtxApp {
         Ok(self
             .store
             .ingest_session(session.key(), session.transcript_path(), self.clock.as_ref())?)
-    }
-
-    pub fn inspect(&self, session: &BoundSession, request: InspectRequest) -> Result<InspectReport, AppError> {
-        self.ingest(session)?;
-        let key = session.key();
-        let lim = request.limit.unwrap_or(self.config.limits.default_inspect_limit);
-        let mut report = self
-            .store
-            .inspect(key, request.detail, lim, session.cutoff(), &self.catalog)?;
-        let limits = &self.config.context_limits;
-        report.context_window = limits.window(key.harness(), report.context_window);
-        report.compaction_limit = limits.compaction(key.harness(), report.model.as_deref(), report.context_window);
-        Ok(report)
     }
 
     pub fn search(&self, session: &BoundSession, request: SearchRequest) -> Result<Vec<SearchHit>, AppError> {
@@ -157,12 +138,10 @@ impl CtxApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
-    use std::fs;
     use std::path::Path;
     use tempfile::TempDir;
 
-    struct FixedClock(u64);
+    pub(crate) struct FixedClock(pub(crate) u64);
     impl Clock for FixedClock {
         fn now_unix_secs(&self) -> u64 {
             self.0
@@ -170,14 +149,7 @@ mod tests {
     }
 
     pub(crate) fn make_app(tmp: &TempDir, now: u64) -> CtxApp {
-        let config = AppConfig {
-            context_limits: ContextLimits {
-                claude_unknown_model_window: Some(262_144),
-                ..Default::default()
-            },
-            ..AppConfig::rooted_at(tmp.path())
-        };
-        CtxApp::open(config, Arc::new(FixedClock(now))).unwrap()
+        CtxApp::open(AppConfig::rooted_at(tmp.path()), Arc::new(FixedClock(now))).unwrap()
     }
 
     pub(crate) fn claude_session(session_id: &str, transcript: &Path) -> BoundSession {
@@ -187,34 +159,5 @@ mod tests {
             main_transcript: transcript.into(),
         };
         identity.bind().unwrap()
-    }
-
-    #[test]
-    fn only_models_that_claude_code_does_not_recognize_take_its_declared_window() {
-        let tmp = TempDir::new().unwrap();
-        let app = make_app(&tmp, 1_700_000_000);
-        for (model, window) in [("local", 262_144), ("claude-opus-5-6", 1_000_000)] {
-            let path = tmp.path().join(format!("{model}.jsonl"));
-            let turn = json!({
-                "type": "assistant",
-                "message": {
-                    "id": "msg_01",
-                    "role": "assistant",
-                    "model": model,
-                    "content": [{"type": "text", "text": "done"}],
-                    "usage": {"input_tokens": 26_214, "output_tokens": 5}
-                }
-            });
-            fs::write(&path, format!("{turn}\n")).unwrap();
-            let session = claude_session(model, &path);
-            let meter = app.turn_started(&session).unwrap().unwrap();
-            let summary = InspectRequest {
-                detail: InspectDetail::Summary,
-                limit: None,
-            };
-            let report = app.inspect(&session, summary).unwrap();
-            assert_eq!(report.context_window, Some(window));
-            assert_eq!(meter.context_window, Some(window));
-        }
     }
 }

@@ -1,10 +1,10 @@
 use std::path::Path;
 
-use ctxctl_domain::{EffectStatus, EventPayload, METER_PREFIX, Provenance, ReplyUsage, ToolEffect, UsageSnapshot};
+use ctxctl_domain::{EffectStatus, METER_PREFIX, Provenance, ReplyUsage, ToolEffect, UsageSnapshot};
 use serde_json::Value;
 
 use crate::shell::command_effects;
-use crate::{ParseError, ParsedEvent, ToolConfirmation};
+use crate::{EventPayload, ParseError, ParsedEvent, ToolConfirmation};
 
 /// Model name on the rows Claude Code writes for tools that ran inside its `REPL`. No model replied,
 /// and their usage is all zeros.

@@ -517,7 +517,6 @@ mod tests {
                 .map(|(i, t)| StoredRedactedEvent {
                     seq: EventSeq(i as u64 + 1),
                     provenance: Provenance::Assistant,
-                    tool_name: None,
                     text: ctxctl_domain::Redactor.redact(t),
                     is_compaction_boundary: false,
                 })

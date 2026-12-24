@@ -1,0 +1,743 @@
+{
+  "version": 3,
+  "cases": [
+    {
+      "input": "{\"parentUuid\": null, \"isSidechain\": false, \"type\": \"user\", \"uuid\": \"u1\", \"timestamp\": \"2026-12-20T10:00:01Z\", \"userType\": \"external\", \"entrypoint\": \"sdk-cli\", \"cwd\": \"/repo\", \"sessionId\": \"6f0d2c1a-0000-4000-8000-000000000001\", \"version\": \"2.1.357\", \"message\": {\"role\": \"user\", \"content\": \"fix the login test\"}, \"promptSource\": \"sdk\", \"turnOrigin\": \"sdk\", \"rowSource\": \"local\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "fix the login test",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "fix the login test"
+        },
+        "provenance": "human",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"parentUuid\": \"u1\", \"isSidechain\": false, \"type\": \"queue-operation\", \"uuid\": \"u2\", \"timestamp\": \"2026-12-20T10:00:02Z\", \"userType\": \"external\", \"entrypoint\": \"cli\", \"cwd\": \"/repo\", \"sessionId\": \"6f0d2c1a-0000-4000-8000-000000000001\", \"version\": \"2.1.357\", \"operation\": \"enqueue\", \"content\": \"use the staging port\"}",
+      "output": null
+    },
+    {
+      "input": "{\"parentUuid\": \"u2\", \"isSidechain\": false, \"type\": \"attachment\", \"uuid\": \"u3\", \"timestamp\": \"2026-12-20T10:00:03Z\", \"userType\": \"external\", \"entrypoint\": \"cli\", \"cwd\": \"/repo\", \"sessionId\": \"6f0d2c1a-0000-4000-8000-000000000001\", \"version\": \"2.1.357\", \"attachment\": {\"type\": \"queued_command\", \"prompt\": \"use the staging port\", \"source_uuid\": \"q3\", \"commandMode\": \"prompt\", \"timestamp\": \"2026-12-20T10:00:00Z\", \"origin\": {\"kind\": \"human\"}, \"humanTurn\": true}, \"rendered\": [{\"content\": \"<system-reminder>\\nThe user sent a new message while you were working:\\nuse the staging port\\n</system-reminder>\"}], \"renderedRole\": \"system\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "use the staging port",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "use the staging port"
+        },
+        "provenance": "human",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"parentUuid\": \"u3\", \"isSidechain\": false, \"type\": \"queue-operation\", \"uuid\": \"u4\", \"timestamp\": \"2026-12-20T10:00:04Z\", \"userType\": \"external\", \"entrypoint\": \"cli\", \"cwd\": \"/repo\", \"sessionId\": \"6f0d2c1a-0000-4000-8000-000000000001\", \"version\": \"2.1.357\", \"operation\": \"remove\", \"content\": \"use the staging port\"}",
+      "output": null
+    },
+    {
+      "input": "{\"parentUuid\": \"u4\", \"isSidechain\": false, \"type\": \"attachment\", \"uuid\": \"u5\", \"timestamp\": \"2026-12-20T10:00:05Z\", \"userType\": \"external\", \"entrypoint\": \"cli\", \"cwd\": \"/repo\", \"sessionId\": \"6f0d2c1a-0000-4000-8000-000000000001\", \"version\": \"2.1.357\", \"attachment\": {\"type\": \"queued_command\", \"prompt\": [{\"type\": \"text\", \"text\": \"and skip the docs\"}], \"source_uuid\": \"q5\", \"commandMode\": \"prompt\", \"timestamp\": \"2026-12-20T10:00:00Z\", \"origin\": {\"kind\": \"human\"}, \"humanTurn\": true}, \"rendered\": [{\"content\": \"<system-reminder>\\nThe user sent a new message while you were working:\\nand skip the docs\\n</system-reminder>\"}], \"renderedRole\": \"system\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "and skip the docs",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "and skip the docs"
+        },
+        "provenance": "human",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"parentUuid\": \"u5\", \"isSidechain\": false, \"type\": \"attachment\", \"uuid\": \"u6\", \"timestamp\": \"2026-12-20T10:00:06Z\", \"userType\": \"external\", \"entrypoint\": \"cli\", \"cwd\": \"/repo\", \"sessionId\": \"6f0d2c1a-0000-4000-8000-000000000001\", \"version\": \"2.1.357\", \"attachment\": {\"type\": \"queued_command\", \"prompt\": \"the build is green\", \"source_uuid\": \"q6\", \"commandMode\": \"prompt\", \"timestamp\": \"2026-12-20T10:00:00Z\", \"origin\": {\"kind\": \"peer\", \"from\": \"reviewer\", \"name\": \"reviewer\", \"body\": \"the build is green\"}, \"isMeta\": true}, \"rendered\": [{\"content\": \"<system-reminder>\\nThe user sent a new message while you were working:\\nthe build is green\\n</system-reminder>\"}], \"renderedRole\": \"system\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "the build is green",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "the build is green"
+        },
+        "provenance": "peer",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"parentUuid\": \"u6\", \"isSidechain\": false, \"type\": \"attachment\", \"uuid\": \"u7\", \"timestamp\": \"2026-12-20T10:00:07Z\", \"userType\": \"external\", \"entrypoint\": \"cli\", \"cwd\": \"/repo\", \"sessionId\": \"6f0d2c1a-0000-4000-8000-000000000001\", \"version\": \"2.1.357\", \"attachment\": {\"type\": \"queued_command\", \"prompt\": \"stop after the parser\", \"source_uuid\": \"q7\", \"timestamp\": \"2026-12-20T10:00:00Z\", \"origin\": {\"kind\": \"coordinator\"}, \"isMeta\": true}, \"rendered\": [{\"content\": \"<system-reminder>\\nThe user sent a new message while you were working:\\nstop after the parser\\n</system-reminder>\"}], \"renderedRole\": \"system\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "stop after the parser",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "stop after the parser"
+        },
+        "provenance": "peer",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"parentUuid\": \"u7\", \"isSidechain\": false, \"type\": \"attachment\", \"uuid\": \"u8\", \"timestamp\": \"2026-12-20T10:00:08Z\", \"userType\": \"external\", \"entrypoint\": \"cli\", \"cwd\": \"/repo\", \"sessionId\": \"6f0d2c1a-0000-4000-8000-000000000001\", \"version\": \"2.1.357\", \"attachment\": {\"type\": \"queued_command\", \"prompt\": \"<task-notification>done</task-notification>\", \"source_uuid\": \"q8\", \"commandMode\": \"task-notification\", \"timestamp\": \"2026-12-20T10:00:00Z\", \"origin\": {\"kind\": \"task-notification\", \"producer\": \"session-task\"}}, \"rendered\": [{\"content\": \"<system-reminder>\\nThe user sent a new message while you were working:\\n<task-notification>done</task-notification>\\n</system-reminder>\"}], \"renderedRole\": \"system\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "<task-notification>done</task-notification>",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "<task-notification>done</task-notification>"
+        },
+        "provenance": "reminder",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"parentUuid\": \"u8\", \"isSidechain\": false, \"type\": \"attachment\", \"uuid\": \"u9\", \"timestamp\": \"2026-12-20T10:00:09Z\", \"userType\": \"external\", \"entrypoint\": \"cli\", \"cwd\": \"/repo\", \"sessionId\": \"6f0d2c1a-0000-4000-8000-000000000001\", \"version\": \"2.1.357\", \"attachment\": {\"type\": \"queued_command\", \"prompt\": \"sent by a script\", \"source_uuid\": \"q9\", \"commandMode\": \"prompt\", \"timestamp\": \"2026-12-20T10:00:00Z\"}, \"rendered\": [{\"content\": \"<system-reminder>\\nThe user sent a new message while you were working:\\nsent by a script\\n</system-reminder>\"}], \"renderedRole\": \"system\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "sent by a script",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "sent by a script"
+        },
+        "provenance": "unattributed",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"parentUuid\": \"u9\", \"isSidechain\": false, \"type\": \"attachment\", \"uuid\": \"u10\", \"timestamp\": \"2026-12-20T10:00:10Z\", \"userType\": \"external\", \"entrypoint\": \"cli\", \"cwd\": \"/repo\", \"sessionId\": \"6f0d2c1a-0000-4000-8000-000000000001\", \"version\": \"2.1.357\", \"attachment\": {\"type\": \"queued_command\", \"prompt\": \"made up by the host\", \"source_uuid\": \"q10\", \"commandMode\": \"prompt\", \"timestamp\": \"2026-12-20T10:00:00Z\", \"origin\": {\"kind\": \"unclassified\"}, \"isMeta\": true}, \"rendered\": [{\"content\": \"<system-reminder>\\nThe user sent a new message while you were working:\\nmade up by the host\\n</system-reminder>\"}], \"renderedRole\": \"system\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "made up by the host",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "made up by the host"
+        },
+        "provenance": "unattributed",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"parentUuid\": \"u10\", \"isSidechain\": false, \"type\": \"attachment\", \"uuid\": \"u11\", \"timestamp\": \"2026-12-20T10:00:11Z\", \"userType\": \"external\", \"entrypoint\": \"cli\", \"cwd\": \"/repo\", \"sessionId\": \"6f0d2c1a-0000-4000-8000-000000000001\", \"version\": \"2.1.357\", \"attachment\": {\"type\": \"hook_additional_context\", \"content\": [\"from a hook\"], \"hookName\": \"PostToolBatch\", \"hookEvent\": \"PostToolBatch\"}}",
+      "output": null
+    },
+    {
+      "input": "{\"parentUuid\": \"u11\", \"isSidechain\": false, \"type\": \"user\", \"uuid\": \"u12\", \"timestamp\": \"2026-12-20T10:00:12Z\", \"userType\": \"external\", \"entrypoint\": \"cli\", \"cwd\": \"/repo\", \"sessionId\": \"6f0d2c1a-0000-4000-8000-000000000001\", \"version\": \"2.1.357\", \"message\": {\"role\": \"user\", \"content\": \"Stop hook feedback:\\nrun the tests\"}, \"rowSource\": \"hook\", \"isMeta\": true}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "Stop hook feedback:\nrun the tests",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "Stop hook feedback:\nrun the tests"
+        },
+        "provenance": "unattributed",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"parentUuid\": \"u12\", \"isSidechain\": false, \"type\": \"user\", \"uuid\": \"u13\", \"timestamp\": \"2026-12-20T10:00:13Z\", \"userType\": \"external\", \"entrypoint\": \"cli\", \"cwd\": \"/repo\", \"sessionId\": \"6f0d2c1a-0000-4000-8000-000000000001\", \"version\": \"2.1.357\", \"message\": {\"role\": \"user\", \"content\": \"now commit it\"}, \"origin\": {\"kind\": \"human\"}, \"promptSource\": \"queued\", \"turnOrigin\": \"human\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "now commit it",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "now commit it"
+        },
+        "provenance": "human",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"parentUuid\": \"u13\", \"isSidechain\": false, \"type\": \"user\", \"uuid\": \"u14\", \"timestamp\": \"2026-12-20T10:00:14Z\", \"userType\": \"external\", \"entrypoint\": \"cli\", \"cwd\": \"/repo\", \"sessionId\": \"6f0d2c1a-0000-4000-8000-000000000001\", \"version\": \"2.1.357\", \"message\": {\"role\": \"user\", \"content\": \"<task-notification>done</task-notification>\"}, \"origin\": {\"kind\": \"task-notification\", \"producer\": \"session-task\"}, \"promptSource\": \"sdk\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "<task-notification>done</task-notification>",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "<task-notification>done</task-notification>"
+        },
+        "provenance": "reminder",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"assistant\",\"uuid\":\"a1\",\"sessionId\":\"sess-repl\",\"timestamp\":\"2026-12-20T17:16:50Z\",\"message\":{\"id\":\"msg_01\",\"role\":\"assistant\",\"model\":\"claude-opus-5-6\",\"usage\":{\"input_tokens\":2000,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":40000,\"output_tokens\":90},\"content\":[{\"type\":\"text\",\"text\":\"Updating the client.\"}]}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "Updating the client.",
+        "is_compaction_boundary": false,
+        "model": "claude-opus-5-6",
+        "payload": {
+          "text": "Updating the client."
+        },
+        "provenance": "assistant",
+        "tool_name": null,
+        "usage": {
+          "reply": "msg_01",
+          "tokens": {
+            "cache_read_tokens": 40000,
+            "cache_write_tokens": 0,
+            "context_tokens": 42000,
+            "input_tokens": 2000,
+            "output_tokens": 90
+          }
+        }
+      }
+    },
+    {
+      "input": "{\"type\":\"assistant\",\"uuid\":\"a2\",\"sessionId\":\"sess-repl\",\"timestamp\":\"2026-12-20T17:16:51Z\",\"message\":{\"id\":\"msg_01\",\"role\":\"assistant\",\"model\":\"claude-opus-5-6\",\"usage\":{\"input_tokens\":2000,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":40000,\"output_tokens\":90},\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_01repl\",\"name\":\"REPL\",\"input\":{\"code\":\"await Edit({file_path:'/repo/src/client.rs',old_string:'retry()',new_string:'wait()'})\",\"description\":\"Edit the client\"}}]}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "[tool_use:REPL] {\"code\":\"await Edit({file_path:'/repo/src/client.rs',old_string:'retry()',new_string:'wait()'})\",\"description\":\"Edit the client\"}",
+        "is_compaction_boundary": false,
+        "model": "claude-opus-5-6",
+        "payload": {
+          "text": "[tool_use:REPL] {\"code\":\"await Edit({file_path:'/repo/src/client.rs',old_string:'retry()',new_string:'wait()'})\",\"description\":\"Edit the client\"}"
+        },
+        "provenance": "assistant",
+        "tool_name": "REPL",
+        "usage": {
+          "reply": "msg_01",
+          "tokens": {
+            "cache_read_tokens": 40000,
+            "cache_write_tokens": 0,
+            "context_tokens": 42000,
+            "input_tokens": 2000,
+            "output_tokens": 90
+          }
+        }
+      }
+    },
+    {
+      "input": "{\"type\":\"user\",\"uuid\":\"u1\",\"sessionId\":\"sess-repl\",\"timestamp\":\"2026-12-20T17:16:57Z\",\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"toolu_01repl\",\"type\":\"tool_result\",\"content\":\"ok\",\"is_error\":false}]},\"toolUseResult\":{\"code\":\"...\",\"result\":\"ok\",\"stdout\":\"\",\"stderr\":\"\",\"toolsUsed\":[\"Edit\"]},\"hiddenToolUseIds\":[\"toolu_01repl\"]}",
+      "output": {
+        "confirmations": [
+          [
+            "toolu_01repl",
+            false
+          ]
+        ],
+        "context_window": null,
+        "effects": [],
+        "indexed": "ok",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "ok"
+        },
+        "provenance": "tool_result",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"assistant\",\"uuid\":\"a3\",\"sessionId\":\"sess-repl\",\"timestamp\":\"2026-12-20T17:16:57Z\",\"message\":{\"id\":\"f265b1d7-0000-4000-8000-000000000001\",\"role\":\"assistant\",\"model\":\"<synthetic>\",\"usage\":{\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":0},\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_inner_edit\",\"name\":\"Edit\",\"input\":{\"file_path\":\"/repo/src/client.rs\",\"old_string\":\"retry()\",\"new_string\":\"wait()\"}}]},\"isVirtual\":true}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [
+          [
+            "toolu_inner_edit",
+            {
+              "kind": "edit",
+              "path": "/repo/src/client.rs",
+              "status": "attempted"
+            }
+          ]
+        ],
+        "indexed": "[tool_use:Edit] {\"file_path\":\"/repo/src/client.rs\",\"new_string\":\"wait()\",\"old_string\":\"retry()\"}",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "[tool_use:Edit] {\"file_path\":\"/repo/src/client.rs\",\"new_string\":\"wait()\",\"old_string\":\"retry()\"}"
+        },
+        "provenance": "assistant",
+        "tool_name": "Edit",
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"user\",\"uuid\":\"u2\",\"sessionId\":\"sess-repl\",\"timestamp\":\"2026-12-20T17:16:57Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_inner_edit\",\"content\":\"\",\"is_error\":false}]},\"turnCompanion\":true,\"isVirtual\":true}",
+      "output": {
+        "confirmations": [
+          [
+            "toolu_inner_edit",
+            false
+          ]
+        ],
+        "context_window": null,
+        "effects": [],
+        "indexed": "",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": ""
+        },
+        "provenance": "tool_result",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"user\",\"uuid\":\"u1\",\"sessionId\":\"sess-demo-1\",\"timestamp\":\"2026-12-16T01:00:00Z\",\"origin\":{\"kind\":\"human\"},\"message\":{\"role\":\"user\",\"content\":\"Check auth token refresh in src/auth/token.rs\"}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "Check auth token refresh in src/auth/token.rs",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "Check auth token refresh in src/auth/token.rs"
+        },
+        "provenance": "human",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"assistant\",\"uuid\":\"a1\",\"sessionId\":\"sess-demo-1\",\"timestamp\":\"2026-12-16T01:00:03Z\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":1200,\"cache_creation_input_tokens\":18000,\"cache_read_input_tokens\":0,\"output_tokens\":240},\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_01read\",\"name\":\"Read\",\"input\":{\"file_path\":\"src/auth/token.rs\"}}]}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [
+          [
+            "toolu_01read",
+            {
+              "kind": "read",
+              "path": "src/auth/token.rs",
+              "status": "attempted"
+            }
+          ]
+        ],
+        "indexed": "[tool_use:Read] {\"file_path\":\"src/auth/token.rs\"}",
+        "is_compaction_boundary": false,
+        "model": "claude-opus-5-5",
+        "payload": {
+          "text": "[tool_use:Read] {\"file_path\":\"src/auth/token.rs\"}"
+        },
+        "provenance": "assistant",
+        "tool_name": "Read",
+        "usage": {
+          "reply": "a1",
+          "tokens": {
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 18000,
+            "context_tokens": 19200,
+            "input_tokens": 1200,
+            "output_tokens": 240
+          }
+        }
+      }
+    },
+    {
+      "input": "{\"type\":\"user\",\"uuid\":\"u2\",\"sessionId\":\"sess-demo-1\",\"timestamp\":\"2026-12-16T01:00:04Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_01read\",\"content\":\"fn refresh() { /* BEARER_FAKE_SECRET_1234567890 */ }\"}]}}",
+      "output": {
+        "confirmations": [
+          [
+            "toolu_01read",
+            false
+          ]
+        ],
+        "context_window": null,
+        "effects": [],
+        "indexed": "fn refresh() { /* BEARER_FAKE_SECRET_1234567890 */ }",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "fn refresh() { /* BEARER_FAKE_SECRET_1234567890 */ }"
+        },
+        "provenance": "tool_result",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"system\",\"uuid\":\"s1\",\"sessionId\":\"sess-demo-1\",\"timestamp\":\"2026-12-16T01:05:00Z\",\"subtype\":\"compact_boundary\",\"compactMetadata\":{\"trigger\":\"auto\",\"preTokens\":142000},\"content\":\"Conversation compacted\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "Conversation compacted",
+        "is_compaction_boundary": true,
+        "model": null,
+        "payload": {
+          "text": "Conversation compacted"
+        },
+        "provenance": "compact_summary",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"user\",\"uuid\":\"u3\",\"sessionId\":\"sess-demo-1\",\"timestamp\":\"2026-12-16T01:05:01Z\",\"isCompactSummary\":true,\"message\":{\"role\":\"user\",\"content\":\"Compacted summary of earlier auth work.\"}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "Compacted summary of earlier auth work.",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "Compacted summary of earlier auth work."
+        },
+        "provenance": "compact_summary",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"user\",\"uuid\":\"u4\",\"sessionId\":\"sess-demo-1\",\"timestamp\":\"2026-12-16T01:06:00Z\",\"origin\":{\"kind\":\"peer\"},\"message\":{\"role\":\"user\",\"content\":\"[from @reviewer] looks good\"}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "[from @reviewer] looks good",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "[from @reviewer] looks good"
+        },
+        "provenance": "peer",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"data-flow-records\",\"sessionId\":\"sess-demo-1\",\"records\":[]}",
+      "output": null
+    },
+    {
+      "input": "{\"cwd\":\"/home/me/repo\",\"message\":{\"content\":[{\"id\":\"t1\",\"input\":{\"command\":\"cat > src/a.rs <<'EOF'\\nfn a() {}\\nEOF\"},\"name\":\"Bash\",\"type\":\"tool_use\"}]},\"type\":\"assistant\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [
+          [
+            "t1",
+            {
+              "kind": "exec",
+              "status": "attempted",
+              "summary": "cat > src/a.rs <<'EOF'\nfn a() {}\nEOF"
+            }
+          ],
+          [
+            "t1",
+            {
+              "kind": "edit",
+              "path": "/home/me/repo/src/a.rs",
+              "status": "attempted"
+            }
+          ]
+        ],
+        "indexed": "[tool_use:Bash] {\"command\":\"cat > src/a.rs <<'EOF'\\nfn a() {}\\nEOF\"}",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "[tool_use:Bash] {\"command\":\"cat > src/a.rs <<'EOF'\\nfn a() {}\\nEOF\"}"
+        },
+        "provenance": "assistant",
+        "tool_name": "Bash",
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"cwd\":\"/home/me/repo\",\"message\":{\"content\":[{\"id\":\"t1\",\"input\":{\"command\":\"jq . a.json | tee -a b.json c.json | head\"},\"name\":\"Bash\",\"type\":\"tool_use\"}]},\"type\":\"assistant\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [
+          [
+            "t1",
+            {
+              "kind": "exec",
+              "status": "attempted",
+              "summary": "jq . a.json | tee -a b.json c.json | head"
+            }
+          ],
+          [
+            "t1",
+            {
+              "kind": "edit",
+              "path": "/home/me/repo/b.json",
+              "status": "attempted"
+            }
+          ],
+          [
+            "t1",
+            {
+              "kind": "edit",
+              "path": "/home/me/repo/c.json",
+              "status": "attempted"
+            }
+          ]
+        ],
+        "indexed": "[tool_use:Bash] {\"command\":\"jq . a.json | tee -a b.json c.json | head\"}",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "[tool_use:Bash] {\"command\":\"jq . a.json | tee -a b.json c.json | head\"}"
+        },
+        "provenance": "assistant",
+        "tool_name": "Bash",
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"cwd\":\"/home/me/repo\",\"message\":{\"content\":[{\"id\":\"t1\",\"input\":{\"command\":\"sed -i.bak -e 's/a/b/' x.rs y.rs\"},\"name\":\"Bash\",\"type\":\"tool_use\"}]},\"type\":\"assistant\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [
+          [
+            "t1",
+            {
+              "kind": "exec",
+              "status": "attempted",
+              "summary": "sed -i.bak -e 's/a/b/' x.rs y.rs"
+            }
+          ],
+          [
+            "t1",
+            {
+              "kind": "edit",
+              "path": "/home/me/repo/x.rs",
+              "status": "attempted"
+            }
+          ],
+          [
+            "t1",
+            {
+              "kind": "edit",
+              "path": "/home/me/repo/y.rs",
+              "status": "attempted"
+            }
+          ]
+        ],
+        "indexed": "[tool_use:Bash] {\"command\":\"sed -i.bak -e 's/a/b/' x.rs y.rs\"}",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "[tool_use:Bash] {\"command\":\"sed -i.bak -e 's/a/b/' x.rs y.rs\"}"
+        },
+        "provenance": "assistant",
+        "tool_name": "Bash",
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"cwd\":\"/home/me/repo\",\"message\":{\"content\":[{\"id\":\"t1\",\"input\":{\"command\":\"cp a.rs /tmp/b.rs && mv -f x.md y.md docs/\"},\"name\":\"Bash\",\"type\":\"tool_use\"}]},\"type\":\"assistant\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [
+          [
+            "t1",
+            {
+              "kind": "exec",
+              "status": "attempted",
+              "summary": "cp a.rs /tmp/b.rs && mv -f x.md y.md docs/"
+            }
+          ],
+          [
+            "t1",
+            {
+              "kind": "edit",
+              "path": "/home/me/repo/docs/x.md",
+              "status": "attempted"
+            }
+          ],
+          [
+            "t1",
+            {
+              "kind": "edit",
+              "path": "/home/me/repo/docs/y.md",
+              "status": "attempted"
+            }
+          ],
+          [
+            "t1",
+            {
+              "kind": "edit",
+              "path": "/tmp/b.rs",
+              "status": "attempted"
+            }
+          ]
+        ],
+        "indexed": "[tool_use:Bash] {\"command\":\"cp a.rs /tmp/b.rs && mv -f x.md y.md docs/\"}",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "[tool_use:Bash] {\"command\":\"cp a.rs /tmp/b.rs && mv -f x.md y.md docs/\"}"
+        },
+        "provenance": "assistant",
+        "tool_name": "Bash",
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"cwd\":\"/home/me/repo\",\"message\":{\"content\":[{\"id\":\"t1\",\"input\":{\"command\":\"cd ~/other && D=/tmp/x; echo x > \\\"$D/a.txt\\\"\"},\"name\":\"Bash\",\"type\":\"tool_use\"}]},\"type\":\"assistant\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [
+          [
+            "t1",
+            {
+              "kind": "exec",
+              "status": "attempted",
+              "summary": "cd ~/other && D=/tmp/x; echo x > \"$D/a.txt\""
+            }
+          ],
+          [
+            "t1",
+            {
+              "kind": "edit",
+              "path": "/tmp/x/a.txt",
+              "status": "attempted"
+            }
+          ]
+        ],
+        "indexed": "[tool_use:Bash] {\"command\":\"cd ~/other && D=/tmp/x; echo x > \\\"$D/a.txt\\\"\"}",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "[tool_use:Bash] {\"command\":\"cd ~/other && D=/tmp/x; echo x > \\\"$D/a.txt\\\"\"}"
+        },
+        "provenance": "assistant",
+        "tool_name": "Bash",
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"cwd\":\"/home/me/repo\",\"message\":{\"content\":[{\"id\":\"t1\",\"input\":{\"command\":\"python3 - <<'EOF'\\nfrom pathlib import Path\\nPath('a.py').write_text('x')\\nEOF\"},\"name\":\"Bash\",\"type\":\"tool_use\"}]},\"type\":\"assistant\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [
+          [
+            "t1",
+            {
+              "kind": "exec",
+              "status": "attempted",
+              "summary": "python3 - <<'EOF'\nfrom pathlib import Path\nPath('a.py').write_text('x')\nEOF"
+            }
+          ],
+          [
+            "t1",
+            {
+              "kind": "edit",
+              "path": "/home/me/repo/a.py",
+              "status": "attempted"
+            }
+          ]
+        ],
+        "indexed": "[tool_use:Bash] {\"command\":\"python3 - <<'EOF'\\nfrom pathlib import Path\\nPath('a.py').write_text('x')\\nEOF\"}",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "[tool_use:Bash] {\"command\":\"python3 - <<'EOF'\\nfrom pathlib import Path\\nPath('a.py').write_text('x')\\nEOF\"}"
+        },
+        "provenance": "assistant",
+        "tool_name": "Bash",
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"cwd\":\"/home/me/repo\",\"message\":{\"content\":[{\"id\":\"t1\",\"input\":{\"command\":\"cargo test 2>&1 | tee test.log\"},\"name\":\"Bash\",\"type\":\"tool_use\"}]},\"type\":\"assistant\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [
+          [
+            "t1",
+            {
+              "kind": "exec",
+              "status": "attempted",
+              "summary": "cargo test 2>&1 | tee test.log"
+            }
+          ]
+        ],
+        "indexed": "[tool_use:Bash] {\"command\":\"cargo test 2>&1 | tee test.log\"}",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "[tool_use:Bash] {\"command\":\"cargo test 2>&1 | tee test.log\"}"
+        },
+        "provenance": "assistant",
+        "tool_name": "Bash",
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"cwd\":\"/home/me/repo\",\"message\":{\"content\":[{\"id\":\"t1\",\"input\":{\"command\":\"make || echo failed > a.txt\"},\"name\":\"Bash\",\"type\":\"tool_use\"}]},\"type\":\"assistant\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [
+          [
+            "t1",
+            {
+              "kind": "exec",
+              "status": "attempted",
+              "summary": "make || echo failed > a.txt"
+            }
+          ]
+        ],
+        "indexed": "[tool_use:Bash] {\"command\":\"make || echo failed > a.txt\"}",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "[tool_use:Bash] {\"command\":\"make || echo failed > a.txt\"}"
+        },
+        "provenance": "assistant",
+        "tool_name": "Bash",
+        "usage": null
+      }
+    }
+  ]
+}

@@ -1,7 +1,11 @@
 //! SQLite archive storage (`registry.db` + per-session `sessions/<key>.db`),
 //! single redacted `SourceReader` path, and contentless word + trigram FTS5 indexes.
 
-#![deny(clippy::print_stdout, reason = "`ctxctl mcp` and the hooks answer on stdout")]
+#![deny(
+    clippy::print_stderr,
+    clippy::print_stdout,
+    reason = "the frontend decides what to print; `ctxctl mcp` and the hooks answer on stdout"
+)]
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
@@ -104,6 +108,7 @@ impl ArchiveStore {
             let _ = OpenOptions::new().create(true).write(true).truncate(false).open(path)?;
         }
         set_file_0600(path)?;
+        #[expect(clippy::disallowed_methods, reason = "this is `open_conn`")]
         let conn = Connection::open(path)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         switch_to_wal(&conn)?;
@@ -1450,6 +1455,10 @@ fn unlink_sqlite_files(db_path: &Path) -> Result<(), StoreError> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the tests change an archive behind the store's back"
+)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -1564,6 +1573,22 @@ mod tests {
                 status: EffectStatus::Confirmed,
             }]
         );
+    }
+
+    #[test]
+    fn the_archive_keeps_no_copy_of_what_was_said() {
+        let said = "seven purple walruses juggle quietly";
+        let tmp = TempDir::new().unwrap();
+        let (store, key) = ingested(&tmp, "session", &prompt_row(said));
+        assert_eq!(search(&store, &key, &query("walruses", SearchMode::Fts)).len(), 1);
+
+        let files = [&store.state_dir, &store.sessions_dir].map(|dir| fs::read_dir(dir).unwrap());
+        for file in files.into_iter().flatten().map(|entry| entry.unwrap().path()) {
+            if file.is_file() {
+                let text = String::from_utf8_lossy(&fs::read(&file).unwrap()).into_owned();
+                assert!(!text.contains(said), "{}", file.display());
+            }
+        }
     }
 
     #[test]

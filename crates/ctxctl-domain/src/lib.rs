@@ -1,4 +1,8 @@
-#![deny(clippy::print_stdout, reason = "`ctxctl mcp` and the hooks answer on stdout")]
+#![deny(
+    clippy::print_stderr,
+    clippy::print_stdout,
+    reason = "the frontend decides what to print; `ctxctl mcp` and the hooks answer on stdout"
+)]
 
 pub mod archive;
 pub mod checkpoint;

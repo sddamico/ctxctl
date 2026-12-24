@@ -1,6 +1,10 @@
 //! Application use cases and port orchestration (`Ingest`, `Search`, `Read`, `Inspect`, `BindCall`).
 
-#![deny(clippy::print_stdout, reason = "`ctxctl mcp` and the hooks answer on stdout")]
+#![deny(
+    clippy::print_stderr,
+    clippy::print_stdout,
+    reason = "the frontend decides what to print; `ctxctl mcp` and the hooks answer on stdout"
+)]
 
 pub mod config;
 mod context_limits;
@@ -670,6 +674,39 @@ mod tests {
                 status: EffectStatus::Attempted
             }]
         );
+    }
+
+    #[test]
+    fn a_long_session_s_files_fit_in_what_a_hook_may_print() {
+        let tmp = TempDir::new().unwrap();
+        let app = make_app(&tmp, 1_700_000_000);
+        let transcript = tmp.path().join("s1.jsonl");
+        let rows = ["Edit", "Read"].map(|tool| {
+            let calls = (0..400).map(|n| {
+                json!({"type": "tool_use", "id": format!("{tool}{n}"), "name": tool,
+                    "input": {"file_path": format!("/repo/crates/some-crate/src/module/{tool}_{n}.rs")}})
+            });
+            let content: Vec<_> = calls.collect();
+            format!(
+                "{}\n",
+                json!({"type": "assistant", "message": {"role": "assistant", "content": content}})
+            )
+        });
+        fs::write(&transcript, rows.concat()).unwrap();
+        let key = SessionKey::Claude {
+            session_id: "s1".into(),
+            agent_id: None,
+        };
+
+        let message = app
+            .format_post_compact_context(&key, &transcript, Some(tmp.path()))
+            .unwrap();
+        assert!(
+            message.contains("Edit_399.rs") && message.contains("Read_399.rs"),
+            "{message}"
+        );
+        // Past this, Claude Code and Codex show the agent only a preview.
+        assert!(message.len() < 10_000, "{}", message.len());
     }
 
     #[test]

@@ -183,7 +183,9 @@ fn handle_codex(app: &CtxApp, event: CodexHookEvent, input: &Value) -> Value {
 fn handle_agy(app: &CtxApp, event: AgyHookEvent, input: &Value) -> Value {
     match event {
         AgyHookEvent::PreInvocation => {
-            if env::var("CTXCTL_AGY_METER").as_deref() == Ok("0") {
+            #[expect(clippy::disallowed_methods, reason = "`AppConfig` has no setting for this variable")]
+            let turned_off = env::var("CTXCTL_AGY_METER").as_deref() == Ok("0");
+            if turned_off {
                 return json!({});
             }
             if required(input, "invocationNum", Value::as_u64) != Some(0) {
@@ -192,6 +194,10 @@ fn handle_agy(app: &CtxApp, event: AgyHookEvent, input: &Value) -> Value {
             let Some(conv_id) = required(input, "conversationId", Value::as_str) else {
                 return json!({});
             };
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "`ctxctl-app` has no use case that finds a hook's transcript"
+            )]
             let full_from_artifacts = input
                 .get("artifactDirectoryPath")
                 .and_then(Value::as_str)
@@ -235,6 +241,10 @@ fn succeeded<T>(action: &str, result: Result<T, impl Display>) -> Option<T> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the tests write the transcripts that the hooks read"
+)]
 mod tests {
     use super::*;
     use ctxctl_app::AppConfig;

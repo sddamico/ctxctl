@@ -51,6 +51,10 @@ impl ContextLimits {
     /// the environment, and ignores it in a settings file.
     const LEAST_CLAUDE_COMPACT: u64 = 100_000;
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "`AppConfig::from_env` calls this to read the harnesses' own variables"
+    )]
     pub(crate) fn load(claude_config_dir: &Path, codex_home: &Path) -> Self {
         let var = |name| env::var(name).ok();
         let is_on = |name| var(name).is_some_and(|v| !matches!(v.trim(), "" | "0" | "false"));

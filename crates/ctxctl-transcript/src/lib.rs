@@ -1,7 +1,11 @@
 //! Pure per-harness transcript parsers emitting normalized `ctxctl-domain` events and `ToolEffect`s.
 //! Hook I/O and filesystem storage do not belong here.
 
-#![deny(clippy::print_stdout, reason = "`ctxctl mcp` and the hooks answer on stdout")]
+#![deny(
+    clippy::print_stderr,
+    clippy::print_stdout,
+    reason = "the frontend decides what to print; `ctxctl mcp` and the hooks answer on stdout"
+)]
 
 mod agy;
 mod claude;

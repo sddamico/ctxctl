@@ -1,5 +1,9 @@
 # Glossary
 
+**Frontend**: `crates/ctxctl`, which turns CLI, MCP and hook input into calls to the backend, and results into text, JSON and exit codes.
+
+**Backend**: `ctxctl-app` and the crates below it. `CtxApp`'s use cases are the only way in.
+
 **Session**: one live conversation stream in a harness, identified by a `SessionKey` (`(session_id, optional agent_id)` on Claude Code, `thread_id` on Codex, `conversation_id` on Antigravity `agy`). Subagents are distinct sessions, each with its own transcript and archive database.
 
 **Source Event**: an immutable, ordered record (`EventSeq(u64)`) parsed from a harness transcript carrying `Provenance`, `EventPayload`, and optional normalized `ToolEffect`s.

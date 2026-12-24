@@ -1,9 +1,10 @@
-//! Runs `ctxctl hook` the way a harness does, and checks its exit code, answer and stderr.
+//! Runs `ctxctl` the way a harness does, and checks its exit code, answer and stderr.
 
 #![expect(clippy::unwrap_used, reason = "a panic is how a test fails")]
+#![expect(clippy::disallowed_methods, reason = "the tests write files and run the binary")]
 
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
@@ -69,6 +70,36 @@ fn a_hook_reports_input_it_cannot_use_and_lets_the_harness_carry_on() {
     ] {
         let stderr = complaint(tmp.path(), hook, input.to_string().as_bytes());
         assert_eq!(stderr, format!("ctxctl: the hook's input has no usable `{field}`\n"));
+    }
+}
+
+/// Claude Code waits for the server when a session starts, so indexing waits for the first tool call.
+#[test]
+fn an_mcp_server_indexes_nothing_until_a_tool_is_called() {
+    let tmp = TempDir::new().unwrap();
+    let transcript = tmp.path().join("s1.jsonl");
+    fs::write(&transcript, include_str!("../../../tests/fixtures/claude_sample.jsonl")).unwrap();
+    let bind = json!({"session_id": "s1", "transcript_path": transcript, "tool_use_id": "toolu_1"});
+    complaint(tmp.path(), ["claude", "pre-tool-use"], bind.to_string().as_bytes());
+
+    let start = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"});
+    let list = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"});
+    let call = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+        "name": "context_inspect", "arguments": {}, "_meta": {"claudecode/toolUseId": "toolu_1"}}});
+    for (requests, archives) in [
+        (format!("{start}\n{list}\n"), 0),
+        (format!("{start}\n{list}\n{call}\n"), 1),
+    ] {
+        let out = ctxctl(tmp.path(), &["mcp"], requests.as_bytes());
+        assert_eq!(out.stdout.lines().count(), requests.lines().count());
+        let indexed = fs::read_dir(tmp.path().join("sessions")).unwrap();
+        let is_archive = |name: &std::ffi::OsStr| name.to_string_lossy().ends_with(".db");
+        assert_eq!(
+            indexed
+                .filter(|file| is_archive(&file.as_ref().unwrap().file_name()))
+                .count(),
+            archives
+        );
     }
 }
 

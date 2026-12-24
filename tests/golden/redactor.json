@@ -1,0 +1,153 @@
+{
+  "version": 7,
+  "cases": [
+    {
+      "input": "use sk-ant-fakefakefakefake.",
+      "output": "use [REDACTED]"
+    },
+    {
+      "input": "use sk-proj-fakefakefakefake.",
+      "output": "use [REDACTED]"
+    },
+    {
+      "input": "use sk-fakefakefakefake.",
+      "output": "use [REDACTED]"
+    },
+    {
+      "input": "use ghp_fakefakefakefake.",
+      "output": "use [REDACTED]"
+    },
+    {
+      "input": "use gho_fakefakefakefake.",
+      "output": "use [REDACTED]"
+    },
+    {
+      "input": "use ghr_fakefakefakefake.",
+      "output": "use [REDACTED]"
+    },
+    {
+      "input": "use ghs_fakefakefakefake.",
+      "output": "use [REDACTED]"
+    },
+    {
+      "input": "use ghu_fakefakefakefake.",
+      "output": "use [REDACTED]"
+    },
+    {
+      "input": "use github_pat_fakefakefakefake.",
+      "output": "use [REDACTED]"
+    },
+    {
+      "input": "use glpat-fakefakefakefake.",
+      "output": "use [REDACTED]"
+    },
+    {
+      "input": "use AKIAfakefakefakefake.",
+      "output": "use [REDACTED]"
+    },
+    {
+      "input": "use ASIAfakefakefakefake.",
+      "output": "use [REDACTED]"
+    },
+    {
+      "input": "use AIzafakefakefakefake.",
+      "output": "use [REDACTED]"
+    },
+    {
+      "input": "use xapp-fakefakefakefake.",
+      "output": "use [REDACTED]"
+    },
+    {
+      "input": "use xoxb-fakefakefakefake.",
+      "output": "use [REDACTED]"
+    },
+    {
+      "input": "use xoxp-fakefakefakefake.",
+      "output": "use [REDACTED]"
+    },
+    {
+      "input": "use xoxa-fakefakefakefake.",
+      "output": "use [REDACTED]"
+    },
+    {
+      "input": "use xoxr-fakefakefakefake.",
+      "output": "use [REDACTED]"
+    },
+    {
+      "input": "use xoxs-fakefakefakefake.",
+      "output": "use [REDACTED]"
+    },
+    {
+      "input": "use BEARER_fakefakefakefake.",
+      "output": "use [REDACTED]"
+    },
+    {
+      "input": "a\n-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----\nb",
+      "output": "a\n[REDACTED]\nb"
+    },
+    {
+      "input": "1\t-----BEGIN PRIVATE KEY-----\n2\tMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEA\n3\tcut",
+      "output": "1\t[REDACTED]\n3\tcut"
+    },
+    {
+      "input": "Authorization: Bearer hunter2hunter2",
+      "output": "Authorization: Bearer [REDACTED]"
+    },
+    {
+      "input": "Bearer of bad news",
+      "output": "Bearer of bad news"
+    },
+    {
+      "input": "Authorization: Basic c2FtOmh1bnRlcjJodW50ZXIy",
+      "output": "Authorization: Basic [REDACTED]"
+    },
+    {
+      "input": "AUTH='Basic c2FtOnBhc3M='",
+      "output": "AUTH='Basic [REDACTED]'"
+    },
+    {
+      "input": "Authorization: Basic authentication is off",
+      "output": "Authorization: Basic authentication is off"
+    },
+    {
+      "input": "postgres://sam:pw@db:5432/app",
+      "output": "postgres://sam:[REDACTED]@db:5432/app"
+    },
+    {
+      "input": "http://localhost:3000/@me",
+      "output": "http://localhost:3000/@me"
+    },
+    {
+      "input": "password='correct horse' api_key: hunter2hunter2, x-api-key=short",
+      "output": "password='[REDACTED]' api_key: [REDACTED], x-api-key=short"
+    },
+    {
+      "input": "AWS_SECRET_ACCESS_KEY=hunter2hunter2 PGPASSWORD=hunter2hunter2 MYSQL_PWD=hunter2hunter2",
+      "output": "AWS_SECRET_ACCESS_KEY=[REDACTED] PGPASSWORD=[REDACTED] MYSQL_PWD=[REDACTED]"
+    },
+    {
+      "input": "token: \"client_secret\": \"hunter2hunter2\"",
+      "output": "token: \"client_secret\": \"[REDACTED]\""
+    },
+    {
+      "input": "password=x&token: hunter2hunter2",
+      "output": "password=x&token: [REDACTED]"
+    },
+    {
+      "input": "TOKEN=$TOKEN PWD=/home/sam/project secret=[a]",
+      "output": "TOKEN=$TOKEN PWD=/home/sam/project secret=[a]"
+    },
+    {
+      "input": "{\"content\":\"USER=sam\\npassword=hunter2hunter2\\nPORT=80\"}",
+      "output": "{\"content\":\"USER=sam\\npassword=[REDACTED]\\nPORT=80\"}"
+    },
+    {
+      "input": "{\"content\":\"{\\\"password\\\": \\\"hunter2\\\\\\\"hunter2\\\", \\\"user\\\": \\\"sam\\\"}\"}",
+      "output": "{\"content\":\"{\\\"password\\\": \\\"[REDACTED]\\\", \\\"user\\\": \\\"sam\\\"}\"}"
+    },
+    {
+      "input": "src/auth/token.rs:88 reads the token from the keychain",
+      "output": "src/auth/token.rs:88 reads the token from the keychain"
+    }
+  ]
+}

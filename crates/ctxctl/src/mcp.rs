@@ -281,6 +281,10 @@ fn tool_error(msg: String) -> Value {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the tests write the transcripts that the tools read"
+)]
 mod tests {
     use super::*;
     use ctxctl_app::AppConfig;

@@ -17,6 +17,7 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
+    #[expect(clippy::disallowed_methods, reason = "this is where the environment is read")]
     pub fn from_env() -> Self {
         let home = env::var_os("HOME")
             .map(PathBuf::from)

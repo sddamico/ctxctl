@@ -12,6 +12,10 @@
     clippy::unwrap_used,
     reason = "a panic is how a test fails"
 )]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests set up a machine and run the harnesses on it"
+)]
 
 mod agy;
 mod claude;

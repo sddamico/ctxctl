@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 /// Bump whenever redaction rules change so `ctxctl-store` invalidates stale cursors and reindexes.
 pub const REDACTOR_VERSION: u32 = 7;
@@ -12,7 +12,7 @@ const ESCAPED_WHITESPACE: [&str; 3] = ["\\n", "\\r", "\\t"];
 const BETWEEN_NAME_AND_SEPARATOR: [char; 5] = [' ', '\t', '"', '\'', '\\'];
 
 /// Canonical redacted text. All indexing, previews, reads, and quotes operate on this type.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RedactedText(String);
 
 impl RedactedText {

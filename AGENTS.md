@@ -6,7 +6,7 @@ Read [GLOSSARY.md](GLOSSARY.md) before introducing or renaming a domain concept,
 
 ## Workspace layering
 
-Cargo enforces the direction of these dependencies:
+`xtask`'s `layers` test enforces these dependencies:
 
 ```text
 ctxctl-domain       Pure types, Provenance, ArtifactTrail fold, redaction, checkpoint builder,
@@ -30,6 +30,24 @@ ctxctl       ctxctl-eval
 
 `xtask` generates `.claude-plugin/marketplace.json` and everything under `plugin/`. Change the generator, never its output, then run `cargo run -p xtask -- plugins`.
 
+## Frontend and backend
+
+`crates/ctxctl` is the frontend. `ctxctl-app` is the backend's only entry, and `ctxctl-eval` and `xtask` call it the same way.
+
+- **The frontend parses, calls and renders**: a CLI command, MCP tool or hook turns its input (argv, JSON-RPC, `_meta`, hook stdin) into a typed request, calls one `CtxApp` use case, and turns the result or error into text, JSON, a hook envelope or an exit code. It holds no rules and computes no figures
+- **The frontend does no I/O of its own**: no files, env vars, processes, network, SQLite or transcripts. It reads argv and stdin, writes stdout and stderr, and sets the exit code
+- **The backend takes and returns types**: a use case takes a typed request and returns a typed result or a sealed error, with one case per outcome the caller handles. It knows nothing of argv, JSON-RPC, hook envelopes, stdout, stderr or wording
+- **A use case owns its sequence**: when one event needs several steps (index, capture the workspace, list the trail), the backend runs them. A handler that calls two use cases is missing one
+- **`ctxctl-eval` and `xtask` never reach below `ctxctl-app`**: the one exception is `xtask compare`, which reads the SQLite files of two builds because the old build's schema can't be linked
+
+Three checks enforce this. Code that broke a rule before its check existed is marked, and the mark fails once it isn't needed, so the checks only tighten. A change that needs an exception changes the check in the same commit and says why.
+
+- **Dependencies**: `LAYERS` in `xtask/src/layers.rs` lists every package that each crate and its tests may use, and the crossings still to remove. A new crate or dependency fails `cargo test` until it has an entry
+- **I/O**: the same table says what each crate may not do. `cargo run -p xtask -- layers` turns that into the crate's `clippy.toml`, with every function in std that would do it, taken from the pinned toolchain. Run it after changing the table, the root `clippy.toml` or the toolchain. Existing uses have an `#[expect(clippy::disallowed_methods)]`
+- **Printing**: the backend crates deny `clippy::print_stdout` and `clippy::print_stderr`
+
+Review has to catch the rest: wording or untyped JSON in the backend, and a rule or a second use case in a handler.
+
 ## Architectural rules
 
 - **Keep `ctxctl-domain` pure**: no SQLite, filesystem, env var, system clock, HTTP or harness dependencies. Pass `Clock`, `ModelCatalog` and `PolicyLimits` in
@@ -43,10 +61,29 @@ ctxctl       ctxctl-eval
 - **One SQLite file per session**: `registry.db` holds metadata and bindings; each session gets `sessions/<key>.db` (`0600`, in a `0700` state dir), so queries can't cross sessions and `purge` deletes the file
 - **Ingest in one write transaction**: hooks and MCP calls can ingest the same session at once. `ingest_session` takes the write lock before it reads the checkpoint, and a rebuild erases the old archive's text inside that transaction, so one that stops partway leaves the old archive to rebuild again
 - **Fast MCP startup**: `ctxctl mcp` never ingests on startup, because Claude Code's `alwaysLoad: true` puts it on the session startup path
-- **Raise `parser_version` when a parser changes, and `REDACTOR_VERSION` when a redaction rule does**: archives indexed by the old one are then rebuilt on their next use
+- **Raise `parser_version` when a parser changes, and `REDACTOR_VERSION` when a redaction rule does**: archives indexed by the old one are then rebuilt on their next use. `crates/ctxctl-store/tests/versions.rs` fails until you do. Then record the new results with `UPDATE_GOLDEN=1 cargo test -p ctxctl-store --test versions`
 - **Bound tool output**: a long session's trail ran to 386 KB before it was capped. Keep edits and creates ahead of reads and execs, drop the earliest first, and report what was omitted. `PolicyLimits::tool_result_max_bytes` is what each harness shows inline, and `InspectReport::fit_trail` keeps the trail's whole result within it
 - **Keep hook output under 10,000 bytes**: past that, Claude Code and Codex save it to a file and show the agent only a preview. `PolicyLimits::post_compact_max_bytes` covers the whole post-compaction message
 - **MCP tools stay read-only**: keep their `readOnlyHint` annotations, or Codex asks for approval on every call
+
+What fails when a rule is broken:
+
+| Rule | Check |
+|---|---|
+| `ctxctl-domain` is pure, no cycles | `layers`; the crate's `clippy.toml` |
+| Bind per call | clippy denies env vars and the working directory to code without an `#[expect]`; `interleaved_mcp_calls_across_harnesses_and_teammates_stay_strictly_isolated` |
+| One redacted text path | only a `Redactor` can make a `RedactedText`; clippy denies `parse_line` in `ctxctl-app` and `ctxctl`; the planted-secret property tests |
+| No second copy | `the_archive_keeps_no_copy_of_what_was_said` |
+| Trail and workspace stay apart | review |
+| Only `Human` is quoted | `everything_said_in_a_session_is_archived_under_who_said_it`, `only_what_the_human_said_is_quoted` |
+| Archived text is framed | `mcp_wraps_all_retrieved_text_and_previews_as_untrusted` |
+| One SQLite file per session | clippy denies `Connection::open` outside `open_conn`; `only_its_owner_can_open_the_archive` |
+| One write transaction | clippy denies `transaction` and `unchecked_transaction`; `overlapping_ingests_index_every_row_once` |
+| Fast MCP startup | `an_mcp_server_indexes_nothing_until_a_tool_is_called` |
+| Raise the versions | `versions.rs` |
+| Bounded tool output | `a_trail_cut_to_a_byte_budget_keeps_the_latest_changes_and_counts_the_rest`; for anything but the trail, review |
+| Hook output under 10,000 bytes | `a_long_session_s_files_fit_in_what_a_hook_may_print` |
+| MCP tools are read-only | `all_mcp_tools_declare_read_only_annotations` |
 
 ## Lints
 
@@ -54,8 +91,9 @@ The root `Cargo.toml` denies the clippy lints that catch bugs: panics, lossy cas
 
 - Fix what a lint flags. If the code is right as written, put `#[expect(clippy::..., reason = "...")]` on the smallest scope; `#[allow]` is denied
 - Let rusqlite convert integers (`r.get::<_, u64>(0)`) instead of casting. It reports a value that doesn't fit
-- Take the time from `Clock`. `SystemTime::now` is denied outside `SystemClock`
-- Never print to stdout in the library crates or `mcp.rs`. It carries the MCP protocol and the hooks' answers
+- Take the time from `Clock`. `SystemTime::now` and `SystemTime::elapsed` are denied outside `SystemClock`
+- Never print in the library crates, or to stdout in `mcp.rs`. Stdout carries the MCP protocol and the hooks' answers
+- Clippy reads only the nearest `clippy.toml`. Change the root's or `LAYERS`, never a crate's own, then run `cargo run -p xtask -- layers`
 - Hooks report a failure on stderr and still exit 0, even when the archive won't open or the input doesn't parse. `run_hook` returns nothing, so `main` has no failure to pass on. Read a field that the harness always sends with `required`, and any other result with `succeeded`
 
 ## Decisions
@@ -126,6 +164,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p ctxctl --test harness -- --ignored   # needs claude, codex and agy installed
 cargo run -p xtask -- plugins --check
+cargo run -p xtask -- layers           # writes each crate's clippy.toml; cargo test checks them
 cargo run --release -p xtask -- compare <old ctxctl>   # needs local transcripts
 ```
 

@@ -1,0 +1,549 @@
+{
+  "version": 4,
+  "cases": [
+    {
+      "input": "{\"timestamp\":\"2026-12-16T01:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"01a2821e-0000-7000-8000-000000000001\",\"cwd\":\"/repo\"}}",
+      "output": null
+    },
+    {
+      "input": "{\"timestamp\":\"2026-12-16T01:00:01Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"id\":\"msg_01\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"# AGENTS.md instructions for /repo\\n\\n<INSTRUCTIONS>\\nRun cargo test before you finish.\\n</INSTRUCTIONS>\"},{\"type\":\"input_text\",\"text\":\"<environment_context>\\n  <cwd>/repo</cwd>\\n  <shell>zsh</shell>\\n</environment_context>\"}],\"internal_chat_message_metadata_passthrough\":{\"turn_id\":\"01a2821e-0000-7000-8000-0000000000a1\",\"create_time\":1797382801.5,\"content_item_kinds\":[\"agents_md.instructions\",\"environments.environment_context\"],\"content_item_metadata\":[{\"provenance\":{\"type\":\"agents_md\"}},{\"provenance\":{\"type\":\"harness\",\"hook\":false}}]}}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "# AGENTS.md instructions for /repo\n\n<INSTRUCTIONS>\nRun cargo test before you finish.\n</INSTRUCTIONS>\n<environment_context>\n  <cwd>/repo</cwd>\n  <shell>zsh</shell>\n</environment_context>",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "# AGENTS.md instructions for /repo\n\n<INSTRUCTIONS>\nRun cargo test before you finish.\n</INSTRUCTIONS>\n<environment_context>\n  <cwd>/repo</cwd>\n  <shell>zsh</shell>\n</environment_context>"
+        },
+        "provenance": "reminder",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"timestamp\":\"2026-12-16T01:00:01Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"id\":\"msg_02\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Fix retry logic in src/client.rs\"}],\"internal_chat_message_metadata_passthrough\":{\"turn_id\":\"01a2821e-0000-7000-8000-0000000000a1\",\"create_time\":1797382801.5,\"content_item_kinds\":[\"user.text\"],\"content_item_metadata\":[{\"provenance\":{\"type\":\"user\"}}]}}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "Fix retry logic in src/client.rs",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "Fix retry logic in src/client.rs"
+        },
+        "provenance": "human",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"timestamp\":\"2026-12-16T01:00:02Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"read_file\",\"call_id\":\"call_01\",\"arguments\":\"{\\\"path\\\":\\\"src/client.rs\\\"}\"}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "[tool_call:read_file] {\"path\":\"src/client.rs\"}",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "[tool_call:read_file] {\"path\":\"src/client.rs\"}"
+        },
+        "provenance": "assistant",
+        "tool_name": "read_file",
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"timestamp\":\"2026-12-16T01:00:03Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\",\"call_id\":\"call_01\",\"output\":\"pub fn retry() { /* token=sk-demo-0000000000000000 */ }\"}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "pub fn retry() { /* token=sk-demo-0000000000000000 */ }",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "pub fn retry() { /* token=sk-demo-0000000000000000 */ }"
+        },
+        "provenance": "tool_result",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"timestamp\":\"2026-12-16T01:00:04Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"model_context_window\":200000,\"last_usage_includes_reasoning\":true,\"last_token_usage\":{\"input_tokens\":42000,\"cached_input_tokens\":30000,\"output_tokens\":450},\"total_token_usage\":{\"input_tokens\":42000,\"cached_input_tokens\":30000,\"output_tokens\":450}}}}",
+      "output": {
+        "confirmations": [],
+        "context_window": 200000,
+        "effects": [],
+        "indexed": "",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": ""
+        },
+        "provenance": "system",
+        "tool_name": null,
+        "usage": {
+          "reply": "{\"cached_input_tokens\":30000,\"input_tokens\":42000,\"output_tokens\":450}",
+          "tokens": {
+            "cache_read_tokens": 30000,
+            "cache_write_tokens": 0,
+            "context_tokens": 42000,
+            "input_tokens": 12000,
+            "output_tokens": 450
+          }
+        }
+      }
+    },
+    {
+      "input": "{\"timestamp\":\"2026-12-16T01:04:00Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"agent_message\",\"id\":\"amsg_01\",\"author\":\"/root/reviewer\",\"recipient\":\"/root\",\"content\":[{\"type\":\"input_text\",\"text\":\"Message Type: FINAL_ANSWER\\nTask name: /root\\nSender: /root/reviewer\\nPayload:\\nThe retry never gives up.\"}],\"internal_chat_message_metadata_passthrough\":{\"turn_id\":\"01a2821e-0000-7000-8000-0000000000a1\",\"create_time\":1797382801.5,\"content_item_metadata\":[{\"provenance\":{\"type\":\"tool\",\"namespace\":\"collaboration\"}}]}}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "Message Type: FINAL_ANSWER\nTask name: /root\nSender: /root/reviewer\nPayload:\nThe retry never gives up.",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "Message Type: FINAL_ANSWER\nTask name: /root\nSender: /root/reviewer\nPayload:\nThe retry never gives up."
+        },
+        "provenance": "peer",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"timestamp\":\"2026-12-16T01:05:00Z\",\"type\":\"compacted\",\"payload\":{\"window_number\":2,\"window_id\":\"w2\",\"previous_window_id\":\"w1\",\"message\":\"\"}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "Conversation compacted",
+        "is_compaction_boundary": true,
+        "model": null,
+        "payload": {
+          "text": "Conversation compacted"
+        },
+        "provenance": "compact_summary",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"timestamp\":\"2026-12-22T01:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"01a2821e-0000-7000-8000-000000000002\",\"cwd\":\"/repo\"}}",
+      "output": null
+    },
+    {
+      "input": "{\"timestamp\":\"2026-12-22T01:00:01Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call\",\"status\":\"completed\",\"call_id\":\"call_01\",\"name\":\"exec\",\"input\":\"text(await tools.exec_command({cmd:'cat src/client.rs'}));text(await tools.apply_patch(`*** Begin Patch\\n*** Add File: src/backoff.rs\\n+pub fn wait() {}\\n*** Update File: src/client.rs\\n@@\\n-retry()\\n+wait()\\n*** End Patch`));text(await tools.exec_command({cmd:'cargo test && git status'}))\"}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "[tool_call:exec] text(await tools.exec_command({cmd:'cat src/client.rs'}));text(await tools.apply_patch(`*** Begin Patch\n*** Add File: src/backoff.rs\n+pub fn wait() {}\n*** Update File: src/client.rs\n@@\n-retry()\n+wait()\n*** End Patch`));text(await tools.exec_command({cmd:'cargo test && git status'}))",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "[tool_call:exec] text(await tools.exec_command({cmd:'cat src/client.rs'}));text(await tools.apply_patch(`*** Begin Patch\n*** Add File: src/backoff.rs\n+pub fn wait() {}\n*** Update File: src/client.rs\n@@\n-retry()\n+wait()\n*** End Patch`));text(await tools.exec_command({cmd:'cargo test && git status'}))"
+        },
+        "provenance": "assistant",
+        "tool_name": "exec",
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"timestamp\":\"2026-12-22T01:00:02Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"item\":{\"type\":\"CommandExecution\",\"id\":\"exec-1\",\"command\":[\"/usr/bin/zsh\",\"-lc\",\"cat src/client.rs\"],\"cwd\":\"file:///repo\",\"parsed_cmd\":[{\"type\":\"read\",\"cmd\":\"cat src/client.rs\",\"name\":\"client.rs\",\"path\":\"src/client.rs\"}],\"status\":\"completed\",\"exit_code\":0}}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [
+          [
+            null,
+            {
+              "kind": "read",
+              "path": "/repo/src/client.rs",
+              "status": "confirmed"
+            }
+          ]
+        ],
+        "indexed": "",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": ""
+        },
+        "provenance": "tool_result",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"timestamp\":\"2026-12-22T01:00:03Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"item\":{\"type\":\"FileChange\",\"id\":\"exec-2\",\"changes\":{\"/repo/src/backoff.rs\":{\"type\":\"add\",\"content\":\"pub fn wait() {}\\n\"},\"/repo/src/client.rs\":{\"type\":\"update\",\"unified_diff\":\"@@ -1 +1 @@\\n-retry()\\n+wait()\\n\",\"move_path\":null}},\"status\":\"completed\",\"stdout\":\"\",\"stderr\":\"\"}}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [
+          [
+            null,
+            {
+              "kind": "create",
+              "path": "/repo/src/backoff.rs",
+              "status": "confirmed"
+            }
+          ],
+          [
+            null,
+            {
+              "kind": "edit",
+              "path": "/repo/src/client.rs",
+              "status": "confirmed"
+            }
+          ]
+        ],
+        "indexed": "/repo/src/backoff.rs\n/repo/src/client.rs",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "/repo/src/backoff.rs\n/repo/src/client.rs"
+        },
+        "provenance": "tool_result",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"timestamp\":\"2026-12-22T01:00:04Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"item\":{\"type\":\"CommandExecution\",\"id\":\"exec-3\",\"command\":[\"/usr/bin/zsh\",\"-lc\",\"cargo test && git status\"],\"cwd\":\"file:///repo\",\"parsed_cmd\":[{\"type\":\"unknown\",\"cmd\":\"cargo test\"},{\"type\":\"unknown\",\"cmd\":\"git status\"}],\"status\":\"failed\",\"exit_code\":101}}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [
+          [
+            null,
+            {
+              "kind": "exec",
+              "status": "attempted",
+              "summary": "cargo test && git status"
+            }
+          ]
+        ],
+        "indexed": "",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": ""
+        },
+        "provenance": "tool_result",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"timestamp\":\"2026-12-22T01:00:05Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call_output\",\"call_id\":\"call_01\",\"output\":[{\"type\":\"input_text\",\"text\":\"Script completed\"}]}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "[{\"text\":\"Script completed\",\"type\":\"input_text\"}]",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "[{\"text\":\"Script completed\",\"type\":\"input_text\"}]"
+        },
+        "provenance": "tool_result",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"payload\":{\"item\":{\"command\":[\"/bin/zsh\",\"-lc\",\"cat > src/a.rs <<'EOF'\\nfn a() {}\\nEOF\"],\"cwd\":\"file:///home/me/repo\",\"status\":\"completed\",\"type\":\"CommandExecution\"},\"type\":\"item_completed\"},\"type\":\"event_msg\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [
+          [
+            null,
+            {
+              "kind": "exec",
+              "status": "confirmed",
+              "summary": "cat > src/a.rs <<'EOF'\nfn a() {}\nEOF"
+            }
+          ],
+          [
+            null,
+            {
+              "kind": "edit",
+              "path": "/home/me/repo/src/a.rs",
+              "status": "confirmed"
+            }
+          ]
+        ],
+        "indexed": "/home/me/repo/src/a.rs",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "/home/me/repo/src/a.rs"
+        },
+        "provenance": "tool_result",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"payload\":{\"item\":{\"command\":[\"/bin/zsh\",\"-lc\",\"jq . a.json | tee -a b.json c.json | head\"],\"cwd\":\"file:///home/me/repo\",\"status\":\"completed\",\"type\":\"CommandExecution\"},\"type\":\"item_completed\"},\"type\":\"event_msg\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [
+          [
+            null,
+            {
+              "kind": "exec",
+              "status": "confirmed",
+              "summary": "jq . a.json | tee -a b.json c.json | head"
+            }
+          ],
+          [
+            null,
+            {
+              "kind": "edit",
+              "path": "/home/me/repo/b.json",
+              "status": "confirmed"
+            }
+          ],
+          [
+            null,
+            {
+              "kind": "edit",
+              "path": "/home/me/repo/c.json",
+              "status": "confirmed"
+            }
+          ]
+        ],
+        "indexed": "/home/me/repo/b.json\n/home/me/repo/c.json",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "/home/me/repo/b.json\n/home/me/repo/c.json"
+        },
+        "provenance": "tool_result",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"payload\":{\"item\":{\"command\":[\"/bin/zsh\",\"-lc\",\"sed -i.bak -e 's/a/b/' x.rs y.rs\"],\"cwd\":\"file:///home/me/repo\",\"status\":\"completed\",\"type\":\"CommandExecution\"},\"type\":\"item_completed\"},\"type\":\"event_msg\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [
+          [
+            null,
+            {
+              "kind": "exec",
+              "status": "confirmed",
+              "summary": "sed -i.bak -e 's/a/b/' x.rs y.rs"
+            }
+          ],
+          [
+            null,
+            {
+              "kind": "edit",
+              "path": "/home/me/repo/x.rs",
+              "status": "confirmed"
+            }
+          ],
+          [
+            null,
+            {
+              "kind": "edit",
+              "path": "/home/me/repo/y.rs",
+              "status": "confirmed"
+            }
+          ]
+        ],
+        "indexed": "/home/me/repo/x.rs\n/home/me/repo/y.rs",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "/home/me/repo/x.rs\n/home/me/repo/y.rs"
+        },
+        "provenance": "tool_result",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"payload\":{\"item\":{\"command\":[\"/bin/zsh\",\"-lc\",\"cp a.rs /tmp/b.rs && mv -f x.md y.md docs/\"],\"cwd\":\"file:///home/me/repo\",\"status\":\"completed\",\"type\":\"CommandExecution\"},\"type\":\"item_completed\"},\"type\":\"event_msg\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [
+          [
+            null,
+            {
+              "kind": "exec",
+              "status": "confirmed",
+              "summary": "cp a.rs /tmp/b.rs && mv -f x.md y.md docs/"
+            }
+          ],
+          [
+            null,
+            {
+              "kind": "edit",
+              "path": "/home/me/repo/docs/x.md",
+              "status": "confirmed"
+            }
+          ],
+          [
+            null,
+            {
+              "kind": "edit",
+              "path": "/home/me/repo/docs/y.md",
+              "status": "confirmed"
+            }
+          ],
+          [
+            null,
+            {
+              "kind": "edit",
+              "path": "/tmp/b.rs",
+              "status": "confirmed"
+            }
+          ]
+        ],
+        "indexed": "/home/me/repo/docs/x.md\n/home/me/repo/docs/y.md\n/tmp/b.rs",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "/home/me/repo/docs/x.md\n/home/me/repo/docs/y.md\n/tmp/b.rs"
+        },
+        "provenance": "tool_result",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"payload\":{\"item\":{\"command\":[\"/bin/zsh\",\"-lc\",\"cd ~/other && D=/tmp/x; echo x > \\\"$D/a.txt\\\"\"],\"cwd\":\"file:///home/me/repo\",\"status\":\"completed\",\"type\":\"CommandExecution\"},\"type\":\"item_completed\"},\"type\":\"event_msg\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [
+          [
+            null,
+            {
+              "kind": "exec",
+              "status": "confirmed",
+              "summary": "cd ~/other && D=/tmp/x; echo x > \"$D/a.txt\""
+            }
+          ],
+          [
+            null,
+            {
+              "kind": "edit",
+              "path": "/tmp/x/a.txt",
+              "status": "confirmed"
+            }
+          ]
+        ],
+        "indexed": "/tmp/x/a.txt",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "/tmp/x/a.txt"
+        },
+        "provenance": "tool_result",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"payload\":{\"item\":{\"command\":[\"/bin/zsh\",\"-lc\",\"python3 - <<'EOF'\\nfrom pathlib import Path\\nPath('a.py').write_text('x')\\nEOF\"],\"cwd\":\"file:///home/me/repo\",\"status\":\"completed\",\"type\":\"CommandExecution\"},\"type\":\"item_completed\"},\"type\":\"event_msg\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [
+          [
+            null,
+            {
+              "kind": "exec",
+              "status": "confirmed",
+              "summary": "python3 - <<'EOF'\nfrom pathlib import Path\nPath('a.py').write_text('x')\nEOF"
+            }
+          ],
+          [
+            null,
+            {
+              "kind": "edit",
+              "path": "/home/me/repo/a.py",
+              "status": "confirmed"
+            }
+          ]
+        ],
+        "indexed": "/home/me/repo/a.py",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "/home/me/repo/a.py"
+        },
+        "provenance": "tool_result",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"payload\":{\"item\":{\"command\":[\"/bin/zsh\",\"-lc\",\"cargo test 2>&1 | tee test.log\"],\"cwd\":\"file:///home/me/repo\",\"status\":\"completed\",\"type\":\"CommandExecution\"},\"type\":\"item_completed\"},\"type\":\"event_msg\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [
+          [
+            null,
+            {
+              "kind": "exec",
+              "status": "confirmed",
+              "summary": "cargo test 2>&1 | tee test.log"
+            }
+          ]
+        ],
+        "indexed": "",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": ""
+        },
+        "provenance": "tool_result",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"payload\":{\"item\":{\"command\":[\"/bin/zsh\",\"-lc\",\"make || echo failed > a.txt\"],\"cwd\":\"file:///home/me/repo\",\"status\":\"completed\",\"type\":\"CommandExecution\"},\"type\":\"item_completed\"},\"type\":\"event_msg\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [
+          [
+            null,
+            {
+              "kind": "exec",
+              "status": "confirmed",
+              "summary": "make || echo failed > a.txt"
+            }
+          ]
+        ],
+        "indexed": "",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": ""
+        },
+        "provenance": "tool_result",
+        "tool_name": null,
+        "usage": null
+      }
+    }
+  ]
+}

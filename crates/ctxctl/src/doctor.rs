@@ -20,6 +20,10 @@ pub fn run_doctor(app: &CtxApp, harness: Harness) {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "doctor looks at the machine itself; `ctxctl-app` has no use case for it"
+)]
 fn check_state_permissions(state_dir: &Path) {
     #[cfg(unix)]
     {
@@ -47,6 +51,10 @@ fn check_state_permissions(state_dir: &Path) {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "doctor looks at the machine itself; `ctxctl-app` has no use case for it"
+)]
 fn check_claude(app: &CtxApp) {
     check_binary("claude");
     let settings_path = app.config().claude_config_dir.join("settings.json");
@@ -77,6 +85,10 @@ fn check_claude(app: &CtxApp) {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "doctor looks at the machine itself; `ctxctl-app` has no use case for it"
+)]
 fn check_codex(app: &CtxApp) {
     check_binary("codex");
     let cfg_path = app.config().codex_home.join("config.toml");
@@ -94,6 +106,10 @@ fn check_codex(app: &CtxApp) {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "doctor looks at the machine itself; `ctxctl-app` has no use case for it"
+)]
 fn check_agy(app: &CtxApp) {
     check_binary("agy");
     let plugin_dir = app
@@ -114,6 +130,10 @@ fn check_agy(app: &CtxApp) {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "doctor looks at the machine itself; `ctxctl-app` has no use case for it"
+)]
 fn check_binary(name: &str) {
     match Command::new(name).arg("--version").output() {
         Ok(out) if out.status.success() => {

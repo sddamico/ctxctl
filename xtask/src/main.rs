@@ -1,6 +1,8 @@
 mod compare;
+mod layers;
 
 use std::collections::BTreeMap;
+use std::fmt::Display;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -22,6 +24,11 @@ enum Command {
         #[arg(long)]
         check: bool,
     },
+    /// Check what each crate depends on, and generate or verify the crates' `clippy.toml` files.
+    Layers {
+        #[arg(long)]
+        check: bool,
+    },
     /// Index every local transcript with two ctxctl builds and report what differs, with transcript text masked.
     Compare {
         /// The ctxctl binary to compare against, such as the last release.
@@ -37,6 +44,7 @@ fn main() -> ExitCode {
 
     let (name, result) = match cli.command {
         Command::Plugins { check } => ("plugins", run_plugins(&root, check)),
+        Command::Layers { check } => ("layers", layers::run(&root, check)),
         Command::Compare { old, new } => ("compare", compare::run(&root, &old, new)),
     };
     match result {
@@ -50,9 +58,27 @@ fn main() -> ExitCode {
 
 fn run_plugins(root: &Path, check: bool) -> Result<(), String> {
     let files = build_plugin_files();
-    let mut drifted = Vec::new();
+    write_or_check(root, &files, check, "plugins")?;
+    if check {
+        println!("xtask plugins --check: all {} files up to date", files.len());
+    } else {
+        println!(
+            "xtask plugins: generated {} files under .claude-plugin/ and plugin/",
+            files.len()
+        );
+    }
+    Ok(())
+}
 
-    for (rel, expected) in &files {
+/// Writes the files that `command` generates, or lists those that differ from what is on disk.
+fn write_or_check<P: AsRef<Path> + Display>(
+    root: &Path,
+    files: &BTreeMap<P, String>,
+    check: bool,
+    command: &str,
+) -> Result<(), String> {
+    let mut drifted = Vec::new();
+    for (rel, expected) in files {
         let abs = root.join(rel);
         if check {
             match fs::read_to_string(&abs) {
@@ -67,23 +93,13 @@ fn run_plugins(root: &Path, check: bool) -> Result<(), String> {
             fs::write(&abs, expected).map_err(|e| format!("write {}: {e}", abs.display()))?;
         }
     }
-
-    if check {
-        if drifted.is_empty() {
-            println!("xtask plugins --check: all {} files up to date", files.len());
-            Ok(())
-        } else {
-            Err(format!(
-                "generated plugin files are out of date (run `cargo run -p xtask -- plugins`):\n  - {}",
-                drifted.join("\n  - ")
-            ))
-        }
-    } else {
-        println!(
-            "xtask plugins: generated {} files under .claude-plugin/ and plugin/",
-            files.len()
-        );
+    if drifted.is_empty() {
         Ok(())
+    } else {
+        Err(format!(
+            "generated files are out of date (run `cargo run -p xtask -- {command}`):\n    - {}",
+            drifted.join("\n    - ")
+        ))
     }
 }
 

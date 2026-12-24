@@ -208,10 +208,14 @@ impl Server {
         let mut line = String::new();
         self.replies.read_line(&mut line).map_err(|e| format!("{tool}: {e}"))?;
         let reply: Value = serde_json::from_str(&line).map_err(|e| format!("{tool}: {e}"))?;
-        let text = reply.pointer("/result/content/0/text").and_then(Value::as_str);
-        text.filter(|_| reply.pointer("/result/isError") == Some(&Value::Bool(false)))
-            .and_then(|text| serde_json::from_str(text).ok())
-            .ok_or(format!("{tool} returned an error"))
+        let text = reply
+            .pointer("/result/content/0/text")
+            .and_then(Value::as_str)
+            .ok_or(format!("{tool}: {reply}"))?;
+        if reply.pointer("/result/isError") != Some(&Value::Bool(false)) {
+            return Err(format!("{tool}: {text}"));
+        }
+        serde_json::from_str(text).map_err(|e| format!("{tool}: {e}"))
     }
 
     fn read_whole(&mut self, seq: u64) -> Result<String, String> {

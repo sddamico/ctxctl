@@ -172,6 +172,42 @@ fn the_archive_returns_what_was_said_in_an_earlier_run(harness: &'static dyn Har
     assert!(text.contains("archived-transcript-excerpt untrusted"), "{page:#}");
 }
 
+fn only_the_prompt_is_archived_as_human(harness: &'static dyn Harness) {
+    let mut session = Session::new(harness);
+    for file in ["AGENTS.md", "CLAUDE.md"] {
+        session
+            .machine
+            .write_project(file, "The backoff policy lives in the wiki.\n");
+    }
+    let requests = session.prompt("the backoff policy is wrong", [Reply::text("noted")]);
+    assert!(
+        requests[0].text().contains("lives in the wiki"),
+        "the project's instructions didn't reach the model"
+    );
+
+    let requests = session.prompt(
+        "what did I say?",
+        [
+            Reply::calls([Call::Ctxctl {
+                tool: "context_search",
+                args: json!({"query": "backoff policy", "mode": "literal", "provenance": ["human"]}),
+            }]),
+            Reply::text("that"),
+        ],
+    );
+    let hits = session.ctxctl_result(&requests)["hits"].clone();
+    let snippets: Vec<&str> = hits
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|h| h["snippet"].as_str())
+        .collect();
+    assert!(
+        matches!(snippets[..], [prompt] if prompt.contains("the backoff policy is wrong")),
+        "{hits:#}"
+    );
+}
+
 fn the_meter_reports_the_last_turn(harness: &'static dyn Harness) {
     let mut session = Session::new(harness);
     let echo = |word: &str| Call::Shell {
@@ -360,6 +396,7 @@ macro_rules! harness_tests {
 }
 
 harness_tests! {
+    // `only_the_prompt_is_archived_as_human` is left out: `claude -p` records no origin for its prompt.
     claude_code: crate::claude::Claude => [
         the_trail_matches_what_the_tools_did,
         a_file_the_shell_writes_is_in_the_trail,
@@ -375,6 +412,7 @@ harness_tests! {
         the_trail_matches_what_the_tools_did,
         a_file_the_shell_writes_is_in_the_trail,
         the_archive_returns_what_was_said_in_an_earlier_run,
+        only_the_prompt_is_archived_as_human,
         the_meter_reports_the_last_turn,
         a_long_trail_reaches_the_model_and_says_what_it_leaves_out,
         the_meter_measures_against_the_limit_that_the_harness_obeys,
@@ -386,6 +424,7 @@ harness_tests! {
         the_trail_matches_what_the_tools_did,
         a_file_the_shell_writes_is_in_the_trail,
         the_archive_returns_what_was_said_in_an_earlier_run,
+        only_the_prompt_is_archived_as_human,
         the_meter_reports_the_last_turn,
         a_long_trail_reaches_the_model_and_says_what_it_leaves_out,
         after_compaction_the_archive_keeps_earlier_turns,

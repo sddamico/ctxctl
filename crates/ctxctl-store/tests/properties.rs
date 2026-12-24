@@ -138,6 +138,8 @@ fn transcript_with(harness: Harness, text: &str) -> String {
         Harness::Codex => vec![
             json!({"type": "response_item", "payload": {"type": "message", "role": "user",
                 "content": [{"type": "input_text", "text": text}]}}),
+            json!({"type": "response_item", "payload": {"type": "agent_message", "author": "/root/a", "recipient": "/root",
+                "content": [{"type": "input_text", "text": text}]}}),
             json!({"type": "response_item", "payload": {"type": "function_call", "name": "shell", "call_id": "c1",
                 "arguments": json!({"command": text}).to_string()}}),
             json!({"type": "response_item", "payload": {"type": "function_call_output", "call_id": "c1",

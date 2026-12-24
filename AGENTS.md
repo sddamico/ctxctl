@@ -79,6 +79,8 @@ Schemas and `_meta` keys come from live captures in [docs/phase0-verification.md
 - Claude Code's hooks in a subagent carry its `agent_id` but the main session's `transcript_path`. `claude_hook_session` finds the subagent's own transcript, `<session>/subagents/agent-<agent_id>.jsonl` beside the main one. The first hooks can run before that file exists, so report nothing rather than read the main session's
 - Codex starts MCP servers with an empty env; forward variables through `env_vars` in its plugin manifest
 - Codex runs its tools from inside a script, so a tool call doesn't say what ran. Take effects from the `CommandExecution` and `FileChange` items in `item_completed` events
+- Codex gives the text it injects (AGENTS.md, skills, goals, notices of an aborted turn) the `user` role. Only `content_item_kinds` on the row tells it from a prompt: `user.text` and `user.image` are the prompt, and `user.goal` isn't. A prompt that a program sends through `codex exec` has the same kinds as a typed one
+- Codex encrypts most messages between agents and most compaction summaries, so the archive holds only a message's header or the fact that it compacted
 - Codex hooks report the root session's `session_id`, so take the thread ID from the rollout filename
 - Claude Code writes one row per content block, and each repeats the whole message's ID and usage. Count a reply once, by its ID
 - Claude Code marks rows for tools run inside its `REPL` with the model `<synthetic>` and zero usage. Their edits are real; their usage isn't

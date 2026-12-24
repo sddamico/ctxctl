@@ -45,8 +45,9 @@ pub struct ParsedEvent {
 /// changes, so archives indexed by the old one are rebuilt.
 pub fn parser_version(harness: Harness) -> u32 {
     match harness {
-        Harness::Claude | Harness::Agy => 2,
-        Harness::Codex => 3,
+        Harness::Claude => 2,
+        Harness::Codex => 4,
+        Harness::Agy => 2,
     }
 }
 
@@ -106,14 +107,16 @@ mod tests {
             .filter_map(|l| parse_line(Harness::Codex, l).unwrap())
             .collect();
 
-        // session_meta skipped -> 5 events.
-        assert_eq!(events.len(), 5);
-        assert_eq!(events[0].provenance, Provenance::Human);
-        assert_eq!(events[1].tool_name.as_deref(), Some("read_file"));
-        assert_eq!(events[2].provenance, Provenance::ToolResult);
-        assert_eq!(events[3].usage.as_ref().unwrap().usage.context_tokens, 42_000);
-        assert_eq!(events[3].context_window, Some(200_000));
-        assert!(events[4].is_compaction_boundary);
+        // session_meta skipped -> 7 events.
+        assert_eq!(events.len(), 7);
+        assert_eq!(events[0].provenance, Provenance::Reminder);
+        assert_eq!(events[1].provenance, Provenance::Human);
+        assert_eq!(events[2].tool_name.as_deref(), Some("read_file"));
+        assert_eq!(events[3].provenance, Provenance::ToolResult);
+        assert_eq!(events[4].usage.as_ref().unwrap().usage.context_tokens, 42_000);
+        assert_eq!(events[4].context_window, Some(200_000));
+        assert_eq!(events[5].provenance, Provenance::Peer);
+        assert!(events[6].is_compaction_boundary);
     }
 
     #[test]
@@ -248,17 +251,20 @@ mod tests {
         );
 
         let item = |payload: Value| json!({"type": "response_item", "payload": payload});
-        let message = |role: &str, text| item(json!({"type": "message", "role": role, "content": blocks(text)}));
+        let message = |role: &str, kind: &str| {
+            let metadata = json!({"content_item_kinds": [kind]});
+            item(json!({"type": "message", "role": role, "content": blocks("words"),
+                "internal_chat_message_metadata_passthrough": metadata}))
+        };
         check(
             Harness::Codex,
             &[
-                (message("user", "words"), Human),
-                (message("user", "<environment_context>words"), Reminder),
-                (message("user", "<INSTRUCTIONS>words"), Reminder),
-                (message("user", "[ctx] words"), HookInjected),
-                (message("developer", "words"), System),
-                (message("assistant", "words"), Assistant),
-                (item(json!({"type": "agent_message", "text": "words"})), Assistant),
+                (message("user", "user.text"), Human),
+                (message("user", "environments.environment_context"), Reminder),
+                (message("developer", "hooks.additional_context"), HookInjected),
+                (message("developer", "permissions.instructions"), System),
+                (message("assistant", "unknown"), Assistant),
+                (item(json!({"type": "agent_message", "content": blocks("words")})), Peer),
             ],
         );
 

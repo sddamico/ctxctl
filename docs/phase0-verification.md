@@ -26,7 +26,13 @@ No fallback to `cwd`, recency, or process-level env is needed on any of the thre
 
 ### Codex (`~/.codex/sessions/YYYY/MM/DD/rollout-...-<thread_id>.jsonl`)
 - **Conversation records**: `type: "response_item"` with `payload.type` in `message`, `function_call`, `function_call_output`, `custom_tool_call`, `custom_tool_call_output`, `reasoning`, `agent_message`; `type: "session_meta"`; `type: "turn_context"`
-- **Compaction boundary**: `type: "compacted"` with `payload` carrying `window_number`, `window_id`, `previous_window_id`, `message`, `replacement_history`, `latest_token_usage_record`
+- **Human provenance**: a `message` with `role: "user"` names each part of its content in `internal_chat_message_metadata_passthrough.content_item_kinds`. Captured on 2026-12-23 with `codex` `0.179.0`, and in local rollouts:
+  - Prompt: `user.text`, and `user.image` for an attached image, whose `<image>` tags are `user.text` parts
+  - Injected: `agents_md.instructions`, `environments.environment_context`, `skills.selected_skill_instructions`, `goal.internal_context`, `user.goal`, `generic.turn_aborted`
+  - Rows from `0.149.0` and earlier have no kinds
+- **Hook output**: `role: "developer"` with the kind `hooks.additional_context`
+- **Messages between agents**: `agent_message` with `author`, `recipient` and `content`, which has an `input_text` header and often an `encrypted_content` payload. In all 242 local rows the author is another agent
+- **Compaction boundary**: `type: "compacted"` with `payload` carrying `window_number`, `window_id`, `previous_window_id`, `message`, `replacement_history`, `latest_token_usage_record`. `message` is empty when the summary is encrypted, as in 40 of 45 local rows
 - **Token accounting**: `type: "event_msg"`, `payload.type: "token_count"` with `payload.info.{last_token_usage, total_token_usage, model_context_window, last_usage_includes_reasoning}`; `input_tokens` already includes cached tokens
 
 ### Antigravity `agy` (`<artifacts_dir>/.system_generated/logs/transcript_full.jsonl`)

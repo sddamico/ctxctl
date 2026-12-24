@@ -169,6 +169,7 @@ Schemas and `_meta` keys come from live captures in [docs/phase0-verification.md
 
 - Commit the pass/fail gates before running a held-out set, and use that set once. Fix bugs against `dev`
 - Enforce `ReadCutoff::At(t_cut)` on every retrieval path, so a replay can't read its own future
+- Never count missing data as zero: a probe without a readable answer is `Failed`, a mean with no scores and a cost that nobody reported are `None`, and a gate that needs one of them is `Inconclusive`
 - Give intervals from the session-cluster bootstrap, and state the sample size when it's small
 - A coding benchmark only tests recall if its sessions compact. Check the compaction count before drawing a conclusion
 - The corpus and raw results contain private transcripts. They stay in `$XDG_STATE_HOME/ctxctl/eval-corpus/`, never in git

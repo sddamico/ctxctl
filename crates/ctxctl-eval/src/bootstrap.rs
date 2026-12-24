@@ -22,18 +22,14 @@ pub struct BootstrapResult {
 }
 
 /// Deterministic session-cluster paired bootstrap (resamples whole session clusters to avoid
-/// underestimating variance when multiple probes share a session).
-pub fn session_cluster_bootstrap(observations: &[PairedObservation], iterations: usize, seed: u64) -> BootstrapResult {
+/// underestimating variance when multiple probes share a session). `None` if there are no pairs.
+pub fn session_cluster_bootstrap(
+    observations: &[PairedObservation],
+    iterations: usize,
+    seed: u64,
+) -> Option<BootstrapResult> {
     if observations.is_empty() {
-        return BootstrapResult {
-            mean_baseline_pct: 0.0,
-            mean_treatment_pct: 0.0,
-            diff_pp: 0.0,
-            ci95_low_pp: 0.0,
-            ci95_high_pp: 0.0,
-            n_probes: 0,
-            n_sessions: 0,
-        };
+        return None;
     }
 
     let mut clusters: BTreeMap<&str, Vec<&PairedObservation>> = BTreeMap::new();
@@ -69,7 +65,7 @@ pub fn session_cluster_bootstrap(observations: &[PairedObservation], iterations:
     let tail = iters / 40;
     let at = |idx: usize| diffs.get(idx).copied().unwrap_or(f64::NAN);
 
-    BootstrapResult {
+    Some(BootstrapResult {
         mean_baseline_pct: mean_base * 100.0,
         mean_treatment_pct: mean_treat * 100.0,
         diff_pp,
@@ -77,7 +73,7 @@ pub fn session_cluster_bootstrap(observations: &[PairedObservation], iterations:
         ci95_high_pp: at(iters.saturating_sub(tail)),
         n_probes,
         n_sessions,
-    }
+    })
 }
 
 struct XorShift64(u64);
@@ -112,7 +108,7 @@ mod tests {
                 treatment_score: 0.8,
             })
             .collect();
-        let res = session_cluster_bootstrap(&obs, 1_000, 42);
+        let res = session_cluster_bootstrap(&obs, 1_000, 42).unwrap();
         assert!((res.diff_pp - 40.0).abs() < 1e-6);
         assert!(res.ci95_low_pp > 30.0);
     }

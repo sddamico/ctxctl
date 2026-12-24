@@ -15,9 +15,13 @@ use ctxctl_app::{AppConfig, SystemClock};
 use ctxctl_domain::{Clock, Harness};
 use ctxctl_store::ArchiveStore;
 
+use crate::bootstrap::BootstrapResult;
 use crate::corpus::{CorpusManifest, Split, scan_local_corpus, summarize_manifest};
+use crate::gates::{EvalGates, GateDecision};
 use crate::probes::{ReplayWindow, extract_windows};
-use crate::runner::{EvalArm, EvalRunReport, aggregate_report, default_ctxctl_bin, execute_probe};
+use crate::runner::{
+    ArmSummary, EvalArm, EvalRun, EvalRunReport, ProbeOutcome, aggregate_report, default_ctxctl_bin, execute_probe,
+};
 
 #[derive(Parser)]
 #[command(name = "ctxctl-eval", version, about = "Tier 1 replay evaluation runner")]
@@ -233,12 +237,6 @@ fn run_replay(cfg: &AppConfig, action: ReplayAction) -> Result<(), String> {
                     .map_err(|e| e.to_string())?;
             let bin = ctxctl_bin.unwrap_or_else(default_ctxctl_bin);
             let eval_state_dir = dir.join("archive-state");
-            let arms = [
-                EvalArm::NativeCompact,
-                EvalArm::NativePlusLookup,
-                EvalArm::ClearNoLookup,
-                EvalArm::ClearPlusLookup,
-            ];
 
             let mut jobs: Vec<(usize, &ReplayWindow, &crate::probes::EvalProbe, EvalArm)> = Vec::new();
             let mut probes_selected = 0usize;
@@ -248,7 +246,7 @@ fn run_replay(cfg: &AppConfig, action: ReplayAction) -> Result<(), String> {
                         break;
                     }
                     probes_selected = probes_selected.saturating_add(1);
-                    for arm in arms {
+                    for arm in EvalArm::ALL {
                         jobs.push((probes_selected, w, p, arm));
                     }
                 }
@@ -275,17 +273,23 @@ fn run_replay(cfg: &AppConfig, action: ReplayAction) -> Result<(), String> {
                                 w.compaction_k,
                                 arm.as_str()
                             );
-                            match execute_probe(target_harness, &bin, &eval_state_dir, &model, w, p, arm) {
-                                Ok(rec) => records.lock().unwrap_or_else(PoisonError::into_inner).push(rec),
-                                Err(err) => eprintln!("  [warn] skipped due to error: {err}"),
+                            let record = execute_probe(target_harness, &bin, &eval_state_dir, &model, w, p, arm);
+                            if let ProbeOutcome::Failed { failure } = &record.outcome {
+                                eprintln!("  [warn] {} arm={} failed: {failure:?}", p.probe_id, arm.as_str());
                             }
+                            records.lock().unwrap_or_else(PoisonError::into_inner).push(record);
                         }
                     });
                 }
             });
             let records = records.into_inner().unwrap_or_else(PoisonError::into_inner);
 
-            let report = aggregate_report(target_harness, model, records);
+            let report = aggregate_report(EvalRun {
+                harness: Some(target_harness),
+                model,
+                gates: EvalGates::default(),
+                records,
+            });
             let res_path = output.unwrap_or_else(|| match target_harness {
                 Harness::Claude => dir.join(format!("results-{}.json", split_slug(target_split))),
                 Harness::Codex | Harness::Agy => dir.join(format!(
@@ -304,91 +308,112 @@ fn run_replay(cfg: &AppConfig, action: ReplayAction) -> Result<(), String> {
             Ok(())
         }
         ReplayAction::Report { results } => {
-            let report: EvalRunReport = serde_json::from_str(&fs::read_to_string(&results).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?;
-            print_report(&report);
+            let run: EvalRun = serde_json::from_str(&fs::read_to_string(&results).map_err(|e| e.to_string())?)
+                .map_err(|e| format!("{} isn't a results file: {e}", results.display()))?;
+            print_report(&aggregate_report(run));
             Ok(())
         }
     }
 }
 
 fn print_report(r: &EvalRunReport) {
-    use crate::probes::ProbeCategory;
-
-    let harness_label = r.harness.map(Harness::as_str).unwrap_or("claude");
+    let harness_label = r.run.harness.map(Harness::as_str).unwrap_or("claude");
     println!(
         "=== ctxctl Tier 1 Replay Report (harness: {harness_label}, model: {}) ===",
-        r.model
+        r.run.model
     );
     println!(
-        "{:<20} {:>10} {:>10} {:>10} {:>10} {:>10}",
-        "Arm", "Overall", "Trail", "ExactID", "HumanAsk", "Total $"
+        "{:<20} {:>7} {:>7} {:>10} {:>10} {:>10} {:>10} {:>10}",
+        "Arm", "Scored", "Failed", "Overall", "Trail", "ExactID", "HumanAsk", "Total $"
     );
-    for arm in [
-        EvalArm::NativeCompact,
-        EvalArm::NativePlusLookup,
-        EvalArm::ClearNoLookup,
-        EvalArm::ClearPlusLookup,
-    ] {
-        let arm_recs: Vec<_> = r.records.iter().filter(|rec| rec.arm == arm).collect();
-        let mean = |cat: Option<ProbeCategory>| -> f64 {
-            let xs: Vec<f64> = arm_recs
-                .iter()
-                .filter(|rec| cat.is_none_or(|c| rec.category == c))
-                .map(|rec| rec.score)
-                .collect();
-            if xs.is_empty() {
-                0.0
-            } else {
-                xs.iter().sum::<f64>() / xs.len() as f64 * 100.0
-            }
-        };
-        let total_cost: f64 = arm_recs.iter().map(|rec| rec.cost_usd).sum();
+    for arm in &r.arms {
         println!(
-            "{:<20} {:>9.1}% {:>9.1}% {:>9.1}% {:>9.1}% {:>9.3}",
-            arm.as_str(),
-            mean(None),
-            mean(Some(ProbeCategory::ArtifactTrail)),
-            mean(Some(ProbeCategory::ExactIdentifier)),
-            mean(Some(ProbeCategory::HumanAsk)),
-            total_cost
+            "{:<20} {:>7} {:>7} {:>10} {:>10} {:>10} {:>10} {:>10}",
+            arm.arm.as_str(),
+            arm.scored,
+            arm.failed.values().sum::<usize>(),
+            percent(arm.mean_pct),
+            percent(arm.trail_pct),
+            percent(arm.identifier_pct),
+            percent(arm.human_ask_pct),
+            arm.total_cost_usd
+                .map_or_else(|| "unknown".into(), |cost| format!("{cost:.3}")),
         );
     }
+    for arm in &r.arms {
+        if let Some(reasons) = why_unscored(arm) {
+            println!("Not scored in {}: {reasons}", arm.arm.as_str());
+        }
+    }
     println!();
+    println!("Stage 1 (native+lookup vs native):  {}", comparison(r.stage1_vs_native));
     println!(
-        "Stage 1 (native+lookup vs native):  {:.1}% -> {:.1}%  ({:+.1} pp, 95% CI [{:+.1}, {:+.1}], n={} probes / {} sessions)",
-        r.stage1_vs_native.mean_baseline_pct,
-        r.stage1_vs_native.mean_treatment_pct,
-        r.stage1_vs_native.diff_pp,
-        r.stage1_vs_native.ci95_low_pp,
-        r.stage1_vs_native.ci95_high_pp,
-        r.stage1_vs_native.n_probes,
-        r.stage1_vs_native.n_sessions,
+        "Stage 1 exact identifier accuracy:  {}",
+        percent(r.stage1_identifier_acc_pct)
     );
     println!(
-        "Stage 1 exact identifier accuracy:  {:.1}%",
-        r.stage1_identifier_acc_pct
+        "Stage 2 vs Stage 1 (all k):         {}",
+        comparison(r.stage2_vs_stage1_all)
     );
     println!(
-        "Stage 2 vs Stage 1 (all k):         {:.1}% -> {:.1}%  ({:+.1} pp, 95% CI [{:+.1}, {:+.1}], n={})",
-        r.stage2_vs_stage1_all.mean_baseline_pct,
-        r.stage2_vs_stage1_all.mean_treatment_pct,
-        r.stage2_vs_stage1_all.diff_pp,
-        r.stage2_vs_stage1_all.ci95_low_pp,
-        r.stage2_vs_stage1_all.ci95_high_pp,
-        r.stage2_vs_stage1_all.n_probes,
+        "Stage 2 vs Stage 1 (k >= 3):        {}",
+        comparison(r.stage2_vs_stage1_k3)
     );
     println!(
-        "Stage 2 vs Stage 1 (k >= 3):        {:.1}% -> {:.1}%  ({:+.1} pp, 95% CI [{:+.1}, {:+.1}], n={})",
-        r.stage2_vs_stage1_k3.mean_baseline_pct,
-        r.stage2_vs_stage1_k3.mean_treatment_pct,
-        r.stage2_vs_stage1_k3.diff_pp,
-        r.stage2_vs_stage1_k3.ci95_low_pp,
-        r.stage2_vs_stage1_k3.ci95_high_pp,
-        r.stage2_vs_stage1_k3.n_probes,
+        "Stage 2 vs Stage 1 trail and cost:  {}, {}",
+        r.stage2_trail_diff_pp
+            .map_or_else(|| "no data".into(), |diff| format!("{diff:+.1} pp")),
+        r.stage2_cost_ratio
+            .map_or_else(|| "cost unknown".into(), |ratio| format!("{ratio:.2}x the cost")),
     );
     println!(
-        "Verdicts -> Stage 1: {:?} | Stage 2: {:?}",
-        r.stage1_decision, r.stage2_decision
+        "Verdicts -> Stage 1: {} | Stage 2: {}",
+        verdict(&r.stage1_decision),
+        verdict(&r.stage2_decision)
     );
+}
+
+fn percent(value: Option<f64>) -> String {
+    value.map_or_else(|| "no data".into(), |value| format!("{value:.1}%"))
+}
+
+fn why_unscored(arm: &ArmSummary) -> Option<String> {
+    let mut reasons: Vec<String> = arm
+        .failed
+        .iter()
+        .map(|(reason, count)| format!("{count} {reason}"))
+        .collect();
+    if arm.not_recorded > 0 {
+        reasons.push(format!("{} not recorded", arm.not_recorded));
+    }
+    (!reasons.is_empty()).then(|| reasons.join(", "))
+}
+
+fn comparison(result: Option<BootstrapResult>) -> String {
+    result.map_or_else(
+        || "no probe was scored in both arms".into(),
+        |r| {
+            format!(
+                "{:.1}% -> {:.1}%  ({:+.1} pp, 95% CI [{:+.1}, {:+.1}], n={} probes / {} sessions)",
+                r.mean_baseline_pct,
+                r.mean_treatment_pct,
+                r.diff_pp,
+                r.ci95_low_pp,
+                r.ci95_high_pp,
+                r.n_probes,
+                r.n_sessions,
+            )
+        },
+    )
+}
+
+fn verdict(decision: &GateDecision) -> String {
+    match decision {
+        GateDecision::Go => "Go".into(),
+        GateDecision::NoGo => "NoGo".into(),
+        GateDecision::Inconclusive(reasons) => {
+            let reasons: Vec<&str> = reasons.iter().map(|reason| reason.as_str()).collect();
+            format!("Inconclusive ({})", reasons.join("; "))
+        }
+    }
 }

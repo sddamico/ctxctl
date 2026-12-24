@@ -1,10 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Display;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ctxctl_domain::{Harness, ModelCatalog, UsageSnapshot};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -22,6 +23,13 @@ pub enum EvalArm {
 }
 
 impl EvalArm {
+    pub const ALL: [EvalArm; 4] = [
+        EvalArm::NativeCompact,
+        EvalArm::NativePlusLookup,
+        EvalArm::ClearNoLookup,
+        EvalArm::ClearPlusLookup,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             EvalArm::NativeCompact => "native-compact",
@@ -36,6 +44,7 @@ impl EvalArm {
     }
 }
 
+/// What became of one probe in one arm.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProbeRunRecord {
     pub window_id: String,
@@ -44,44 +53,168 @@ pub struct ProbeRunRecord {
     pub category: ProbeCategory,
     pub compaction_k: usize,
     pub arm: EvalArm,
+    #[serde(flatten)]
+    pub outcome: ProbeOutcome,
+}
+
+impl ProbeRunRecord {
+    fn new(window: &ReplayWindow, probe: &EvalProbe, arm: EvalArm, outcome: ProbeOutcome) -> Self {
+        Self {
+            window_id: window.window_id.clone(),
+            session_id: window.session_id.clone(),
+            probe_id: probe.probe_id.clone(),
+            category: probe.category,
+            compaction_k: window.compaction_k,
+            arm,
+            outcome,
+        }
+    }
+}
+
+/// Untagged, so that an older results file, which holds only scores, can still be read.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ProbeOutcome {
+    Scored(ScoredProbe),
+    Failed { failure: ProbeFailure },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScoredProbe {
     pub score: f64,
-    pub cost_usd: f64,
+    /// `None` if the harness didn't report it, or the model's price is unknown.
+    #[serde(default, deserialize_with = "saved_cost")]
+    pub cost_usd: Option<f64>,
     pub answer_preview: String,
 }
 
+/// Why a probe has no score.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum ProbeFailure {
+    /// The session's checkpoint didn't fit, so a `clear-*` arm has nothing to give the model.
+    NoCheckpoint,
+    NotPrepared {
+        error: String,
+    },
+    NotLaunched {
+        error: String,
+    },
+    Exited {
+        status: String,
+        stderr: String,
+    },
+    /// The harness exited normally, but its output says that the run failed.
+    ReportedError {
+        message: String,
+    },
+    /// The output isn't in the harness's format, or holds no answer.
+    UnreadableOutput {
+        error: String,
+        stdout_preview: String,
+    },
+}
+
+impl ProbeFailure {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ProbeFailure::NoCheckpoint => "no checkpoint",
+            ProbeFailure::NotPrepared { .. } => "not prepared",
+            ProbeFailure::NotLaunched { .. } => "not launched",
+            ProbeFailure::Exited { .. } => "exited with an error",
+            ProbeFailure::ReportedError { .. } => "reported an error",
+            ProbeFailure::UnreadableOutput { .. } => "unreadable output",
+        }
+    }
+
+    fn unreadable(error: impl Display, stdout: &str) -> Self {
+        ProbeFailure::UnreadableOutput {
+            error: error.to_string(),
+            stdout_preview: preview(stdout),
+        }
+    }
+}
+
+/// A probe that reached a model is never free, so a cost of zero is one that nobody worked out.
+fn known_cost(cost_usd: f64) -> Option<f64> {
+    (cost_usd > 0.0).then_some(cost_usd)
+}
+
+fn saved_cost<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+    Ok(Option::<f64>::deserialize(deserializer)?.and_then(known_cost))
+}
+
+fn preview(text: &str) -> String {
+    text.chars().take(240).collect()
+}
+
+/// The part of a results file that is read back. Every other figure in it is worked out from this.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct EvalRunReport {
+pub struct EvalRun {
     #[serde(default)]
     pub harness: Option<Harness>,
     pub model: String,
     pub gates: EvalGates,
     pub records: Vec<ProbeRunRecord>,
-    pub stage1_vs_native: BootstrapResult,
-    pub stage2_vs_stage1_all: BootstrapResult,
-    pub stage2_vs_stage1_k3: BootstrapResult,
-    pub stage1_identifier_acc_pct: f64,
+}
+
+/// `None` is a figure that no probe gave, or one that depends on an unknown cost.
+#[derive(Clone, Debug, Serialize)]
+pub struct EvalRunReport {
+    #[serde(flatten)]
+    pub run: EvalRun,
+    pub arms: Vec<ArmSummary>,
+    pub stage1_vs_native: Option<BootstrapResult>,
+    pub stage2_vs_stage1_all: Option<BootstrapResult>,
+    pub stage2_vs_stage1_k3: Option<BootstrapResult>,
+    pub stage1_identifier_acc_pct: Option<f64>,
+    pub stage2_trail_diff_pp: Option<f64>,
+    pub stage2_cost_ratio: Option<f64>,
     pub stage1_decision: GateDecision,
     pub stage2_decision: GateDecision,
 }
 
-fn build_prompt(window: &ReplayWindow, probe: &EvalProbe, arm: EvalArm, lookup_hint: &str) -> String {
+/// One arm on its own, over the probes that it scored. With failures, two arms' figures can cover
+/// different probes; the stages compare only pairs.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ArmSummary {
+    pub arm: EvalArm,
+    pub scored: usize,
+    pub failed: BTreeMap<&'static str, usize>,
+    /// Probes that only other arms have a record of.
+    pub not_recorded: usize,
+    pub mean_pct: Option<f64>,
+    pub trail_pct: Option<f64>,
+    pub identifier_pct: Option<f64>,
+    pub human_ask_pct: Option<f64>,
+    pub total_cost_usd: Option<f64>,
+}
+
+fn build_prompt(
+    window: &ReplayWindow,
+    probe: &EvalProbe,
+    arm: EvalArm,
+    lookup_hint: &str,
+) -> Result<String, ProbeFailure> {
     let context_body = match arm {
         EvalArm::NativeCompact => window.native_summary.clone(),
         EvalArm::NativePlusLookup => format!("{}\n\n{}", window.native_summary, window.stage1_injection),
-        EvalArm::ClearNoLookup | EvalArm::ClearPlusLookup => window.domain_checkpoint.clone(),
+        EvalArm::ClearNoLookup | EvalArm::ClearPlusLookup => {
+            window.checkpoint().ok_or(ProbeFailure::NoCheckpoint)?.to_string()
+        }
     };
     let hint = if arm.uses_lookup() {
         lookup_hint
     } else {
         "Answer solely from the compacted context below. Do not run shell commands or inspect files."
     };
-    format!(
+    Ok(format!(
         "You are continuing a compacted coding session. {hint}\n\n\
          <compacted-context>\n{context_body}\n</compacted-context>\n\n\
          Question: {}\n\
          Answer concisely and quote exact file paths, keys, and identifiers verbatim.",
         probe.question
-    )
+    ))
 }
 
 struct ProbeCommandInput<'a> {
@@ -93,16 +226,23 @@ struct ProbeCommandInput<'a> {
     prompt: &'a str,
 }
 
+#[derive(Debug)]
 struct PreparedProbe {
     command: Command,
     /// Keeps per-probe scratch files alive until the child process exits.
     _scratch: TempDir,
 }
 
+#[derive(Debug)]
+struct HarnessAnswer {
+    text: String,
+    cost_usd: Option<f64>,
+}
+
 trait ProbeDriver {
     fn lookup_hint(&self) -> &'static str;
     fn build_command(&self, input: &ProbeCommandInput<'_>) -> Result<PreparedProbe, String>;
-    fn parse_output(&self, stdout: &str, model: &str) -> (String, f64);
+    fn parse_output(&self, stdout: &str, model: &str) -> Result<HarnessAnswer, ProbeFailure>;
 }
 
 fn probe_driver(harness: Harness) -> &'static dyn ProbeDriver {
@@ -135,50 +275,42 @@ fn prepare_probe(
     window: &ReplayWindow,
     probe: &EvalProbe,
     arm: EvalArm,
-) -> Result<PreparedProbe, String> {
+) -> Result<PreparedProbe, ProbeFailure> {
     let driver = probe_driver(harness);
-    let prompt = build_prompt(window, probe, arm, driver.lookup_hint());
-    driver.build_command(&ProbeCommandInput {
-        ctxctl_bin,
-        eval_state_dir,
-        model,
-        window,
-        arm,
-        prompt: &prompt,
-    })
+    let prompt = build_prompt(window, probe, arm, driver.lookup_hint())?;
+    driver
+        .build_command(&ProbeCommandInput {
+            ctxctl_bin,
+            eval_state_dir,
+            model,
+            window,
+            arm,
+            prompt: &prompt,
+        })
+        .map_err(|error| ProbeFailure::NotPrepared { error })
 }
 
 fn run_prepared_probe(
     harness: Harness,
     mut prepared: PreparedProbe,
     model: &str,
-    window: &ReplayWindow,
     probe: &EvalProbe,
-    arm: EvalArm,
-) -> Result<ProbeRunRecord, String> {
-    let label = harness.as_str();
+) -> Result<ScoredProbe, ProbeFailure> {
     let out = prepared
         .command
         .output()
-        .map_err(|e| format!("failed to launch {label}: {e}"))?;
+        .map_err(|e| ProbeFailure::NotLaunched { error: e.to_string() })?;
     if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("{label} exited {}: {}", out.status, stderr.trim()));
+        return Err(ProbeFailure::Exited {
+            status: out.status.to_string(),
+            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        });
     }
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let (answer, cost_usd) = probe_driver(harness).parse_output(&stdout, model);
-    let score = score_answer_deterministic(probe, &answer);
-
-    Ok(ProbeRunRecord {
-        window_id: window.window_id.clone(),
-        session_id: window.session_id.clone(),
-        probe_id: probe.probe_id.clone(),
-        category: probe.category,
-        compaction_k: window.compaction_k,
-        arm,
-        score,
-        cost_usd,
-        answer_preview: answer.chars().take(240).collect(),
+    let answer = probe_driver(harness).parse_output(&String::from_utf8_lossy(&out.stdout), model)?;
+    Ok(ScoredProbe {
+        score: score_answer_deterministic(probe, &answer.text),
+        cost_usd: answer.cost_usd,
+        answer_preview: preview(&answer.text),
     })
 }
 
@@ -191,9 +323,14 @@ pub fn execute_probe(
     window: &ReplayWindow,
     probe: &EvalProbe,
     arm: EvalArm,
-) -> Result<ProbeRunRecord, String> {
-    let prepared = prepare_probe(harness, ctxctl_bin, eval_state_dir, model, window, probe, arm)?;
-    run_prepared_probe(harness, prepared, model, window, probe, arm)
+) -> ProbeRunRecord {
+    let outcome = match prepare_probe(harness, ctxctl_bin, eval_state_dir, model, window, probe, arm)
+        .and_then(|prepared| run_prepared_probe(harness, prepared, model, probe))
+    {
+        Ok(scored) => ProbeOutcome::Scored(scored),
+        Err(failure) => ProbeOutcome::Failed { failure },
+    };
+    ProbeRunRecord::new(window, probe, arm, outcome)
 }
 
 struct ClaudeDriver;
@@ -252,7 +389,7 @@ impl ProbeDriver for ClaudeDriver {
         })
     }
 
-    fn parse_output(&self, stdout: &str, _model: &str) -> (String, f64) {
+    fn parse_output(&self, stdout: &str, _model: &str) -> Result<HarnessAnswer, ProbeFailure> {
         parse_claude_json(stdout)
     }
 }
@@ -318,7 +455,7 @@ impl ProbeDriver for CodexDriver {
         })
     }
 
-    fn parse_output(&self, stdout: &str, model: &str) -> (String, f64) {
+    fn parse_output(&self, stdout: &str, model: &str) -> Result<HarnessAnswer, ProbeFailure> {
         parse_codex_exec_jsonl(stdout, model)
     }
 }
@@ -425,22 +562,31 @@ print(json.dumps({"decision": "deny", "reason": "eval sandbox: no tools allowed 
         })
     }
 
-    fn parse_output(&self, stdout: &str, model: &str) -> (String, f64) {
+    fn parse_output(&self, stdout: &str, model: &str) -> Result<HarnessAnswer, ProbeFailure> {
         parse_agy_json(stdout, model)
     }
 }
 
-fn parse_claude_json(stdout: &str) -> (String, f64) {
-    let parsed: Value = serde_json::from_str(stdout).unwrap_or_else(|_| json!({ "result": stdout }));
-    let answer = parsed.get("result").and_then(Value::as_str).unwrap_or("").to_string();
-    let cost_usd = parsed.get("total_cost_usd").and_then(Value::as_f64).unwrap_or(0.0);
-    (answer, cost_usd)
+fn parse_claude_json(stdout: &str) -> Result<HarnessAnswer, ProbeFailure> {
+    let parsed: Value = serde_json::from_str(stdout).map_err(|e| ProbeFailure::unreadable(e, stdout))?;
+    if parsed.get("is_error").and_then(Value::as_bool) == Some(true) {
+        return Err(ProbeFailure::ReportedError {
+            message: preview(stdout),
+        });
+    }
+    Ok(HarnessAnswer {
+        text: string_field(&parsed, "result").ok_or_else(|| ProbeFailure::unreadable("no answer", stdout))?,
+        cost_usd: parsed
+            .get("total_cost_usd")
+            .and_then(Value::as_f64)
+            .and_then(known_cost),
+    })
 }
 
-fn parse_codex_exec_jsonl(stdout: &str, model: &str) -> (String, f64) {
+fn parse_codex_exec_jsonl(stdout: &str, model: &str) -> Result<HarnessAnswer, ProbeFailure> {
     let mut final_answer: Option<String> = None;
-    let mut last_message = String::new();
-    let mut total_usage = UsageSnapshot::default();
+    let mut last_message: Option<String> = None;
+    let mut turns: Vec<Option<UsageSnapshot>> = Vec::new();
     for line in stdout.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -449,146 +595,215 @@ fn parse_codex_exec_jsonl(stdout: &str, model: &str) -> (String, f64) {
             Some("item.completed") => {
                 if let Some(item) = v.get("item")
                     && item.get("type").and_then(Value::as_str) == Some("agent_message")
-                    && let Some(text) = item.get("text").and_then(Value::as_str)
+                    && let Some(text) = string_field(item, "text")
                 {
                     if item.get("phase").and_then(Value::as_str) == Some("final_answer") {
-                        final_answer = Some(text.to_string());
+                        final_answer = Some(text.clone());
                     }
-                    last_message = text.to_string();
+                    last_message = Some(text);
                 }
             }
             Some("turn.completed") => {
-                if let Some(u) = v.get("usage") {
-                    let turn = UsageSnapshot::from_codex(
-                        u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0),
-                        u.get("cached_input_tokens").and_then(Value::as_u64).unwrap_or(0),
-                        u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0),
-                    );
-                    total_usage.add_cumulative(turn);
-                }
+                turns.push(reported_usage(
+                    &v,
+                    ["input_tokens", "cached_input_tokens", "output_tokens"],
+                    UsageSnapshot::from_codex,
+                ));
             }
+            Some("turn.failed") => return Err(ProbeFailure::ReportedError { message: preview(line) }),
             _ => {}
         }
     }
-    let answer = final_answer.unwrap_or(last_message);
-    let cost_usd = ModelCatalog
-        .lookup(model)
-        .map(|spec| spec.estimate_cost_usd(total_usage))
-        .unwrap_or(0.0);
-    (answer, cost_usd)
-}
-
-fn parse_agy_json(stdout: &str, model: &str) -> (String, f64) {
-    let parsed: Value = serde_json::from_str(stdout).unwrap_or_else(|_| json!({ "response": stdout }));
-    let answer = parsed.get("response").and_then(Value::as_str).unwrap_or("").to_string();
-    let cost_usd = parsed
-        .get("usage")
-        .and_then(|u| {
-            let usage = UsageSnapshot::from_agy(
-                u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0),
-                u.get("cache_read_tokens").and_then(Value::as_u64).unwrap_or(0),
-                u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0),
-            );
-            ModelCatalog.lookup(model).map(|spec| spec.estimate_cost_usd(usage))
+    let usage = turns.into_iter().collect::<Option<Vec<_>>>().map(|turns| {
+        turns.into_iter().fold(UsageSnapshot::default(), |mut total, turn| {
+            total.add_cumulative(turn);
+            total
         })
-        .unwrap_or(0.0);
-    (answer, cost_usd)
+    });
+    Ok(HarnessAnswer {
+        text: final_answer
+            .or(last_message)
+            .ok_or_else(|| ProbeFailure::unreadable("no answer", stdout))?,
+        cost_usd: modeled_cost(model, usage),
+    })
 }
 
-pub fn aggregate_report(harness: Harness, model: String, records: Vec<ProbeRunRecord>) -> EvalRunReport {
-    let gates = EvalGates::default();
-    let mut by_probe: BTreeMap<String, BTreeMap<EvalArm, &ProbeRunRecord>> = BTreeMap::new();
-    for rec in &records {
-        by_probe.entry(rec.probe_id.clone()).or_default().insert(rec.arm, rec);
+fn parse_agy_json(stdout: &str, model: &str) -> Result<HarnessAnswer, ProbeFailure> {
+    let parsed: Value = serde_json::from_str(stdout).map_err(|e| ProbeFailure::unreadable(e, stdout))?;
+    if string_field(&parsed, "status").is_some_and(|status| status != "SUCCESS") {
+        return Err(ProbeFailure::ReportedError {
+            message: preview(stdout),
+        });
     }
-
-    let mut stage1_pairs = Vec::new();
-    let mut stage2_all_pairs = Vec::new();
-    let mut stage2_k3_pairs = Vec::new();
-    let mut stage1_id_scores = Vec::new();
-    let mut stage1_trail = Vec::new();
-    let mut stage2_trail = Vec::new();
-    let mut stage1_cost = 0.0;
-    let mut stage2_cost = 0.0;
-
-    for arms in by_probe.values() {
-        if let (Some(base), Some(s1)) = (arms.get(&EvalArm::NativeCompact), arms.get(&EvalArm::NativePlusLookup)) {
-            stage1_pairs.push(PairedObservation {
-                session_id: base.session_id.clone(),
-                probe_id: base.probe_id.clone(),
-                baseline_score: base.score,
-                treatment_score: s1.score,
-            });
-        }
-        if let Some(s1) = arms.get(&EvalArm::NativePlusLookup) {
-            stage1_cost += s1.cost_usd;
-            if s1.category == ProbeCategory::ExactIdentifier {
-                stage1_id_scores.push(s1.score);
-            }
-            if s1.category == ProbeCategory::ArtifactTrail {
-                stage1_trail.push(s1.score);
-            }
-        }
-        if let (Some(s1), Some(s2)) = (
-            arms.get(&EvalArm::NativePlusLookup),
-            arms.get(&EvalArm::ClearPlusLookup),
-        ) {
-            stage2_cost += s2.cost_usd;
-            if s2.category == ProbeCategory::ArtifactTrail {
-                stage2_trail.push(s2.score);
-            }
-            let pair = PairedObservation {
-                session_id: s1.session_id.clone(),
-                probe_id: s1.probe_id.clone(),
-                baseline_score: s1.score,
-                treatment_score: s2.score,
-            };
-            if s1.compaction_k >= 3 {
-                stage2_k3_pairs.push(pair.clone());
-            }
-            stage2_all_pairs.push(pair);
-        }
-    }
-
-    let stage1_vs_native = session_cluster_bootstrap(&stage1_pairs, 2_000, 42);
-    let stage2_vs_stage1_all = session_cluster_bootstrap(&stage2_all_pairs, 2_000, 42);
-    let stage2_vs_stage1_k3 = session_cluster_bootstrap(&stage2_k3_pairs, 2_000, 42);
-
-    let stage1_identifier_acc_pct = if stage1_id_scores.is_empty() {
-        0.0
-    } else {
-        (stage1_id_scores.iter().sum::<f64>() / stage1_id_scores.len() as f64) * 100.0
-    };
-    let trail_diff_pp = if stage1_trail.is_empty() || stage2_trail.is_empty() {
-        0.0
-    } else {
-        let m1 = stage1_trail.iter().sum::<f64>() / stage1_trail.len() as f64;
-        let m2 = stage2_trail.iter().sum::<f64>() / stage2_trail.len() as f64;
-        (m2 - m1) * 100.0
-    };
-    let cost_ratio = if stage1_cost > 0.0 {
-        stage2_cost / stage1_cost
-    } else {
-        1.0
-    };
-
-    let stage1_decision = gates.evaluate_stage1(stage1_vs_native.diff_pp, stage1_identifier_acc_pct);
-    let stage2_decision = gates.evaluate_stage2(
-        stage2_vs_stage1_k3.diff_pp,
-        stage2_vs_stage1_k3.ci95_low_pp,
-        trail_diff_pp,
-        cost_ratio,
+    let usage = reported_usage(
+        &parsed,
+        ["input_tokens", "cache_read_tokens", "output_tokens"],
+        UsageSnapshot::from_agy,
     );
+    Ok(HarnessAnswer {
+        text: string_field(&parsed, "response").ok_or_else(|| ProbeFailure::unreadable("no answer", stdout))?,
+        cost_usd: modeled_cost(model, usage),
+    })
+}
+
+fn string_field(value: &Value, field: &str) -> Option<String> {
+    value.get(field).and_then(Value::as_str).map(str::to_string)
+}
+
+/// `None` unless all three counts are there. Codex and `agy` write a count of zero, so a missing one is
+/// unknown.
+fn reported_usage(
+    row: &Value,
+    [input, cached, output]: [&str; 3],
+    normalize: fn(u64, u64, u64) -> UsageSnapshot,
+) -> Option<UsageSnapshot> {
+    let usage = row.get("usage")?;
+    let tokens = |field: &str| usage.get(field).and_then(Value::as_u64);
+    Some(normalize(tokens(input)?, tokens(cached)?, tokens(output)?))
+}
+
+fn modeled_cost(model: &str, usage: Option<UsageSnapshot>) -> Option<f64> {
+    known_cost(ModelCatalog.lookup(model)?.estimate_cost_usd(usage?))
+}
+
+/// A probe that both arms of a comparison scored.
+struct ScoredPair<'a> {
+    record: &'a ProbeRunRecord,
+    baseline: &'a ScoredProbe,
+    treatment: &'a ScoredProbe,
+}
+
+/// The only source of a stage's figures, so that its scores, costs and intervals all cover the same
+/// probes.
+fn scored_pairs(records: &[ProbeRunRecord], baseline: EvalArm, treatment: EvalArm) -> Vec<ScoredPair<'_>> {
+    let baseline = scored_in(records, baseline);
+    let treatment = scored_in(records, treatment);
+    baseline
+        .into_iter()
+        .filter_map(|(probe_id, (record, baseline))| {
+            let (_, treatment) = treatment.get(probe_id)?;
+            Some(ScoredPair {
+                record,
+                baseline,
+                treatment,
+            })
+        })
+        .collect()
+}
+
+fn scored_in(records: &[ProbeRunRecord], arm: EvalArm) -> BTreeMap<&str, (&ProbeRunRecord, &ScoredProbe)> {
+    records
+        .iter()
+        .filter(|record| record.arm == arm)
+        .filter_map(|record| match &record.outcome {
+            ProbeOutcome::Scored(scored) => Some((record.probe_id.as_str(), (record, scored))),
+            ProbeOutcome::Failed { .. } => None,
+        })
+        .collect()
+}
+
+fn compare<'a>(pairs: impl Iterator<Item = &'a ScoredPair<'a>>) -> Option<BootstrapResult> {
+    let observations: Vec<PairedObservation> = pairs
+        .map(|pair| PairedObservation {
+            session_id: pair.record.session_id.clone(),
+            probe_id: pair.record.probe_id.clone(),
+            baseline_score: pair.baseline.score,
+            treatment_score: pair.treatment.score,
+        })
+        .collect();
+    session_cluster_bootstrap(&observations, 2_000, 42)
+}
+
+fn mean(scores: impl Iterator<Item = f64>) -> Option<f64> {
+    let scores: Vec<f64> = scores.collect();
+    (!scores.is_empty()).then(|| scores.iter().sum::<f64>() / scores.len() as f64)
+}
+
+fn total_cost<'a>(probes: impl Iterator<Item = &'a ScoredProbe>) -> Option<f64> {
+    let costs = probes.map(|probe| probe.cost_usd).collect::<Option<Vec<f64>>>()?;
+    (!costs.is_empty()).then(|| costs.iter().sum())
+}
+
+fn summarize_arm(records: &[ProbeRunRecord], arm: EvalArm) -> ArmSummary {
+    let scored = scored_in(records, arm);
+    let mut failed = BTreeMap::new();
+    for record in records.iter().filter(|record| record.arm == arm) {
+        if let ProbeOutcome::Failed { failure } = &record.outcome {
+            let count: &mut usize = failed.entry(failure.as_str()).or_default();
+            *count = count.saturating_add(1);
+        }
+    }
+    let probes: BTreeSet<&str> = records.iter().map(|record| record.probe_id.as_str()).collect();
+    let recorded: BTreeSet<&str> = records
+        .iter()
+        .filter(|record| record.arm == arm)
+        .map(|record| record.probe_id.as_str())
+        .collect();
+    let mean_pct = |category: Option<ProbeCategory>| {
+        mean(
+            scored
+                .values()
+                .filter(|(record, _)| category.is_none_or(|c| record.category == c))
+                .map(|(_, probe)| probe.score),
+        )
+        .map(|score| score * 100.0)
+    };
+    ArmSummary {
+        arm,
+        scored: scored.len(),
+        failed,
+        not_recorded: probes.difference(&recorded).count(),
+        mean_pct: mean_pct(None),
+        trail_pct: mean_pct(Some(ProbeCategory::ArtifactTrail)),
+        identifier_pct: mean_pct(Some(ProbeCategory::ExactIdentifier)),
+        human_ask_pct: mean_pct(Some(ProbeCategory::HumanAsk)),
+        total_cost_usd: total_cost(scored.values().map(|(_, probe)| *probe)),
+    }
+}
+
+pub fn aggregate_report(run: EvalRun) -> EvalRunReport {
+    let stage1 = scored_pairs(&run.records, EvalArm::NativeCompact, EvalArm::NativePlusLookup);
+    let stage2 = scored_pairs(&run.records, EvalArm::NativePlusLookup, EvalArm::ClearPlusLookup);
+
+    let stage1_vs_native = compare(stage1.iter());
+    let stage1_identifier_acc_pct = mean(
+        stage1
+            .iter()
+            .filter(|pair| pair.record.category == ProbeCategory::ExactIdentifier)
+            .map(|pair| pair.treatment.score),
+    )
+    .map(|score| score * 100.0);
+
+    let stage2_vs_stage1_all = compare(stage2.iter());
+    let stage2_vs_stage1_k3 = compare(stage2.iter().filter(|pair| pair.record.compaction_k >= 3));
+    let trail = || {
+        stage2
+            .iter()
+            .filter(|pair| pair.record.category == ProbeCategory::ArtifactTrail)
+    };
+    let stage2_trail_diff_pp = mean(trail().map(|pair| pair.treatment.score))
+        .zip(mean(trail().map(|pair| pair.baseline.score)))
+        .map(|(treatment, baseline)| (treatment - baseline) * 100.0);
+    let stage2_cost_ratio = total_cost(stage2.iter().map(|pair| pair.treatment))
+        .zip(total_cost(stage2.iter().map(|pair| pair.baseline)))
+        .map(|(treatment, baseline)| treatment / baseline);
+
+    let stage1_decision = run
+        .gates
+        .evaluate_stage1(stage1_vs_native.map(|result| result.diff_pp), stage1_identifier_acc_pct);
+    let stage2_decision = run
+        .gates
+        .evaluate_stage2(stage2_vs_stage1_k3, stage2_trail_diff_pp, stage2_cost_ratio);
 
     EvalRunReport {
-        harness: Some(harness),
-        model,
-        gates,
-        records,
+        arms: EvalArm::ALL.map(|arm| summarize_arm(&run.records, arm)).to_vec(),
+        run,
         stage1_vs_native,
         stage2_vs_stage1_all,
         stage2_vs_stage1_k3,
         stage1_identifier_acc_pct,
+        stage2_trail_diff_pp,
+        stage2_cost_ratio,
         stage1_decision,
         stage2_decision,
     }
@@ -612,6 +827,7 @@ mod tests {
 
     use super::*;
     use crate::corpus::Split;
+    use crate::gates::InconclusiveReason;
 
     fn sample_window_and_probe() -> (ReplayWindow, EvalProbe) {
         let probe = EvalProbe {
@@ -624,37 +840,36 @@ mod tests {
             question: "Which ticket was referenced?".into(),
             expected_tokens: vec!["PROJ-123".into(), "src/lib.rs".into()],
         };
-        let window = ReplayWindow {
-            window_id: "claude:sess-1#k3".into(),
-            session_id: "claude:sess-1".into(),
-            session_key: SessionKey::Claude {
-                session_id: "sess-1".into(),
-                agent_id: None,
-            },
-            harness: Harness::Claude,
-            split: Split::Dev,
-            project_lineage: "repo:demo".into(),
-            transcript_path: PathBuf::from("/work/transcript.jsonl"),
-            compaction_k: 3,
-            cutoff_seq: EventSeq(42),
-            native_summary: "Native summary text".into(),
-            domain_checkpoint: "Domain checkpoint text".into(),
-            stage1_injection: "Stage 1 injection text".into(),
-            probes: vec![probe.clone()],
-        };
+        let window = saved_window(&probe, "Domain checkpoint text".into());
         (window, probe)
+    }
+
+    /// A window as `extract` saves it.
+    fn saved_window(probe: &EvalProbe, domain_checkpoint: Value) -> ReplayWindow {
+        serde_json::from_value(json!({
+            "window_id": "claude:sess-1#k3",
+            "session_id": "claude:sess-1",
+            "session_key": SessionKey::Claude { session_id: "sess-1".into(), agent_id: None },
+            "harness": Harness::Claude,
+            "split": Split::Dev,
+            "project_lineage": "repo:demo",
+            "transcript_path": "/work/transcript.jsonl",
+            "compaction_k": 3,
+            "cutoff_seq": 42,
+            "native_summary": "Native summary text",
+            "domain_checkpoint": domain_checkpoint,
+            "stage1_injection": "Stage 1 injection text",
+            "probes": [probe],
+        }))
+        .unwrap()
     }
 
     #[test]
     fn parses_claude_json_answer_and_cost() {
         let sample = r#"{"type":"result","result":"PROJ-123 in src/lib.rs","total_cost_usd":0.042}"#;
-        let (ans, cost) = parse_claude_json(sample);
-        assert_eq!(ans, "PROJ-123 in src/lib.rs");
-        assert!((cost - 0.042).abs() < 1e-9, "unexpected cost: {cost}");
-
-        let (plain_ans, plain_cost) = parse_claude_json("plain text fallback");
-        assert_eq!(plain_ans, "plain text fallback");
-        assert!((plain_cost - 0.0).abs() < 1e-9);
+        let answer = parse_claude_json(sample).unwrap();
+        assert_eq!(answer.text, "PROJ-123 in src/lib.rs");
+        assert_cost(answer.cost_usd, 0.042);
     }
 
     #[test]
@@ -667,31 +882,258 @@ mod tests {
             r#"{"type":"turn.completed","usage":{"input_tokens":100000,"cached_input_tokens":80000,"output_tokens":500}}"#,
             "\n"
         );
-        let (ans, cost) = parse_codex_exec_jsonl(sample, "gpt-6.2-sol");
-        assert_eq!(ans, "RXAI-488 in src/foo.rs");
+        let answer = parse_codex_exec_jsonl(sample, "gpt-6.2-sol").unwrap();
+        assert_eq!(answer.text, "RXAI-488 in src/foo.rs");
         // uncached 20k * $2/M = $0.04 + cached 80k * $0.10/M = $0.008 + 500 * $10/M = $0.005 -> $0.053
-        assert!((cost - 0.053).abs() < 1e-6, "unexpected cost: {cost}");
+        assert_cost(answer.cost_usd, 0.053);
     }
 
     #[test]
     fn parses_agy_json_answer_and_cost() {
         let sample = r#"{"status":"SUCCESS","response":"src/bar.rs","usage":{"input_tokens":10000,"cache_read_tokens":40000,"output_tokens":1000}}"#;
-        let (ans, cost) = parse_agy_json(sample, "gemini-4-neon-medium");
-        assert_eq!(ans, "src/bar.rs");
+        let answer = parse_agy_json(sample, "gemini-4-neon-medium").unwrap();
+        assert_eq!(answer.text, "src/bar.rs");
         // uncached 10k * $3/M = $0.030 + cached 40k * $0.15/M = $0.006 + 1k * $15/M = $0.015 -> $0.051
-        assert!((cost - 0.051).abs() < 1e-6, "unexpected cost: {cost}");
+        assert_cost(answer.cost_usd, 0.051);
+    }
+
+    fn assert_cost(actual: Option<f64>, expected: f64) {
+        assert!(
+            actual.is_some_and(|cost| (cost - expected).abs() < 1e-6),
+            "expected ${expected}, got {actual:?}"
+        );
+    }
+
+    #[test]
+    fn output_without_an_answer_is_a_failure_even_when_it_names_the_expected_tokens() {
+        let (_, probe) = sample_window_and_probe();
+        let run = |harness, stdout: &str| run_prepared_probe(harness, prints(stdout), "opus", &probe);
+        for harness in [Harness::Claude, Harness::Codex, Harness::Agy] {
+            for stdout in ["", "panicked at PROJ-123 src/lib.rs", r#"{"text":"PROJ-123"}"#] {
+                let result = run(harness, stdout);
+                assert!(
+                    matches!(result, Err(ProbeFailure::UnreadableOutput { .. })),
+                    "{harness:?} {stdout:?}: {result:?}"
+                );
+            }
+        }
+        for (harness, stdout) in [
+            (Harness::Claude, r#"{"is_error":true,"result":"API Error on PROJ-123"}"#),
+            (
+                Harness::Codex,
+                "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"PROJ-123\"}}\n{\"type\":\"turn.failed\",\"error\":{\"message\":\"overloaded\"}}",
+            ),
+            (Harness::Agy, r#"{"status":"ERROR","response":"PROJ-123"}"#),
+        ] {
+            let result = run(harness, stdout);
+            assert!(
+                matches!(result, Err(ProbeFailure::ReportedError { .. })),
+                "{harness:?}: {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cost_is_unknown_without_a_price_or_a_full_token_count() {
+        let codex = |usage: Value| {
+            format!(
+                "{}\n{}",
+                json!({"type": "item.completed", "item": {"type": "agent_message", "text": "a"}}),
+                json!({"type": "turn.completed", "usage": usage})
+            )
+        };
+        let full = json!({"input_tokens": 100, "cached_input_tokens": 0, "output_tokens": 5});
+        let partial = json!({"input_tokens": 100, "output_tokens": 5});
+        let cost = |stdout: &str, model| parse_codex_exec_jsonl(stdout, model).unwrap().cost_usd;
+        assert!(cost(&codex(full.clone()), "gpt-6.2-sol").is_some());
+        assert_eq!(cost(&codex(full.clone()), "a-local-model"), None);
+        assert_eq!(cost(&codex(partial.clone()), "gpt-6.2-sol"), None);
+        assert_eq!(
+            cost(&format!("{}\n{}", codex(full), codex(partial)), "gpt-6.2-sol"),
+            None
+        );
+
+        assert_eq!(parse_claude_json(r#"{"result":"a"}"#).unwrap().cost_usd, None);
+        let agy = r#"{"response":"a","usage":{"input_tokens":10}}"#;
+        assert_eq!(parse_agy_json(agy, "gemini-4-neon-medium").unwrap().cost_usd, None);
+    }
+
+    #[test]
+    fn a_window_without_a_checkpoint_fails_only_the_arms_that_need_one() {
+        let (_, probe) = sample_window_and_probe();
+        // Older files hold the native summary where there was no checkpoint.
+        for saved in [Value::Null, json!("Native summary text")] {
+            let window = saved_window(&probe, saved);
+            for arm in EvalArm::ALL {
+                let prepared = prepare_probe(
+                    Harness::Claude,
+                    Path::new("ctxctl"),
+                    Path::new("/eval"),
+                    "opus",
+                    &window,
+                    &probe,
+                    arm,
+                );
+                match arm {
+                    EvalArm::NativeCompact | EvalArm::NativePlusLookup => assert!(prepared.is_ok(), "{arm:?}"),
+                    EvalArm::ClearNoLookup | EvalArm::ClearPlusLookup => {
+                        assert_eq!(prepared.unwrap_err(), ProbeFailure::NoCheckpoint, "{arm:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    fn record(probe_id: &str, category: ProbeCategory, arm: EvalArm, outcome: ProbeOutcome) -> ProbeRunRecord {
+        ProbeRunRecord {
+            window_id: "w".into(),
+            session_id: "s".into(),
+            probe_id: probe_id.into(),
+            category,
+            compaction_k: 3,
+            arm,
+            outcome,
+        }
+    }
+
+    fn scored(score: f64, cost_usd: Option<f64>) -> ProbeOutcome {
+        ProbeOutcome::Scored(ScoredProbe {
+            score,
+            cost_usd,
+            answer_preview: "answer".into(),
+        })
+    }
+
+    fn report(records: Vec<ProbeRunRecord>) -> EvalRunReport {
+        aggregate_report(EvalRun {
+            harness: Some(Harness::Claude),
+            model: "opus".into(),
+            gates: EvalGates::default(),
+            records,
+        })
+    }
+
+    fn complete_records() -> Vec<ProbeRunRecord> {
+        let mut records = Vec::new();
+        for (probe_id, category) in [
+            ("trail", ProbeCategory::ArtifactTrail),
+            ("id", ProbeCategory::ExactIdentifier),
+        ] {
+            for (arm, score) in [
+                (EvalArm::NativeCompact, 0.2),
+                (EvalArm::NativePlusLookup, 0.9),
+                (EvalArm::ClearNoLookup, 0.5),
+                (EvalArm::ClearPlusLookup, 1.0),
+            ] {
+                records.push(record(probe_id, category, arm, scored(score, Some(0.1))));
+            }
+        }
+        records
+    }
+
+    #[test]
+    fn a_probe_that_failed_in_one_arm_is_counted_and_left_out_of_every_stage_figure() {
+        let whole = report(complete_records());
+        assert_eq!(whole.stage1_decision, GateDecision::Go);
+        assert_eq!(whole.stage2_decision, GateDecision::Go);
+
+        let mut records = complete_records();
+        for (probe_id, category) in [
+            ("trail-2", ProbeCategory::ArtifactTrail),
+            ("id-2", ProbeCategory::ExactIdentifier),
+        ] {
+            let failed = ProbeOutcome::Failed {
+                failure: ProbeFailure::NoCheckpoint,
+            };
+            records.push(record(
+                probe_id,
+                category,
+                EvalArm::NativePlusLookup,
+                scored(0.0, Some(9.0)),
+            ));
+            records.push(record(probe_id, category, EvalArm::ClearPlusLookup, failed));
+        }
+        let partial = report(records);
+
+        assert_eq!(partial.stage1_vs_native, whole.stage1_vs_native);
+        assert_eq!(partial.stage1_identifier_acc_pct, whole.stage1_identifier_acc_pct);
+        assert_eq!(partial.stage2_vs_stage1_all, whole.stage2_vs_stage1_all);
+        assert_eq!(partial.stage2_vs_stage1_k3, whole.stage2_vs_stage1_k3);
+        assert_eq!(partial.stage2_trail_diff_pp, whole.stage2_trail_diff_pp);
+        assert_eq!(partial.stage2_cost_ratio, whole.stage2_cost_ratio);
+
+        let arm = |wanted| partial.arms.iter().find(|summary| summary.arm == wanted).unwrap();
+        let clear = arm(EvalArm::ClearPlusLookup);
+        assert_eq!((clear.scored, clear.not_recorded), (2, 0));
+        assert_eq!(clear.failed, BTreeMap::from([("no checkpoint", 2)]));
+        let native = arm(EvalArm::NativeCompact);
+        assert_eq!((native.scored, native.not_recorded), (2, 2));
+        assert_eq!(native.failed, BTreeMap::new());
+    }
+
+    #[test]
+    fn a_run_that_scored_nothing_has_no_figures() {
+        let report = report(vec![record(
+            "id",
+            ProbeCategory::ExactIdentifier,
+            EvalArm::NativeCompact,
+            ProbeOutcome::Failed {
+                failure: ProbeFailure::Exited {
+                    status: "exit status: 1".into(),
+                    stderr: "overloaded".into(),
+                },
+            },
+        )]);
+        for arm in &report.arms {
+            assert_eq!((arm.scored, arm.mean_pct, arm.total_cost_usd), (0, None, None));
+        }
+        assert_eq!(report.stage2_cost_ratio, None);
+        assert!(matches!(report.stage1_decision, GateDecision::Inconclusive(_)));
+        assert!(matches!(report.stage2_decision, GateDecision::Inconclusive(_)));
+    }
+
+    #[test]
+    fn a_results_file_reads_back_the_same_and_an_older_one_has_unknown_costs_where_it_says_zero() {
+        let mut records = complete_records();
+        records.push(record(
+            "id-2",
+            ProbeCategory::ExactIdentifier,
+            EvalArm::ClearPlusLookup,
+            ProbeOutcome::Failed {
+                failure: ProbeFailure::NoCheckpoint,
+            },
+        ));
+        let saved = serde_json::to_value(report(records)).unwrap();
+        let reread: EvalRun = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(serde_json::to_value(aggregate_report(reread)).unwrap(), saved);
+
+        let row = |arm: &str, score: f64| {
+            json!({
+                "window_id": "w", "session_id": "s", "probe_id": "trail", "category": "artifact_trail",
+                "compaction_k": 3, "arm": arm, "score": score, "cost_usd": 0.0, "answer_preview": "a",
+            })
+        };
+        let older = json!({
+            "model": "a-local-model",
+            "gates": EvalGates::default(),
+            "records": [row("native-plus-lookup", 0.5), row("clear-plus-lookup", 1.0)],
+            "stage1_vs_native": {"diff_pp": 0.0, "n_probes": 0},
+            "stage1_identifier_acc_pct": 0.0,
+            "stage2_decision": "go",
+        });
+        let older = aggregate_report(serde_json::from_value(older).unwrap());
+        assert_eq!(older.stage2_vs_stage1_k3.map(|k3| k3.n_probes), Some(1));
+        assert_eq!(
+            older.stage2_decision,
+            GateDecision::Inconclusive(vec![InconclusiveReason::UnknownCost])
+        );
     }
 
     #[test]
     fn a_probe_reads_the_archive_only_up_to_the_cutoff_and_only_when_its_arm_allows_lookup() {
         let (window, probe) = sample_window_and_probe();
         for harness in [Harness::Claude, Harness::Codex, Harness::Agy] {
-            for arm in [
-                EvalArm::NativeCompact,
-                EvalArm::NativePlusLookup,
-                EvalArm::ClearNoLookup,
-                EvalArm::ClearPlusLookup,
-            ] {
+            for arm in EvalArm::ALL {
                 let bin = Path::new("/opt/bin/ctxctl");
                 let prepared = prepare_probe(harness, bin, Path::new("/eval"), "model", &window, &probe, arm).unwrap();
                 let given = everything_given_to(&prepared);
@@ -727,8 +1169,8 @@ mod tests {
     }
 
     #[test]
-    fn shared_runner_scores_records_and_reports_errors_for_all_harnesses() {
-        let (window, probe) = sample_window_and_probe();
+    fn shared_runner_scores_answers_and_reports_errors_for_all_harnesses() {
+        let (_, probe) = sample_window_and_probe();
         let long_tail = "x".repeat(300);
 
         let claude_out = json!({
@@ -752,30 +1194,17 @@ mod tests {
         ];
 
         for (harness, model, payload, expected_score, expected_cost, expected_preview_len) in cases {
-            let scratch = TempDir::new().unwrap();
-            let scratch_path = scratch.path().to_path_buf();
-            let mut command = Command::new("sh");
-            command.args(["-c", "printf '%s' \"$1\"", "sh", &payload]);
-            let prepared = PreparedProbe {
-                command,
-                _scratch: scratch,
-            };
-
-            let rec = run_prepared_probe(harness, prepared, model, &window, &probe, EvalArm::NativePlusLookup)
-                .expect("fake probe command should succeed");
+            let prepared = prints(&payload);
+            let scratch_path = prepared._scratch.path().to_path_buf();
+            let scored =
+                run_prepared_probe(harness, prepared, model, &probe).expect("fake probe command should succeed");
             assert!(!scratch_path.exists(), "scratch dir should be removed after run");
-            assert_eq!(rec.window_id, window.window_id);
-            assert_eq!(rec.session_id, window.session_id);
-            assert_eq!(rec.probe_id, probe.probe_id);
-            assert_eq!(rec.category, probe.category);
-            assert_eq!(rec.compaction_k, window.compaction_k);
-            assert_eq!(rec.arm, EvalArm::NativePlusLookup);
-            assert!((rec.score - expected_score).abs() < 1e-9);
-            assert!((rec.cost_usd - expected_cost).abs() < 1e-6);
-            assert_eq!(rec.answer_preview.chars().count(), expected_preview_len);
+            assert!((scored.score - expected_score).abs() < 1e-9);
+            assert_cost(scored.cost_usd, expected_cost);
+            assert_eq!(scored.answer_preview.chars().count(), expected_preview_len);
         }
 
-        // Non-zero exit includes harness label and stderr, and cleans up scratch.
+        // Cleans up scratch after a non-zero exit too.
         let scratch = TempDir::new().unwrap();
         let scratch_path = scratch.path().to_path_buf();
         let mut failing = Command::new("sh");
@@ -787,16 +1216,19 @@ mod tests {
                 _scratch: scratch,
             },
             "gpt-6.2-sol",
-            &window,
             &probe,
-            EvalArm::NativeCompact,
         )
         .unwrap_err();
-        assert!(err.starts_with("codex exited "), "unexpected error: {err}");
-        assert!(err.ends_with(": boom"), "unexpected error: {err}");
+        assert_eq!(
+            err,
+            ProbeFailure::Exited {
+                status: "exit status: 7".into(),
+                stderr: "boom".into()
+            }
+        );
         assert!(!scratch_path.exists());
 
-        // Launch failure includes harness label and cleans up scratch.
+        // And after a harness that never started.
         let scratch = TempDir::new().unwrap();
         let scratch_path = scratch.path().to_path_buf();
         let missing_bin = scratch_path.join("no-such-harness-binary");
@@ -807,12 +1239,20 @@ mod tests {
                 _scratch: scratch,
             },
             "opus",
-            &window,
             &probe,
-            EvalArm::NativeCompact,
         )
         .unwrap_err();
-        assert!(err.starts_with("failed to launch claude: "), "unexpected error: {err}");
+        assert!(matches!(err, ProbeFailure::NotLaunched { .. }), "{err:?}");
         assert!(!scratch_path.exists());
+    }
+
+    /// Stands in for a harness that prints `stdout` and exits normally.
+    fn prints(stdout: &str) -> PreparedProbe {
+        let mut command = Command::new("printf");
+        command.args(["%s", stdout]);
+        PreparedProbe {
+            command,
+            _scratch: TempDir::new().unwrap(),
+        }
     }
 }

@@ -3,6 +3,7 @@ use ctxctl_render::trail_lines;
 
 /// Below the 50,000 characters at which Claude Code saves a tool's result to a file.
 const MAX_CHARS: usize = 40_000;
+const TRIMMED_HANDOFF_CHARS: usize = 12_000;
 const PER_QUOTE_MAX_CHARS: usize = 2_000;
 const QUOTE_EDGE_CHARS: usize = 300;
 
@@ -89,6 +90,16 @@ pub fn build_checkpoint(input: &CheckpointInput) -> Result<String, CheckpointErr
     Ok(format!("{core}{sections}{footer}"))
 }
 
+/// `build_checkpoint`, trying once more with the start of the handoff if all of it doesn't fit.
+pub fn build_checkpoint_within_limit(input: CheckpointInput) -> Result<String, CheckpointError> {
+    build_checkpoint(&input).or_else(|CheckpointError::BudgetExceeded| {
+        build_checkpoint(&CheckpointInput {
+            handoff: input.handoff.chars().take(TRIMMED_HANDOFF_CHARS).collect(),
+            ..input
+        })
+    })
+}
+
 fn compact_quote(text: &RedactedText, seq: EventSeq, max_chars: usize) -> String {
     if text.char_len() <= max_chars {
         return text.on_one_line().into_inner();
@@ -145,6 +156,30 @@ mod tests {
             human_quotes: vec![],
         };
         assert_eq!(build_checkpoint(&input), Err(CheckpointError::BudgetExceeded));
+    }
+
+    #[test]
+    fn a_long_handoff_is_cut_to_fit_but_a_trail_over_the_limit_leaves_no_checkpoint() {
+        let long_handoff = CheckpointInput {
+            handoff: "a".repeat(41_000),
+            archive_start: EventSeq(1),
+            archive_end: EventSeq(10),
+            artifact_trail: ArtifactTrail::default(),
+            human_quotes: vec![],
+        };
+        assert!(build_checkpoint_within_limit(long_handoff.clone()).is_ok());
+
+        let long_trail = CheckpointInput {
+            artifact_trail: ArtifactTrail::fold((0..60).map(|i| ToolEffect::Edit {
+                path: format!("{}/{i}.rs", "d".repeat(700)),
+                status: EffectStatus::Confirmed,
+            })),
+            ..long_handoff
+        };
+        assert_eq!(
+            build_checkpoint_within_limit(long_trail),
+            Err(CheckpointError::BudgetExceeded)
+        );
     }
 
     #[test]

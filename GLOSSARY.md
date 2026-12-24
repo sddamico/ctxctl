@@ -54,6 +54,10 @@
 
 **Probe**: a ground-truth question derived strictly from events before `t_cut`, evaluated in an isolated single-turn conversation with `ReadCutoff::At(t_cut)` enforced on every retrieval path.
 
+**Probe Outcome**: what became of a probe in one arm: `Scored`, or `Failed` with a `ProbeFailure` that says why. A failed probe has no score, which differs from a score of 0.
+
+**Scored Pair**: a probe that both arms of a comparison scored. All of a stage's figures come from its scored pairs.
+
 **Replay Arm**: one of the four setups compared on every probe: `native-compact`, `native+lookup`, `clear-no-lookup` and `clear+lookup`.
 
 **Finding**: one thing that `ctxctl doctor` found about the archive's permissions, a harness or its plugin, with a `Severity`. A check that can't be made is a `Finding` too. Doctor exits 1 if one is a `Fail`.

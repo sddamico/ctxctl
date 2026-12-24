@@ -9,7 +9,7 @@ use ctxctl_render::post_compaction_message;
 use ctxctl_store::{ArchiveStore, StoredRedactedEvent};
 use serde::{Deserialize, Serialize};
 
-use crate::checkpoint::{CheckpointInput, build_checkpoint};
+use crate::checkpoint::{CheckpointInput, build_checkpoint_within_limit};
 use crate::corpus::{CandidateSession, Split};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,11 +49,21 @@ pub struct ReplayWindow {
     pub cutoff_seq: EventSeq,
     /// The actual native compaction summary recorded in the transcript right after `cutoff_seq`.
     pub native_summary: String,
-    /// The checkpoint, with the native summary as its handoff.
-    pub domain_checkpoint: String,
+    /// The checkpoint, with the native summary as its handoff. `None` if it doesn't fit its limit.
+    domain_checkpoint: Option<String>,
     /// What the hook tells the model after compaction.
     pub stage1_injection: String,
     pub probes: Vec<EvalProbe>,
+}
+
+impl ReplayWindow {
+    /// What the `clear-*` arms give the model. Some saved windows hold the bare native summary where
+    /// the checkpoint didn't fit, and a score for that would be a `native-*` score.
+    pub fn checkpoint(&self) -> Option<&str> {
+        self.domain_checkpoint
+            .as_deref()
+            .filter(|checkpoint| *checkpoint != self.native_summary)
+    }
 }
 
 struct ZeroClock;
@@ -114,14 +124,7 @@ pub fn extract_windows(
             artifact_trail: trail.clone(),
             human_quotes,
         };
-        let domain_checkpoint = build_checkpoint(&ckpt_input).unwrap_or_else(|_| {
-            // Trim over-long native handoff to fit test budget cleanly.
-            let trimmed = CheckpointInput {
-                handoff: native_summary.chars().take(12_000).collect(),
-                ..ckpt_input
-            };
-            build_checkpoint(&trimmed).unwrap_or_else(|_| native_summary.clone())
-        });
+        let domain_checkpoint = build_checkpoint_within_limit(ckpt_input).ok();
 
         let context = PostCompactContext {
             trail,

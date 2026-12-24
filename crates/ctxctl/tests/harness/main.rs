@@ -24,6 +24,7 @@ mod harness;
 mod model;
 
 use std::fs;
+use std::process::Command;
 
 use harness::{Harness, LimitFiles, Session, Subagents};
 use model::{Call, Reply};
@@ -407,6 +408,21 @@ fn after_compaction_the_archive_keeps_earlier_turns(harness: &'static dyn Harnes
     assert!(trail(&report).contains(&last), "{report:#}");
 }
 
+fn doctor_finds_the_plugin_that_the_harness_installed(harness: &'static dyn Harness) {
+    let session = Session::new(harness);
+    harness.install_in_settings(&session.machine);
+    let out = Command::new(env!("CARGO_BIN_EXE_ctxctl"))
+        .args(["doctor", harness.bin()])
+        .env_clear()
+        .env("HOME", session.machine.home())
+        .current_dir(session.machine.project())
+        .output()
+        .unwrap();
+    let report = String::from_utf8(out.stdout).unwrap();
+    let is_on = |line: &str| line.contains("[ok] the ctxctl") && line.contains("plugin is on");
+    assert!(report.lines().any(is_on), "{report}");
+}
+
 macro_rules! harness_tests {
     ($($module:ident: $harness:expr => [$($test:ident),+ $(,)?];)+) => {$(
         mod $module {
@@ -423,6 +439,7 @@ macro_rules! harness_tests {
 
 harness_tests! {
     claude_code: crate::claude::Claude => [
+        doctor_finds_the_plugin_that_the_harness_installed,
         the_trail_matches_what_the_tools_did,
         a_file_the_shell_writes_is_in_the_trail,
         the_archive_returns_what_was_said_in_an_earlier_run,
@@ -435,6 +452,7 @@ harness_tests! {
         a_subagent_sees_its_own_session_and_never_its_parents,
     ];
     codex_cli: crate::codex::Codex => [
+        doctor_finds_the_plugin_that_the_harness_installed,
         the_trail_matches_what_the_tools_did,
         a_file_the_shell_writes_is_in_the_trail,
         the_archive_returns_what_was_said_in_an_earlier_run,
@@ -447,6 +465,7 @@ harness_tests! {
     ];
     // Antigravity has no compaction hook, so nothing can be injected, and no settings file for its limit.
     antigravity: crate::agy::Agy => [
+        doctor_finds_the_plugin_that_the_harness_installed,
         the_trail_matches_what_the_tools_did,
         a_file_the_shell_writes_is_in_the_trail,
         a_command_that_fails_in_the_background_is_not_confirmed,

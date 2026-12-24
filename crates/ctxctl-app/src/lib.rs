@@ -8,6 +8,7 @@
 
 pub mod config;
 mod context_limits;
+mod diagnose;
 mod git;
 mod lifecycle;
 mod session;
@@ -24,6 +25,7 @@ use thiserror::Error;
 
 pub use config::AppConfig;
 pub use context_limits::{CodexConfig, CompactAt, ConfigFile, ContextLimits};
+pub use diagnose::{Finding, SetIn, Severity, diagnose};
 pub use lifecycle::{SessionStarted, StepError};
 pub use session::{BoundSession, CallIdentity, HookIdentity, LocalTranscript, PinnedSession, local_transcripts};
 

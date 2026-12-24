@@ -10,9 +10,16 @@ use crate::context_limits::ContextLimits;
 #[derive(Clone, Debug)]
 pub struct AppConfig {
     pub state_dir: PathBuf,
-    pub claude_config_dir: PathBuf,
-    pub codex_home: PathBuf,
-    pub agy_data_dir: PathBuf,
+    // The harnesses' directories stay in this crate, which alone knows what is in them.
+    pub(crate) claude_config_dir: PathBuf,
+    pub(crate) codex_home: PathBuf,
+    pub(crate) agy_data_dir: PathBuf,
+    /// Where Antigravity keeps its plugins, wherever its data is.
+    pub(crate) agy_config_dir: PathBuf,
+    /// Whether the shell sets `ANTHROPIC_BASE_URL`. Its value can hold a credential.
+    pub(crate) anthropic_base_url: bool,
+    /// The shell's `ENABLE_TOOL_SEARCH`.
+    pub(crate) enable_tool_search: Option<String>,
     /// Whether to show the meter in Antigravity.
     pub agy_meter: bool,
     pub context_limits: ContextLimits,
@@ -55,6 +62,9 @@ impl AppConfig {
             claude_config_dir,
             codex_home,
             agy_data_dir,
+            agy_config_dir: home.join(".gemini/config"),
+            anthropic_base_url: var("ANTHROPIC_BASE_URL").is_some_and(|v| !v.is_empty()),
+            enable_tool_search: var("ENABLE_TOOL_SEARCH").and_then(|v| v.into_string().ok()),
             agy_meter: var("CTXCTL_AGY_METER").is_none_or(|v| v != "0"),
             context_limits,
             limits: PolicyLimits::default(),
@@ -68,6 +78,9 @@ impl AppConfig {
             claude_config_dir: dir.join("claude"),
             codex_home: dir.join("codex"),
             agy_data_dir: dir.join("agy"),
+            agy_config_dir: dir.join("agy-config"),
+            anthropic_base_url: false,
+            enable_tool_search: None,
             agy_meter: true,
             context_limits: ContextLimits::default(),
             limits: PolicyLimits::default(),

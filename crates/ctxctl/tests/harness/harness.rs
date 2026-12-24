@@ -18,6 +18,8 @@ pub trait Harness: Sync {
     fn bin(&self) -> &'static str;
     /// Points the harness at the model and installs the plugin the way a user would.
     fn install(&self, machine: &Machine, model_url: &str);
+    /// Records the plugin in the harness's settings, where `install` loads it for each run instead.
+    fn install_in_settings(&self, _machine: &Machine) {}
     fn prompt(&self, machine: &Machine, model_url: &str, resume: Option<&str>, prompt: &str) -> Command;
     /// Reads the session ID from the output of a run.
     fn session_id(&self, stdout: &str) -> Option<String>;

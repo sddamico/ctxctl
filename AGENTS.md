@@ -135,6 +135,7 @@ Schemas and `_meta` keys come from live captures in [docs/phase0-verification.md
 - `agy` marks a tool's step `DONE`, `ERROR` or `INVALID` when it ends. A command it moves to the background gets one `RUNNING` row and no other, so its effects stay `Attempted`. How it ended is only in the text of a later `SYSTEM_MESSAGE`, which the parser doesn't read
 - `agy` doesn't record the directory a command ran in, so a relative path that the shell writes to is left out of its trail unless the command first runs `cd` to an absolute path
 - `agy` 1.6.3 saves an MCP result over 10,240 bytes to a file and gives the agent only its path. Codex 0.179.0 truncates one over 40,000 bytes, and Claude Code 2.1.357 saves one over 50,000 characters to a file. All three count the decoded text, not its JSON-RPC escapes
+- `ctxctl doctor` reads where each harness records its plugins. Claude Code has `enabledPlugins` in its settings and what it installed in `plugins/installed_plugins.json`. Codex has `plugins` in `config.toml`, and a hook runs only once `hooks.state` has its `trusted_hash`. `agy` has a directory for each plugin in `~/.gemini/config/plugins`, wherever its data directory is, and `config.json` beside that turns one off
 - An `agy` prompt starts an updater that replaces the installed binary, unless `AGY_CLI_DISABLE_AUTO_UPDATE` is set. Claude Code and Codex left theirs alone in the harness tests
 - `agy` records compaction as `type: "CHECKPOINT"` and has no compaction hook, so nothing is injected after it. Prefer `transcript_full.jsonl`, since `transcript.jsonl` truncates fields
 
@@ -142,7 +143,7 @@ Schemas and `_meta` keys come from live captures in [docs/phase0-verification.md
 
 `crates/ctxctl/tests/harness` runs the real `claude`, `codex` and `agy` with the shipped plugin and an empty home. A local server plays the model from a script, so runs need no account and no network. CI runs them on every push and daily against the latest releases.
 
-- Assert on what the model receives, not on ctxctl's own output
+- Assert on what the model receives, not on ctxctl's own output. `ctxctl doctor` is the exception, because no model sees it
 - Write a scenario once, against `Harness`, and list it for every harness that supports it
 - When a harness changes how it records something, reproduce it here before changing a parser
 - Read results in a later prompt than the calls that made them: Claude Code writes its transcript slightly behind the conversation

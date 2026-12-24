@@ -52,4 +52,6 @@
 
 **Replay Arm**: one of the four setups compared on every probe: `native-compact`, `native+lookup`, `clear-no-lookup` and `clear+lookup`.
 
+**Finding**: one thing that `ctxctl doctor` found about the archive's permissions, a harness or its plugin, with a `Severity`. A check that can't be made is a `Finding` too. Doctor exits 1 if one is a `Fail`.
+
 **Stage 1 / Stage 2**: names the evals use for the two designs they compared. Stage 1 is native compaction plus archive lookup, which is what `ctxctl` ships. Stage 2 replaced compaction with a full reset through a proxy (`claude-ctx`, `clear_context`); it failed its gate and was not built.

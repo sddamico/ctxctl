@@ -2,7 +2,7 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
-use crate::harness::{Compaction, Harness, LimitFiles, Machine, Subagents, plugin_repo};
+use crate::harness::{Compaction, Harness, LimitFiles, Machine, Subagents, plugin_repo, run};
 use crate::model::{Call, Reply, Request, Say, typed_events};
 
 pub struct Claude;
@@ -13,6 +13,18 @@ impl Harness for Claude {
     }
 
     fn install(&self, _machine: &Machine, _model_url: &str) {}
+
+    fn install_in_settings(&self, machine: &Machine) {
+        let repo = plugin_repo();
+        for args in [
+            ["marketplace", "add", repo.to_str().unwrap()].as_slice(),
+            &["install", "ctxctl@ctxctl"],
+        ] {
+            let mut plugin = machine.command();
+            plugin.arg("plugin").args(args);
+            run(plugin);
+        }
+    }
 
     fn prompt(&self, machine: &Machine, model_url: &str, resume: Option<&str>, prompt: &str) -> Command {
         let mut cmd = machine.command();

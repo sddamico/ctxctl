@@ -58,7 +58,8 @@ impl ContextLimits {
         cwd: Option<PathBuf>,
         var: impl Fn(&str) -> Option<OsString>,
     ) -> Self {
-        let claude_project = var("CLAUDE_PROJECT_DIR").map(PathBuf::from);
+        // Claude Code sets it for what it starts. In a shell, the project is the one that `cwd` is in.
+        let claude_project = var("CLAUDE_PROJECT_DIR").map(PathBuf::from).or_else(|| cwd.clone());
         let var = |name| var(name)?.into_string().ok();
         let is_on = |name| var(name).is_some_and(|v| !matches!(v.trim(), "" | "0" | "false"));
         Self {
@@ -143,13 +144,16 @@ fn claude_settings_files(config_dir: &Path, project: Option<&Path>) -> Vec<Confi
         "managed-settings.json",
         Path::new(managed_dir).join("managed-settings.json"),
     )];
+    let user = config_dir.join("settings.json");
     if let Some(project) = project {
         // One local file serves a whole repository and its worktrees. Before 2.1.211 it was in the project.
         let local_dirs = main_checkout(project).into_iter().chain([project.to_path_buf()]);
         files.extend(local_dirs.map(|dir| file("settings.local.json", dir.join(".claude/settings.local.json"))));
-        files.push(file("project settings.json", project.join(".claude/settings.json")));
+        // In the home directory, they are the same file.
+        let shared = project.join(".claude/settings.json");
+        files.extend((shared != user).then(|| file("project settings.json", shared)));
     }
-    files.push(file("user settings.json", config_dir.join("settings.json")));
+    files.push(file("user settings.json", user));
     files
 }
 
@@ -433,6 +437,19 @@ mod tests {
             "home/settings.json",
         ];
         assert_eq!(paths, expected.map(|path| dir.path().join(path)));
+    }
+
+    #[test]
+    fn a_session_in_the_home_directory_has_one_shared_claude_settings_file() {
+        let home = TempDir::new().unwrap();
+        let config_dir = home.path().join(".claude");
+        let files = claude_settings_files(&config_dir, Some(home.path()));
+        let names: Vec<_> = files
+            .iter()
+            .filter(|file| file.path == config_dir.join("settings.json"))
+            .map(|file| file.name)
+            .collect();
+        assert_eq!(names, ["user settings.json"]);
     }
 
     #[test]

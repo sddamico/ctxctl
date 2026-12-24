@@ -65,8 +65,8 @@ No harness tells its hooks, MCP servers or transcripts which limit is in force, 
 
 - `ctxctl mcp`: stdio MCP server (no ingest on boot; indexes lazily on first tool call)
 - `ctxctl hook <claude|codex|agy> <event>`: harness lifecycle hook entrypoints
-- `ctxctl doctor <claude|codex|agy>`: verify state permissions, harness binaries, and plugin config
-- `ctxctl inspect <claude|codex|agy> <session-id>`: inspect an archived session from the terminal
+- `ctxctl doctor <claude|codex|agy>`: check the archive's permissions, the harness binary and its ctxctl plugin. It only reads, and exits 1 if a check says `[fail]`
+- `ctxctl inspect [--json]`: list the archived sessions
 - `ctxctl purge [--session <id> | --older-than <days> | --all]`: atomically unlink per-session SQLite archives
 
 ## Install

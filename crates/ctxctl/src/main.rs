@@ -45,7 +45,7 @@ enum Command {
         #[arg(long, conflicts_with_all = ["session", "older_than"])]
         all: bool,
     },
-    /// Diagnose harness plugins, hooks, and permissions.
+    /// Check the archive's permissions, the harness and its ctxctl plugin. Exits 1 if a check fails.
     Doctor {
         #[arg(value_enum)]
         harness: HarnessArg,
@@ -121,29 +121,28 @@ fn main() -> ExitCode {
 }
 
 fn run(command: Command) -> Result<(), String> {
-    let app = CtxApp::open(AppConfig::from_env(), Arc::new(SystemClock))
-        .map_err(|e| format!("could not open the archive: {e}"));
+    let config = AppConfig::from_env();
+    // Doctor doesn't open the archive, because that repairs the permissions it reports.
+    let open =
+        |config| CtxApp::open(config, Arc::new(SystemClock)).map_err(|e| format!("could not open the archive: {e}"));
     match command {
         Command::Mcp { pin } => {
             let binding = pin.map_or(mcp::Binding::PerCall, |args| {
                 mcp::Binding::Pinned(PinnedSession::from(args).bind())
             });
-            mcp::run_stdio(&app?, &binding).map_err(|e| e.to_string())
+            mcp::run_stdio(&open(config)?, &binding).map_err(|e| e.to_string())
         }
         Command::Hook { harness } => {
-            hooks::run_hook(app, harness);
+            hooks::run_hook(open(config), harness);
             Ok(())
         }
-        Command::Inspect { json } => run_inspect(&app?, json),
+        Command::Inspect { json } => run_inspect(&open(config)?, json),
         Command::Purge {
             session,
             older_than,
             all,
-        } => run_purge(&app?, session, older_than, all),
-        Command::Doctor { harness } => {
-            doctor::run_doctor(&app?, harness.into());
-            Ok(())
-        }
+        } => run_purge(&open(config)?, session, older_than, all),
+        Command::Doctor { harness } => doctor::run_doctor(&config, harness.into()),
     }
 }
 

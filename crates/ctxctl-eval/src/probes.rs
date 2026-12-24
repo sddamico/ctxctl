@@ -2,12 +2,12 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use ctxctl_domain::{
-    ArtifactTrail, CheckpointInput, CheckpointOutcome, Clock, EventSeq, Harness, PolicyLimits, Provenance, ReadCutoff,
-    SessionKey, ToolEffect, build_checkpoint,
+    ArtifactTrail, Clock, EventSeq, Harness, PolicyLimits, Provenance, ReadCutoff, SessionKey, ToolEffect,
 };
 use ctxctl_store::{ArchiveStore, StoredRedactedEvent};
 use serde::{Deserialize, Serialize};
 
+use crate::checkpoint::{CheckpointInput, build_checkpoint};
 use crate::corpus::{CandidateSession, Split};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,7 +47,7 @@ pub struct ReplayWindow {
     pub cutoff_seq: EventSeq,
     /// The actual native compaction summary recorded in the transcript right after `cutoff_seq`.
     pub native_summary: String,
-    /// Checkpoint compiled by the shared `ctxctl-domain` builder (using native summary as handoff text).
+    /// The checkpoint, with the native summary as its handoff.
     pub domain_checkpoint: String,
     /// Compacted post-compaction injection from Stage 1 (`ArtifactTrail` + lookup pointer).
     pub stage1_injection: String,
@@ -104,34 +104,22 @@ pub fn extract_windows(
             .load_human_quotes(&candidate.session_key, cutoff)
             .map_err(|e| e.to_string())?;
 
-        // Build shared domain checkpoint strictly from events <= t_cut.
+        // Only from events <= t_cut.
         let ckpt_input = CheckpointInput {
             handoff: native_summary.clone(),
             archive_start: EventSeq(1),
             archive_end: cutoff_seq,
             artifact_trail: trail.clone(),
             human_quotes,
-            cited_events: vec![],
-            workspace_snapshot: None,
         };
-        let domain_checkpoint = match build_checkpoint(&ckpt_input, PolicyLimits::default()) {
-            Ok(CheckpointOutcome::Committed { checkpoint, .. }) => checkpoint,
-            Ok(CheckpointOutcome::Rejected { error }) => {
-                format!("## Handoff\n{native_summary}\n\n[budget rejected: {error}]")
-            }
-            Err(_) => {
-                // Trim over-long native handoff to fit test budget cleanly.
-                let trimmed: String = native_summary.chars().take(12_000).collect();
-                let retry = CheckpointInput {
-                    handoff: trimmed,
-                    ..ckpt_input
-                };
-                match build_checkpoint(&retry, PolicyLimits::default()) {
-                    Ok(CheckpointOutcome::Committed { checkpoint, .. }) => checkpoint,
-                    _ => native_summary.clone(),
-                }
-            }
-        };
+        let domain_checkpoint = build_checkpoint(&ckpt_input).unwrap_or_else(|_| {
+            // Trim over-long native handoff to fit test budget cleanly.
+            let trimmed = CheckpointInput {
+                handoff: native_summary.chars().take(12_000).collect(),
+                ..ckpt_input
+            };
+            build_checkpoint(&trimmed).unwrap_or_else(|_| native_summary.clone())
+        });
 
         let stage1_injection = build_stage1_injection(&trail, cutoff_seq);
 

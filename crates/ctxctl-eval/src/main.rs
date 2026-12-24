@@ -1,5 +1,7 @@
 mod bootstrap;
+mod checkpoint;
 mod corpus;
+mod gates;
 mod probes;
 mod runner;
 

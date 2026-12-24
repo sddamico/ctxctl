@@ -3,12 +3,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use ctxctl_domain::{EvalGates, GateDecision, Harness, ModelCatalog, UsageSnapshot};
+use ctxctl_domain::{Harness, ModelCatalog, UsageSnapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::bootstrap::{BootstrapResult, PairedObservation, session_cluster_bootstrap};
+use crate::gates::{EvalGates, GateDecision};
 use crate::probes::{EvalProbe, ProbeCategory, ReplayWindow, score_answer_deterministic};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

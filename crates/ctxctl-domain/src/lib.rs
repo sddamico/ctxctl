@@ -5,7 +5,6 @@
 )]
 
 pub mod archive;
-pub mod checkpoint;
 pub mod redaction;
 pub mod usage;
 
@@ -13,11 +12,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use archive::{
-    InspectDetail, InspectEventItem, InspectReport, ReadCursor, ReadPage, SearchHit, SearchMode, SearchQuery,
-};
-pub use checkpoint::{
-    CHECKPOINT_SCHEMA_VERSION, CheckpointInput, CheckpointOutcome, CitedEvent, EvalGates, GateDecision, HumanQuote,
-    build_checkpoint,
+    HumanQuote, InspectDetail, InspectEventItem, InspectReport, ReadCursor, ReadPage, SearchHit, SearchMode,
+    SearchQuery,
 };
 pub use redaction::{REDACTED_MARKER, REDACTOR_VERSION, RedactedText, Redactor};
 pub use usage::{CompactionLimit, MeterSnapshot, ModelCatalog, ModelSpec, ReplyUsage, SessionUsage, UsageSnapshot};
@@ -251,7 +247,7 @@ impl ArtifactTrail {
     }
 
     /// Return a mutation-prioritized trail of the latest effects (Create/Edit first, then Reads and Execs)
-    /// so neither checkpoints nor `context_inspect(detail="trail")` blow up tool-output limits.
+    /// so neither eval checkpoints nor `context_inspect(detail="trail")` blow up tool-output limits.
     pub fn bounded(&self, max_mutations: usize, max_reads: usize, max_execs: usize) -> (Self, TrailOmitted) {
         let mut mutations = Vec::new();
         let mut reads = Vec::new();
@@ -439,7 +435,6 @@ pub struct PolicyLimits {
     pub literal_min_chars: usize,
     pub snippet_radius_chars: usize,
     pub default_read_max_chars: usize,
-    pub checkpoint_max_chars: usize,
     pub post_compact_max_bytes: usize,
     pub post_compact_max_reads: usize,
     pub post_compact_max_execs: usize,
@@ -453,8 +448,6 @@ impl Default for PolicyLimits {
             literal_min_chars: 3,
             snippet_radius_chars: 200,
             default_read_max_chars: 4_000,
-            // Kept below Claude Code's 50,000-character spill-to-file threshold.
-            checkpoint_max_chars: 40_000,
             // Above 10,000 characters (Claude Code) or 2,500 tokens at 4 bytes each (Codex),
             // hook output goes to a file and the agent sees only a preview.
             post_compact_max_bytes: 9_500,
@@ -508,12 +501,6 @@ pub enum ReadError {
     SourceUnavailable,
     #[error("literal search query must be at least {0} characters")]
     LiteralQueryTooShort(usize),
-}
-
-#[derive(Debug, Error, PartialEq, Eq)]
-pub enum CheckpointError {
-    #[error("checkpoint size {projected_chars} chars exceeds hard limit {max_chars} chars")]
-    BudgetExceeded { projected_chars: usize, max_chars: usize },
 }
 
 #[cfg(test)]
@@ -676,10 +663,5 @@ mod tests {
         ] {
             assert_eq!(Provenance::parse(provenance.as_str()), Some(provenance));
         }
-    }
-
-    #[test]
-    fn default_checkpoint_cap_stays_below_claude_spill_threshold() {
-        assert!(PolicyLimits::default().checkpoint_max_chars < 50_000);
     }
 }

@@ -9,7 +9,7 @@ Read [GLOSSARY.md](GLOSSARY.md) before introducing or renaming a domain concept,
 `xtask`'s `layers` test enforces these dependencies:
 
 ```text
-ctxctl-domain       Pure types, Provenance, ArtifactTrail fold, redaction, checkpoint builder,
+ctxctl-domain       Pure types, Provenance, ArtifactTrail fold, redaction,
        ▲            PolicyLimits, ModelCatalog, Clock, sealed errors. No I/O, SQLite or HTTP
        │
   ┌────┴────────────────┐
@@ -24,8 +24,8 @@ ctxctl-app          Use cases (ingest, inspect, search, read, bind call, meter,
      ▲              post-compaction context), config and compaction limits
   ┌──┴──────────┐
 ctxctl       ctxctl-eval
-(MCP, hooks, (separate binary: replay evals)
- CLI, doctor)
+(MCP, hooks, (separate binary: replay evals,
+ CLI, doctor) checkpoint builder, gates)
 ```
 
 `xtask` generates `.claude-plugin/marketplace.json` and everything under `plugin/`. Change the generator, never its output, then run `cargo run -p xtask -- plugins`.

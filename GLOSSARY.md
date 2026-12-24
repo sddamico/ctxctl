@@ -36,7 +36,7 @@
 
 **Compaction Limit**: how full a session gets before its harness compacts it, as set by the user in that harness (`ContextLimits`), with the name of the variable or file that sets it. The meter and `context_inspect` measure against this if it is below the context window, and against the window otherwise.
 
-**Checkpoint**: a self-contained replacement for a session's history (handoff, `ArtifactTrail`, `Human` quotes, cited events and an archive pointer, at most 40,000 characters), compiled by `build_checkpoint`. Only the `clear-*` arms of `ctxctl-eval` use it; `ctxctl` never replaces a live session's history. As a `Provenance`, it marks a checkpoint found in a transcript.
+**Checkpoint**: a self-contained replacement for a session's history (handoff, `ArtifactTrail`, `Human` quotes and an archive pointer, at most 40,000 characters), compiled by `build_checkpoint`. Only the `clear-*` arms of `ctxctl-eval` use it; `ctxctl` never replaces a live session's history. As a `Provenance`, it marks a checkpoint found in a transcript.
 
 **Replay Window**: a frozen pre-compaction history cut off strictly at `t_cut` for Tier 1 memory-retention evaluation.
 

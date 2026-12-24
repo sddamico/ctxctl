@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ArtifactTrail, CompactionGeneration, CompactionLimit, EventPayload, EventSeq, Provenance, ReadCutoff, ReadError,
-    TrailOmitted, UsageSnapshot, WorkspaceSnapshot,
+    RedactedText, TrailOmitted, UsageSnapshot, WorkspaceSnapshot,
 };
 
 /// Explicit search mode (no punctuation auto-sniffing).
@@ -66,6 +66,13 @@ pub struct ReadPage {
     pub payload: EventPayload,
     pub total_chars: usize,
     pub next_cursor: Option<String>,
+}
+
+/// What the human said in one event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HumanQuote {
+    pub seq: EventSeq,
+    pub text: RedactedText,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

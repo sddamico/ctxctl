@@ -18,7 +18,7 @@ Decision record for the Stage 1 (`ProxyFree`) vs. Stage 2 (`ResetProxy`) archite
   - `exact_identifier`: earlier-window file paths and ticket keys dropped from the native compaction summary
   - `human_ask`: distinctive targets/constraints from the session's original explicit user request
 - **Statistics**: paired session-cluster bootstrap (95% CI, resampled by session, not individual probe).
-- **Predeclared gates** (committed in `crates/ctxctl-domain/src/checkpoint.rs` before opening `held-out`):
+- **Predeclared gates** (committed before opening `held-out`, now in `crates/ctxctl-eval/src/gates.rs`):
   - Stage 1 (`Go`): held-out recall `>= +10 pp` over `native-compact` AND exact identifier accuracy `>= 90%`
   - Stage 2 (`Go`): `clear+lookup` beats `native+lookup` by `>= +5 pp` at `k >= 3` with 95% CI lower bound `> 0`, Artifact Trail regression `<= 2 pp`, and modeled cost `<=` baseline
 

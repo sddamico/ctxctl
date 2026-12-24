@@ -34,7 +34,7 @@ pub(crate) fn read_redacted_event(
             preview: redactor.redact(&preview).into_inner(),
             original_bytes,
         },
-        other @ (EventPayload::Image { .. } | EventPayload::Binary { .. } | EventPayload::Unknown { .. }) => other,
+        image @ EventPayload::Image { .. } => image,
     };
     Ok((text, payload))
 }

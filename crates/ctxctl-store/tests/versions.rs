@@ -80,12 +80,11 @@ fn check(name: &str, constant: &str, version: u32, inputs: &[String], run: impl 
 fn describe(event: ParsedEvent) -> Value {
     let payload = match event.payload {
         EventPayload::Text { text } => json!({ "text": text }),
-        EventPayload::Image { media_type, .. } => json!({ "image": media_type }),
+        EventPayload::Image { media_type } => json!({ "image": media_type }),
         EventPayload::Truncated {
             preview,
             original_bytes,
         } => json!({ "truncated": preview, "original_bytes": original_bytes }),
-        other @ (EventPayload::Binary { .. } | EventPayload::Unknown { .. }) => json!(other),
     };
     let confirmations = event.confirmations.iter().map(|c| json!([c.call_id, c.is_error]));
     json!({

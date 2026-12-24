@@ -243,9 +243,7 @@ fn dispatch_tool_call(app: &CtxApp, params: &Value, eval_lock: Option<&EvalLock>
                             preview: wrap_untrusted(&preview),
                             original_bytes,
                         },
-                        other @ (EventPayload::Image { .. }
-                        | EventPayload::Binary { .. }
-                        | EventPayload::Unknown { .. }) => other,
+                        image @ EventPayload::Image { .. } => image,
                     };
                     tool_json(&page)
                 }

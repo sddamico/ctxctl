@@ -175,9 +175,7 @@ impl ArchiveStore {
                     next,
                 )
             }
-            other @ (EventPayload::Image { .. } | EventPayload::Binary { .. } | EventPayload::Unknown { .. }) => {
-                (other, None)
-            }
+            image @ EventPayload::Image { .. } => (image, None),
         };
 
         Ok(ReadPage {
@@ -318,7 +316,7 @@ impl ArchiveStore {
             (
                 Some(bounded),
                 (!omitted.is_empty()).then_some(omitted),
-                self.latest_workspace_snapshot(key, None)?,
+                self.latest_workspace_snapshot(key)?,
             )
         } else {
             (None, None, None)

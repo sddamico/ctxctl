@@ -274,9 +274,7 @@ fn payload_kind_str(p: &EventPayload) -> &'static str {
     match p {
         EventPayload::Text { .. } => "text",
         EventPayload::Image { .. } => "image",
-        EventPayload::Binary { .. } => "binary",
         EventPayload::Truncated { .. } => "truncated",
-        EventPayload::Unknown { .. } => "unknown",
     }
 }
 
@@ -317,7 +315,7 @@ mod tests {
         let (store, key) = ingested(&tmp, "session", &prompt_row(said));
         assert_eq!(search(&store, &key, &query("walruses", SearchMode::Fts)).len(), 1);
 
-        let files = [&store.state_dir, &store.sessions_dir].map(|dir| fs::read_dir(dir).unwrap());
+        let files = [&tmp.path().join("session"), &store.sessions_dir].map(|dir| fs::read_dir(dir).unwrap());
         for file in files.into_iter().flatten().map(|entry| entry.unwrap().path()) {
             if file.is_file() {
                 let text = String::from_utf8_lossy(&fs::read(&file).unwrap()).into_owned();

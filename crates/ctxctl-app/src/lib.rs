@@ -89,10 +89,6 @@ impl CtxApp {
         &self.config
     }
 
-    pub fn store(&self) -> &ArchiveStore {
-        &self.store
-    }
-
     /// Record a Claude Code `PreToolUse` binding so `ctxctl mcp` can join on `_meta["claudecode/toolUseId"]`.
     pub fn bind_claude_tool_call(
         &self,
@@ -279,7 +275,7 @@ impl CtxApp {
         let trail = self.store.artifact_trail(key, ReadCutoff::Live)?;
         let ws = match cwd {
             Some(dir) => Some(self.capture_workspace_snapshot(key, dir)?),
-            None => self.store.latest_workspace_snapshot(key, None)?,
+            None => self.store.latest_workspace_snapshot(key)?,
         };
 
         let mut footer = Vec::new();

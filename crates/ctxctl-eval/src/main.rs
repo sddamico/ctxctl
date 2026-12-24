@@ -18,11 +18,7 @@ use crate::probes::{ReplayWindow, extract_windows};
 use crate::runner::{EvalArm, EvalRunReport, aggregate_report, default_ctxctl_bin, execute_probe};
 
 #[derive(Parser)]
-#[command(
-    name = "ctxctl-eval",
-    version,
-    about = "Tier 1 replay and Tier 2 A/B evaluation runner"
-)]
+#[command(name = "ctxctl-eval", version, about = "Tier 1 replay evaluation runner")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -35,8 +31,6 @@ enum Command {
         #[command(subcommand)]
         action: ReplayAction,
     },
-    /// Tier 2 staged online frontier A/B benchmarks (Phase 4).
-    Ab,
 }
 
 #[derive(Subcommand)]
@@ -130,10 +124,6 @@ fn main() -> ExitCode {
     let cfg = AppConfig::from_env();
     let res = match cli.command {
         Command::Replay { action } => run_replay(&cfg, action),
-        Command::Ab => {
-            println!("ctxctl-eval ab: reserved for Phase 4 (gated on Phase 2 Tier 1 eval results)");
-            Ok(())
-        }
     };
     match res {
         Ok(()) => ExitCode::SUCCESS,

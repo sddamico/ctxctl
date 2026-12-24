@@ -328,7 +328,6 @@ mod tests {
                 parse(Harness::Claude, &row).payload,
                 EventPayload::Image {
                     media_type: Some("image/png".into()),
-                    description: None,
                 }
             );
         }

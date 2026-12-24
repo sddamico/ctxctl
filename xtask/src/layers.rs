@@ -62,7 +62,7 @@ const LAYERS: &[Layer] = &[
     },
     Layer {
         name: "ctxctl-transcript",
-        uses: &["ctxctl-domain", "serde", "serde_json", "thiserror"],
+        uses: &["ctxctl-domain", "serde_json", "thiserror"],
         tests_use: &["proptest"],
         known_crossings: &[],
         denies: PURE,
@@ -74,11 +74,10 @@ const LAYERS: &[Layer] = &[
             "ctxctl-domain",
             "ctxctl-transcript",
             "rusqlite",
-            "serde",
             "serde_json",
             "thiserror",
         ],
-        tests_use: &["proptest", "tempfile"],
+        tests_use: &["proptest", "serde", "tempfile"],
         known_crossings: &[],
         denies: &[
             (
@@ -130,15 +129,7 @@ const LAYERS: &[Layer] = &[
     },
     Layer {
         name: "ctxctl-eval",
-        uses: &[
-            "clap",
-            "ctxctl-app",
-            "ctxctl-domain",
-            "serde",
-            "serde_json",
-            "tempfile",
-            "thiserror",
-        ],
+        uses: &["clap", "ctxctl-app", "ctxctl-domain", "serde", "serde_json", "tempfile"],
         tests_use: &[],
         known_crossings: &["ctxctl-store", "ctxctl-transcript"],
         denies: &[],

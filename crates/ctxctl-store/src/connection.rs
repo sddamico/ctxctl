@@ -99,7 +99,7 @@ mod tests {
         let record = store.get_session(&key).unwrap().unwrap();
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
 
-        assert_eq!(mode(&store.state_dir), 0o700);
+        assert_eq!(mode(&tmp.path().join("session")), 0o700);
         assert_eq!(mode(&store.sessions_dir), 0o700);
         assert_eq!(mode(&store.registry_path), 0o600);
         assert_eq!(mode(&store.session_db_path(&record.db_file)), 0o600);

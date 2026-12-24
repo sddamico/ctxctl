@@ -222,7 +222,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror",
 ]
 
 [[package]]
@@ -245,7 +244,6 @@ version = "0.1.14"
 dependencies = [
  "ctxctl-domain",
  "proptest",
- "serde",
  "serde_json",
  "thiserror",
 ]

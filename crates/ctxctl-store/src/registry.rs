@@ -40,10 +40,8 @@ impl SessionRecord {
 
 #[derive(Clone, Debug)]
 pub struct CallBinding {
-    pub tool_use_id: String,
     pub session_key: SessionKey,
     pub transcript_path: PathBuf,
-    pub created_at: u64,
 }
 
 impl ArchiveStore {
@@ -153,26 +151,17 @@ impl ArchiveStore {
         let conn = open_conn(&self.registry_path)?;
         let row = conn
             .query_row(
-                "SELECT tool_use_id, session_key_json, transcript_path, created_at FROM call_bindings WHERE tool_use_id = ?1",
+                "SELECT session_key_json, transcript_path FROM call_bindings WHERE tool_use_id = ?1",
                 params![tool_use_id],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, u64>(3)?,
-                    ))
-                },
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )
             .optional()?;
-        let Some((id, key_json, tpath, created_at)) = row else {
+        let Some((key_json, tpath)) = row else {
             return Ok(None);
         };
         Ok(Some(CallBinding {
-            tool_use_id: id,
             session_key: serde_json::from_str(&key_json)?,
             transcript_path: PathBuf::from(tpath),
-            created_at,
         }))
     }
 
@@ -191,32 +180,17 @@ impl ArchiveStore {
         Ok(())
     }
 
-    pub fn latest_workspace_snapshot(
-        &self,
-        key: &SessionKey,
-        before_unix_secs: Option<u64>,
-    ) -> Result<Option<WorkspaceSnapshot>, StoreError> {
+    pub fn latest_workspace_snapshot(&self, key: &SessionKey) -> Result<Option<WorkspaceSnapshot>, StoreError> {
         let conn = open_conn(&self.registry_path)?;
-        let json: Option<String> = match before_unix_secs {
-            Some(ts) => conn
-                .query_row(
-                    "SELECT snapshot_json FROM workspace_snapshots
-                     WHERE canonical_id = ?1 AND captured_at <= ?2
-                     ORDER BY captured_at DESC, id DESC LIMIT 1",
-                    params![key.canonical_id(), ts],
-                    |r| r.get(0),
-                )
-                .optional()?,
-            None => conn
-                .query_row(
-                    "SELECT snapshot_json FROM workspace_snapshots
-                     WHERE canonical_id = ?1
-                     ORDER BY captured_at DESC, id DESC LIMIT 1",
-                    params![key.canonical_id()],
-                    |r| r.get(0),
-                )
-                .optional()?,
-        };
+        let json: Option<String> = conn
+            .query_row(
+                "SELECT snapshot_json FROM workspace_snapshots
+                 WHERE canonical_id = ?1
+                 ORDER BY captured_at DESC, id DESC LIMIT 1",
+                params![key.canonical_id()],
+                |r| r.get(0),
+            )
+            .optional()?;
         match json {
             Some(j) => Ok(Some(serde_json::from_str(&j)?)),
             None => Ok(None),
@@ -317,10 +291,9 @@ mod tests {
                 .record_workspace_snapshot(&key(session), &on(branch), &FixedClock(taken_at))
                 .unwrap();
         }
-        let latest = |session, before| store.latest_workspace_snapshot(&key(session), before).unwrap();
-        assert_eq!(latest("a", None), Some(on("second")));
-        assert_eq!(latest("a", Some(150)), Some(on("first")));
-        assert_eq!(latest("c", None), None);
+        let latest = |session| store.latest_workspace_snapshot(&key(session)).unwrap();
+        assert_eq!(latest("a"), Some(on("second")));
+        assert_eq!(latest("c"), None);
     }
 
     #[test]

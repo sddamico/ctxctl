@@ -141,18 +141,10 @@ pub enum EventPayload {
     },
     Image {
         media_type: Option<String>,
-        description: Option<String>,
-    },
-    Binary {
-        media_type: Option<String>,
-        byte_len: Option<u64>,
     },
     Truncated {
         preview: String,
         original_bytes: Option<u64>,
-    },
-    Unknown {
-        raw_kind: String,
     },
 }
 
@@ -442,7 +434,6 @@ pub struct CompactionGeneration(pub u32);
 /// Centralized behavioral limits and budgets (single source of truth across crates).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PolicyLimits {
-    pub retention_days: u32,
     pub default_inspect_limit: usize,
     pub default_search_limit: usize,
     pub literal_min_chars: usize,
@@ -457,7 +448,6 @@ pub struct PolicyLimits {
 impl Default for PolicyLimits {
     fn default() -> Self {
         Self {
-            retention_days: 14,
             default_inspect_limit: 15,
             default_search_limit: 10,
             literal_min_chars: 3,
@@ -493,7 +483,7 @@ pub fn estimate_tokens(char_len: usize) -> u64 {
     (char_len as u64).div_ceil(4)
 }
 
-/// Injected clock trait so time-dependent rules (retention, elapsed meter, snapshots) stay deterministic in tests.
+/// Injected clock trait so time-dependent rules (purge by age, elapsed meter, snapshots) stay deterministic in tests.
 pub trait Clock: Send + Sync {
     fn now_unix_secs(&self) -> u64;
 }

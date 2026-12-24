@@ -16,7 +16,7 @@ mod source;
 #[cfg(test)]
 mod testing;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use ctxctl_domain::ReadError;
 use thiserror::Error;
@@ -42,7 +42,6 @@ pub enum StoreError {
 
 /// Manages `registry.db` and per-session `sessions/<hash>.db` archives under `state_dir`.
 pub struct ArchiveStore {
-    state_dir: PathBuf,
     sessions_dir: PathBuf,
     registry_path: PathBuf,
 }
@@ -55,16 +54,11 @@ impl ArchiveStore {
         ensure_dir_0700(&sessions_dir)?;
         let registry_path = state_dir.join("registry.db");
         let store = Self {
-            state_dir,
             sessions_dir,
             registry_path,
         };
         store.init_registry()?;
         Ok(store)
-    }
-
-    pub fn state_dir(&self) -> &Path {
-        &self.state_dir
     }
 
     pub(crate) fn session_db_name(canonical_id: &str) -> String {

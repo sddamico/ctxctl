@@ -200,10 +200,7 @@ fn parse_message(
 
     let payload = if joined.is_empty() {
         if let Some(media_type) = saw_image {
-            EventPayload::Image {
-                media_type,
-                description: None,
-            }
+            EventPayload::Image { media_type }
         } else if !confirmations.is_empty() {
             // Claude Code emits empty-string tool_result bodies on silent Write/Edit success;
             // keep the parsed event so the store correlates confirmations back to Attempted effects.

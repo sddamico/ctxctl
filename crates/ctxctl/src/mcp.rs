@@ -321,15 +321,7 @@ mod tests {
     }
 
     fn open_app(tmp: &TempDir) -> CtxApp {
-        let cfg = AppConfig {
-            state_dir: tmp.path().join("state"),
-            claude_config_dir: tmp.path().join("claude"),
-            codex_home: tmp.path().join("codex"),
-            agy_data_dir: tmp.path().join("agy"),
-            context_limits: Default::default(),
-            limits: PolicyLimits::default(),
-        };
-        CtxApp::open(cfg, Arc::new(FixedClock(1_700_000_000))).unwrap()
+        CtxApp::open(AppConfig::rooted_at(tmp.path()), Arc::new(FixedClock(1_700_000_000))).unwrap()
     }
 
     #[test]

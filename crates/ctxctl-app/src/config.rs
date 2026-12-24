@@ -1,5 +1,5 @@
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ctxctl_domain::PolicyLimits;
 
@@ -12,6 +12,8 @@ pub struct AppConfig {
     pub claude_config_dir: PathBuf,
     pub codex_home: PathBuf,
     pub agy_data_dir: PathBuf,
+    /// Whether to show the meter in Antigravity.
+    pub agy_meter: bool,
     pub context_limits: ContextLimits,
     pub limits: PolicyLimits,
 }
@@ -55,7 +57,21 @@ impl AppConfig {
             claude_config_dir,
             codex_home,
             agy_data_dir,
+            agy_meter: env::var("CTXCTL_AGY_METER").as_deref() != Ok("0"),
             context_limits,
+            limits: PolicyLimits::default(),
+        }
+    }
+
+    /// Default settings with every directory under `dir`, so that a test sees none of the machine it runs on.
+    pub fn rooted_at(dir: &Path) -> Self {
+        Self {
+            state_dir: dir.join("state"),
+            claude_config_dir: dir.join("claude"),
+            codex_home: dir.join("codex"),
+            agy_data_dir: dir.join("agy"),
+            agy_meter: true,
+            context_limits: ContextLimits::default(),
             limits: PolicyLimits::default(),
         }
     }

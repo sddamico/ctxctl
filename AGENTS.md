@@ -20,8 +20,8 @@ ctxctl-transcript   ctxctl-store
  ToolEffect)
   ▲    ▲
   └──┬─┘
-ctxctl-app          Use cases (ingest, inspect, search, read, bind call, meter,
-     ▲              post-compaction context), config and compaction limits
+ctxctl-app          Use cases (bind a session, inspect, search, read, and one per
+     ▲              hook event), config and compaction limits
      │
      │       ctxctl-render   Pure. Typed results -> meter line, post-compaction message.
      │            ▲          Depends only on ctxctl-domain
@@ -100,7 +100,7 @@ The root `Cargo.toml` denies the clippy lints that catch bugs: panics, lossy cas
 - Take the time from `Clock`. `SystemTime::now` and `SystemTime::elapsed` are denied outside `SystemClock`
 - Never print in the library crates, or to stdout in `mcp.rs`. Stdout carries the MCP protocol and the hooks' answers
 - Clippy reads only the nearest `clippy.toml`. Change the root's or `LAYERS`, never a crate's own, then run `cargo run -p xtask -- layers`
-- Hooks report a failure on stderr and still exit 0, even when the archive won't open or the input doesn't parse. `run_hook` returns nothing, so `main` has no failure to pass on. Read a field that the harness always sends with `required`, and any other result with `succeeded`
+- Hooks report a failure on stderr and still exit 0, even when the archive won't open or the input doesn't parse. `run_hook` returns nothing, so `main` has no failure to pass on. Each event's input is a struct: a field that the harness always sends is required, and any other is an `Option`. Pass results through `succeeded`
 
 ## Decisions
 

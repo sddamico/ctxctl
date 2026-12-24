@@ -377,6 +377,29 @@ pub enum WorkspaceSnapshot {
     },
 }
 
+/// Why a harness started a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionSource {
+    Startup,
+    Resume,
+    Clear,
+    Compact,
+    /// One that a newer harness added.
+    #[serde(other)]
+    Other,
+}
+
+impl SessionSource {
+    /// Whether the model has just lost what the session did.
+    pub fn drops_context(self, harness: Harness) -> bool {
+        match harness {
+            Harness::Claude => matches!(self, Self::Clear | Self::Compact),
+            Harness::Codex | Harness::Agy => self == Self::Compact,
+        }
+    }
+}
+
 /// What a session gets back after its harness compacts or clears it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PostCompactContext {

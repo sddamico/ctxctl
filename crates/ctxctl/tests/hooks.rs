@@ -3,8 +3,10 @@
 #![expect(clippy::unwrap_used, reason = "a panic is how a test fails")]
 #![expect(clippy::disallowed_methods, reason = "the tests write files and run the binary")]
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{BufRead, ErrorKind, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
@@ -16,9 +18,14 @@ const CODEX: [&str; 2] = ["codex", "user-prompt-submit"];
 const AGY: [&str; 2] = ["agy", "pre-invocation"];
 
 fn ctxctl(state_dir: &Path, args: &[&str], stdin: &[u8]) -> Output {
+    ctxctl_with(&[], state_dir, args, stdin)
+}
+
+fn ctxctl_with(env: &[(&str, &OsStr)], state_dir: &Path, args: &[&str], stdin: &[u8]) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_ctxctl"))
         .args(args)
         .env_clear()
+        .envs(env.iter().copied())
         .env("HOME", state_dir)
         .env("CTXCTL_STATE_DIR", state_dir)
         .stdin(Stdio::piped())
@@ -72,7 +79,9 @@ fn a_hook_reports_input_it_cannot_use_and_lets_the_harness_carry_on() {
         ),
     ] {
         let stderr = complaint(tmp.path(), hook, input.to_string().as_bytes());
-        assert_eq!(stderr, format!("ctxctl: the hook's input has no usable `{field}`\n"));
+        let expected = format!("ctxctl: could not read the hook's input: missing field `{field}`");
+        assert!(stderr.starts_with(&expected), "{stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
     }
 }
 
@@ -96,7 +105,7 @@ fn an_mcp_server_indexes_nothing_until_a_tool_is_called() {
         let out = ctxctl(tmp.path(), &["mcp"], requests.as_bytes());
         assert_eq!(out.stdout.lines().count(), requests.lines().count());
         let indexed = fs::read_dir(tmp.path().join("sessions")).unwrap();
-        let is_archive = |name: &std::ffi::OsStr| name.to_string_lossy().ends_with(".db");
+        let is_archive = |name: &OsStr| name.to_string_lossy().ends_with(".db");
         assert_eq!(
             indexed
                 .filter(|file| is_archive(&file.as_ref().unwrap().file_name()))
@@ -243,6 +252,10 @@ fn a_hook_that_runs_before_the_transcript_exists_has_nothing_to_report() {
     for (hook, input) in [
         (CLAUDE, json!({"session_id": "s1", "transcript_path": transcript})),
         (CODEX, json!({"session_id": "t1", "transcript_path": rollout})),
+        (
+            ["claude", "pre-compact"],
+            json!({"session_id": "s1", "agent_id": "2", "transcript_path": transcript}),
+        ),
         // Codex writes no transcript for `codex exec --ephemeral`.
         (CODEX, json!({"session_id": "t1", "transcript_path": null})),
         (
@@ -251,5 +264,43 @@ fn a_hook_that_runs_before_the_transcript_exists_has_nothing_to_report() {
         ),
     ] {
         assert_eq!(complaint(tmp.path(), hook, input.to_string().as_bytes()), "");
+    }
+}
+
+/// A capture runs git several times, and a start after compaction has two uses for the result.
+#[test]
+fn a_session_start_looks_at_the_checkout_once() {
+    let tmp = TempDir::new().unwrap();
+    let log = tmp.path().join("git.log");
+    let git = tmp.path().join("git");
+    fs::write(&git, format!("#!/bin/sh\necho \"$@\" >> {}\nexit 1\n", log.display())).unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    let rollout = tmp.path().join("rollout-01a2a64c-1165-72c3-bb37-9a739ee1177b.jsonl");
+    let input = json!({"session_id": "s1", "source": "compact", "transcript_path": rollout, "cwd": tmp.path()});
+
+    for harness in ["claude", "codex"] {
+        let args = ["hook", harness, "session-start"];
+        let path = [("PATH", tmp.path().as_os_str())];
+        let out = ctxctl_with(&path, tmp.path(), &args, input.to_string().as_bytes());
+        assert_eq!(String::from_utf8(out.stderr).unwrap(), "", "{harness}");
+        let runs = fs::read_to_string(&log).unwrap();
+        assert_eq!(runs.matches("rev-parse --git-dir").count(), 1, "{harness}: {runs}");
+        fs::remove_file(&log).unwrap();
+    }
+}
+
+#[test]
+fn the_agy_meter_can_be_turned_off() {
+    let tmp = TempDir::new().unwrap();
+    let logs = tmp.path().join("c1/.system_generated/logs");
+    fs::create_dir_all(&logs).unwrap();
+    let rows = include_str!("../../../tests/fixtures/agy_sample.jsonl");
+    fs::write(logs.join("transcript_full.jsonl"), rows).unwrap();
+    let input = json!({"conversationId": "c1", "invocationNum": 0, "artifactDirectoryPath": tmp.path().join("c1")});
+    for (setting, shown) in [("0", false), ("1", true)] {
+        let env = [("CTXCTL_AGY_METER", OsStr::new(setting))];
+        let args = ["hook", "agy", "pre-invocation"];
+        let out = ctxctl_with(&env, tmp.path(), &args, input.to_string().as_bytes());
+        assert_eq!(String::from_utf8(out.stdout).unwrap().contains("[ctx] turn"), shown);
     }
 }

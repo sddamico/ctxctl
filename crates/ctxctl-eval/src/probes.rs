@@ -420,7 +420,8 @@ fn extract_distinctive_terms(text: &str, max_terms: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ctxctl_app::{AppConfig, ContextLimits, CtxApp, PinnedSession};
+    use ctxctl_app::{AppConfig, CtxApp, PinnedSession};
+    use ctxctl_domain::SessionSource;
     use std::fs;
     use std::sync::Arc;
     use tempfile::TempDir;
@@ -489,22 +490,17 @@ mod tests {
             rows.split_inclusive('\n').take(kept).collect::<String>(),
         )
         .unwrap();
-        let config = AppConfig {
-            state_dir: tmp.path().join("live"),
-            claude_config_dir: tmp.path().join("claude"),
-            codex_home: tmp.path().join("codex"),
-            agy_data_dir: tmp.path().join("agy"),
-            context_limits: ContextLimits::default(),
-            limits: PolicyLimits::default(),
-        };
-        let app = CtxApp::open(config, Arc::new(ZeroClock)).unwrap();
+        let app = CtxApp::open(AppConfig::rooted_at(tmp.path()), Arc::new(ZeroClock)).unwrap();
         let pinned = PinnedSession {
             key: candidate.session_key.clone(),
             transcript_path: before_cutoff,
             cutoff: ReadCutoff::Live,
             reader: None,
         };
-        let context = app.post_compact_context(&pinned.bind(), None).unwrap();
+        let context = app
+            .session_started(&pinned.bind(), SessionSource::Compact, None)
+            .lost_context
+            .unwrap();
         assert!(!context.trail.entries.is_empty());
         assert_eq!(
             window.stage1_injection,

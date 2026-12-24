@@ -76,7 +76,10 @@ impl Archive {
         };
         format!(
             "{:?}",
-            self.store.search(&self.key, &query, PolicyLimits::default()).unwrap()
+            self.store
+                .search(&self.key, &query, PolicyLimits::default())
+                .unwrap()
+                .hits
         )
     }
 

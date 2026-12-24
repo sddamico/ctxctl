@@ -187,6 +187,109 @@ fn a_server_can_be_pinned_to_one_session_up_to_a_cutoff() {
     assert!(!String::from_utf8(help).unwrap().contains("--eval"));
 }
 
+/// A server pinned to a transcript with these rows, and the text it answers a tool call with.
+fn pinned_call(state_dir: &Path, transcript: &Path, params: &Value) -> (bool, String) {
+    let pin = [
+        "--eval-session",
+        "claude:s1",
+        "--eval-transcript",
+        transcript.to_str().unwrap(),
+    ];
+    let result = tool_result(state_dir, &pin, params);
+    let text = result.pointer("/content/0/text").and_then(Value::as_str).unwrap();
+    (result.get("isError") == Some(&json!(true)), text.to_string())
+}
+
+#[test]
+fn a_search_leaves_out_an_event_it_cannot_read_back_and_says_so() {
+    let tmp = TempDir::new().unwrap();
+    let transcript = tmp.path().join("t.jsonl");
+    // Ingest checks only the start and the end of what it has indexed, so the change must be between them.
+    let prompts = ["first", "second", "third"].map(|word| {
+        let text = format!("the port is {word} {}", "x".repeat(600));
+        json!({"type": "user", "message": {"role": "user", "content": text}}).to_string() + "\n"
+    });
+    fs::write(&transcript, prompts.concat()).unwrap();
+    let search = json!({"name": "context_search", "arguments": {"query": "the port is", "mode": "literal"}});
+    let found = || {
+        let (is_error, text) = pinned_call(tmp.path(), &transcript, &search);
+        assert!(!is_error, "{text}");
+        let answer: Value = serde_json::from_str(&text).unwrap();
+        let seqs: Vec<u64> = answer["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hit| hit["event_seq"].as_u64().unwrap())
+            .collect();
+        (seqs, answer.get("unreadable_events").cloned())
+    };
+    assert_eq!(found(), (vec![3, 2, 1], None));
+
+    let [first, second, third] = &prompts;
+    let damaged = "#".repeat(second.len() - 1);
+    fs::write(&transcript, format!("{first}{damaged}\n{third}")).unwrap();
+    assert_eq!(found(), (vec![3, 1], Some(json!(1))));
+
+    let read = json!({"name": "context_read", "arguments": {"event_seq": 2}});
+    assert_eq!(
+        pinned_call(tmp.path(), &transcript, &read),
+        (
+            true,
+            "event 2 can't be read back: the transcript changed after it was indexed".into()
+        )
+    );
+}
+
+#[test]
+fn a_broken_archive_is_explained_on_stderr_and_not_to_the_agent() {
+    let tmp = TempDir::new().unwrap();
+    let transcript = tmp.path().join("s1.jsonl");
+    let prompt = json!({"type": "user", "message": {"role": "user", "content": "the port is 5150"}});
+    fs::write(&transcript, format!("{prompt}\n")).unwrap();
+    let inspect = json!({"name": "context_inspect", "arguments": {}});
+    assert!(!pinned_call(tmp.path(), &transcript, &inspect).0);
+    for file in fs::read_dir(tmp.path().join("sessions")).unwrap() {
+        fs::write(file.unwrap().path(), "x".repeat(4096)).unwrap();
+    }
+
+    let cause = "file is not a database";
+    for (tool, arguments) in [
+        ("context_inspect", json!({})),
+        ("context_search", json!({"query": "the port", "mode": "literal"})),
+        ("context_read", json!({"event_seq": 1})),
+    ] {
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments}});
+        let pin = [
+            "mcp",
+            "--eval-session",
+            "claude:s1",
+            "--eval-transcript",
+            transcript.to_str().unwrap(),
+        ];
+        let out = ctxctl(tmp.path(), &pin, format!("{call}\n").as_bytes());
+        let (told, stderr) = (
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        );
+        assert!(
+            told.contains("\"isError\":true") && told.contains("ctxctl doctor"),
+            "{told}"
+        );
+        assert!(
+            !told.contains(cause) && !told.to_lowercase().contains("sqlite"),
+            "{told}"
+        );
+        assert!(stderr.contains(cause), "{stderr}");
+    }
+    let input = json!({"session_id": "s1", "transcript_path": transcript}).to_string();
+    let stderr = complaint(tmp.path(), CLAUDE, input.as_bytes());
+    assert!(
+        stderr.starts_with("ctxctl: could not read the meter: ") && stderr.contains(cause),
+        "{stderr}"
+    );
+}
+
 /// Each harness shows a different amount of a result, and a replay can put one's session in front of another.
 #[test]
 fn a_pinned_session_s_trail_fits_what_its_reader_shows() {

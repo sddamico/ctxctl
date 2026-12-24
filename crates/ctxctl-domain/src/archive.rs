@@ -28,6 +28,13 @@ pub struct SearchHit {
     pub redacted_char_len: usize,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchResults {
+    pub hits: Vec<SearchHit>,
+    /// Events that match in the index, but that the transcript no longer gives back.
+    pub unreadable: usize,
+}
+
 /// Opaque redacted-character pagination cursor carrying the redactor version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReadCursor {
@@ -45,7 +52,7 @@ impl ReadCursor {
         let (ver, off) = rest.split_once(':').ok_or(ReadError::InvalidCursor)?;
         let redactor_version: u32 = ver.parse().ok().ok_or(ReadError::InvalidCursor)?;
         if redactor_version != expected_version {
-            return Err(ReadError::InvalidCursor);
+            return Err(ReadError::StaleCursor);
         }
         let char_offset: usize = off.parse().ok().ok_or(ReadError::InvalidCursor)?;
         Ok(Self {
@@ -128,6 +135,6 @@ mod tests {
         };
         let encoded = cur.encode();
         assert_eq!(ReadCursor::decode(&encoded, 1), Ok(cur));
-        assert_eq!(ReadCursor::decode(&encoded, 2), Err(ReadError::InvalidCursor));
+        assert_eq!(ReadCursor::decode(&encoded, 2), Err(ReadError::StaleCursor));
     }
 }

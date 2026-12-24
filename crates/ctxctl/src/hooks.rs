@@ -1,4 +1,4 @@
-use std::fmt::Display;
+use std::error::Error;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
@@ -9,6 +9,8 @@ use ctxctl_render::{meter_line, post_compaction_message};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+
+use crate::with_causes;
 
 #[derive(Subcommand)]
 pub enum HookHarness {
@@ -232,15 +234,15 @@ fn bound(identity: HookIdentity) -> Option<BoundSession> {
 }
 
 /// A hook must not fail the harness, so an error goes to stderr and the harness carries on without the result.
-fn succeeded<T>(action: &str, result: Result<T, impl Display>) -> Option<T> {
+fn succeeded<T>(action: &str, result: Result<T, impl Error + 'static>) -> Option<T> {
     result
-        .inspect_err(|err| eprintln!("ctxctl: could not {action}: {err}"))
+        .inspect_err(|err| eprintln!("ctxctl: could not {action}: {}", with_causes(err)))
         .ok()
 }
 
 fn report(failures: Vec<StepError>) {
     for failure in failures {
-        eprintln!("ctxctl: {failure}");
+        eprintln!("ctxctl: {}", with_causes(&failure));
     }
 }
 
@@ -319,6 +321,7 @@ mod tests {
         assert!(meter.contains("[ctx] turn 1 (last) | 7.0k/"), "{meter}");
         let found: Vec<String> = search()
             .unwrap()
+            .hits
             .into_iter()
             .map(|hit| hit.snippet.into_inner())
             .collect();

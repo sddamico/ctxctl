@@ -9,6 +9,7 @@ use ctxctl_app::{AppError, BoundSession, CallIdentity, CtxApp, InspectRequest, R
 use ctxctl_domain::{EventSeq, InspectDetail, PolicyLimits, Provenance, SearchMode, SessionBindingError};
 use serde_json::{Value, json};
 
+use crate::with_causes;
 use present::{InspectAnswer, ReadAnswer, SearchAnswer};
 
 /// How the server finds the session that a tool call reads.
@@ -182,7 +183,7 @@ fn dispatch_tool_call(app: &CtxApp, params: &Value, binding: &Binding) -> Value 
     let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
     let session = match binding.resolve(app, params.get("_meta")) {
         Ok(session) => session,
-        Err(e) => return tool_error(format!("session binding failed: {e}")),
+        Err(e) => return tool_error(format!("session binding failed: {}", told_to_agent(&e))),
     };
 
     match name {
@@ -203,7 +204,7 @@ fn dispatch_tool_call(app: &CtxApp, params: &Value, binding: &Binding) -> Value 
                     let max_bytes = PolicyLimits::tool_result_max_bytes(session.reader());
                     tool_json(&InspectAnswer::new(result, max_bytes))
                 }
-                Err(e) => tool_error(e.to_string()),
+                Err(e) => tool_error(told_to_agent(&e)),
             }
         }
         "context_search" => {
@@ -236,7 +237,7 @@ fn dispatch_tool_call(app: &CtxApp, params: &Value, binding: &Binding) -> Value 
             };
             match app.search(&session, request) {
                 Ok(hits) => tool_json(&SearchAnswer::from(hits)),
-                Err(e) => tool_error(e.to_string()),
+                Err(e) => tool_error(told_to_agent(&e)),
             }
         }
         "context_read" => {
@@ -250,7 +251,7 @@ fn dispatch_tool_call(app: &CtxApp, params: &Value, binding: &Binding) -> Value 
             };
             match app.read(&session, &request) {
                 Ok(page) => tool_json(&ReadAnswer::from(page)),
-                Err(e) => tool_error(e.to_string()),
+                Err(e) => tool_error(told_to_agent(&e)),
             }
         }
         other => tool_error(format!("unknown tool: {other}")),
@@ -268,6 +269,16 @@ fn tool_json<T: serde::Serialize>(val: &T) -> Value {
         "content": [{ "type": "text", "text": text }],
         "isError": false
     })
+}
+
+/// What the agent can act on. The causes of an archive's failure go to stderr, because they quote
+/// SQLite and name files.
+fn told_to_agent(err: &AppError) -> String {
+    if let AppError::Archive(_) | AppError::OpenArchive(_) = err {
+        eprintln!("ctxctl: {}", with_causes(err));
+        return format!("{err}; ctxctl's stderr says why, and `ctxctl doctor` checks its permissions");
+    }
+    err.to_string()
 }
 
 fn tool_error(msg: String) -> Value {

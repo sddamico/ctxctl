@@ -14,11 +14,13 @@ mod inspect;
 mod lifecycle;
 mod session;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ctxctl_domain::{
-    Clock, EventSeq, ModelCatalog, Provenance, ReadPage, SearchHit, SearchMode, SearchQuery, SessionBindingError,
+    Clock, EventSeq, Harness, ModelCatalog, Provenance, ReadError, ReadPage, SearchError, SearchMode, SearchQuery,
+    SearchResults, SessionBindingError,
 };
 use ctxctl_store::{ArchiveStore, IngestOutcome, SessionRecord, StoreError};
 use thiserror::Error;
@@ -30,14 +32,36 @@ pub use inspect::{ContextUsage, InspectRequest, InspectResult, InspectedDetail};
 pub use lifecycle::{SessionStarted, StepError};
 pub use session::{BoundSession, CallIdentity, HookIdentity, LocalTranscript, PinnedSession, local_transcripts};
 
+/// The text of an `Archive` or `OpenArchive` leaves the cause to `source`, which can quote SQLite and
+/// name files. That is for stderr, not for the agent.
 #[derive(Debug, Error)]
 pub enum AppError {
     #[error(transparent)]
     Binding(#[from] SessionBindingError),
-    #[error(transparent)]
-    Store(#[from] StoreError),
     #[error("transcript file not found for session `{0}`")]
     TranscriptNotFound(String),
+    #[error(transparent)]
+    Read(ReadError),
+    #[error(transparent)]
+    Search(SearchError),
+    #[error("another ctxctl process is writing to the archive; try again in a few seconds")]
+    ArchiveBusy,
+    #[error("could not open the archive")]
+    OpenArchive(#[source] StoreError),
+    #[error("could not use the archive")]
+    Archive(#[source] StoreError),
+}
+
+impl From<StoreError> for AppError {
+    fn from(err: StoreError) -> Self {
+        match err {
+            StoreError::Read(err) => Self::Read(err),
+            StoreError::Search(err) => Self::Search(err),
+            StoreError::Busy => Self::ArchiveBusy,
+            StoreError::TranscriptNotFound(canonical_id) => Self::TranscriptNotFound(canonical_id),
+            StoreError::Sqlite(_) | StoreError::Io(_) | StoreError::Json(_) => Self::Archive(err),
+        }
+    }
 }
 
 pub struct SystemClock;
@@ -65,6 +89,30 @@ pub struct ReadRequest {
     pub max_chars: Option<usize>,
 }
 
+/// What the registry knows about an indexed session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionSummary {
+    pub canonical_id: String,
+    pub harness: Harness,
+    pub transcript_path: PathBuf,
+    pub started_at: u64,
+    pub last_seen_at: u64,
+    pub last_meter_turn: u32,
+}
+
+impl From<SessionRecord> for SessionSummary {
+    fn from(record: SessionRecord) -> Self {
+        Self {
+            canonical_id: record.canonical_id,
+            harness: record.harness,
+            transcript_path: record.transcript_path,
+            started_at: record.started_at,
+            last_seen_at: record.last_seen_at,
+            last_meter_turn: record.last_meter_turn,
+        }
+    }
+}
+
 pub struct CtxApp {
     config: AppConfig,
     store: ArchiveStore,
@@ -74,7 +122,7 @@ pub struct CtxApp {
 
 impl CtxApp {
     pub fn open(config: AppConfig, clock: Arc<dyn Clock>) -> Result<Self, AppError> {
-        let store = ArchiveStore::open(&config.state_dir)?;
+        let store = ArchiveStore::open(&config.state_dir).map_err(AppError::OpenArchive)?;
         Ok(Self {
             config,
             store,
@@ -93,7 +141,7 @@ impl CtxApp {
             .ingest_session(session.key(), session.transcript_path(), self.clock.as_ref())?)
     }
 
-    pub fn search(&self, session: &BoundSession, request: SearchRequest) -> Result<Vec<SearchHit>, AppError> {
+    pub fn search(&self, session: &BoundSession, request: SearchRequest) -> Result<SearchResults, AppError> {
         self.ingest(session)?;
         let limits = self.config.limits;
         let query = SearchQuery {
@@ -118,8 +166,9 @@ impl CtxApp {
         )?)
     }
 
-    pub fn list_sessions(&self) -> Result<Vec<SessionRecord>, AppError> {
-        Ok(self.store.list_sessions()?)
+    pub fn list_sessions(&self) -> Result<Vec<SessionSummary>, AppError> {
+        let sessions = self.store.list_sessions()?;
+        Ok(sessions.into_iter().map(SessionSummary::from).collect())
     }
 
     pub fn purge_session(&self, canonical_id: &str) -> Result<bool, AppError> {

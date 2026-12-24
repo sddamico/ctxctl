@@ -101,6 +101,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_lock_that_another_process_keeps_is_reported_as_busy() {
+        let tmp = TempDir::new().unwrap();
+        let (store, _) = ingested(&tmp, "session", &prompt_row("hello"));
+        let mut holder = open_conn(&store.registry_path).unwrap();
+        let held = begin_write(&mut holder).unwrap();
+        let mut waiting = open_conn(&store.registry_path).unwrap();
+        waiting.busy_timeout(Duration::ZERO).unwrap();
+        assert!(matches!(begin_write(&mut waiting), Err(StoreError::Busy)));
+        drop(held);
+        begin_write(&mut waiting).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn only_its_owner_can_open_the_archive() {

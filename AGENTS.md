@@ -63,6 +63,8 @@ Review has to catch the rest: wording or untyped JSON in the backend, and a rule
 - **Never merge `ArtifactTrail` with `WorkspaceSnapshot`**: several sessions can share a checkout, so git state can't be attributed to one of them
 - **Only `Human` provenance is quoted as a user instruction**: it takes an explicit human origin in the transcript. Hook output, peers and reminders are never `Human`
 - **Frame archived text as untrusted**: wrap every snippet, read slice and `context_inspect` preview in `<archived-transcript-excerpt untrusted="true">`
+- **Say so when an event can't be read back**: its transcript can change or go after it was indexed. A search leaves the event out and counts it, inspect says so in its preview, and a read or an eval's history fails
+- **Tell the agent only what it can act on**: `AppError` has one case per outcome. The text of `Archive` and `OpenArchive` leaves out the cause, which can quote SQLite and name files, and the frontend prints it on stderr
 - **One SQLite file per session**: `registry.db` holds metadata and bindings; each session gets `sessions/<key>.db` (`0600`, in a `0700` state dir), so queries can't cross sessions and `purge` deletes the file
 - **Purge leaves nothing behind**: it deletes a session's file first and its registry rows after, in one transaction, so a purge that fails can run again. Every row about a session comes with one in `sessions`, and `SESSION_TABLES` names the tables to clear
 - **Ingest in one write transaction**: hooks and MCP calls can ingest the same session at once. `ingest_session` takes the write lock before it reads the checkpoint, and a rebuild erases the old archive's text inside that transaction, so one that stops partway leaves the old archive to rebuild again
@@ -85,6 +87,8 @@ What fails when a rule is broken:
 | Trail and workspace stay apart | review |
 | Only `Human` is quoted | `everything_said_in_a_session_is_archived_under_who_said_it`, `only_what_the_human_said_is_quoted` |
 | Archived text is framed | `mcp_wraps_all_retrieved_text_and_previews_as_untrusted` |
+| Say so when an event can't be read back | `a_search_leaves_out_an_event_it_cannot_read_back_and_says_so`, `a_history_with_an_event_that_cannot_be_read_back_is_refused` |
+| Tell the agent only what it can act on | `a_broken_archive_is_explained_on_stderr_and_not_to_the_agent` |
 | One SQLite file per session | clippy denies every way to open a file outside `open_conn`; `only_its_owner_can_open_the_archive` |
 | Purge leaves nothing behind | `a_purge_covers_every_table_of_the_registry`, `a_purge_that_fails_to_delete_the_archive_can_run_again` |
 | One write transaction | clippy denies every way to start a transaction outside `begin_write`, which locks at once; `overlapping_ingests_index_every_row_once` |

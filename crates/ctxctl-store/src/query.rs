@@ -2,8 +2,8 @@
 
 use ctxctl_domain::{
     ArtifactTrail, CompactionGeneration, EventPreview, EventSeq, EventSummary, HumanQuote, PolicyLimits, Provenance,
-    REDACTOR_VERSION, ReadCursor, ReadCutoff, ReadError, ReadPage, ReadPayload, RedactedText, SearchHit, SearchMode,
-    SearchQuery, SessionKey, SessionUsage, ToolEffect,
+    REDACTOR_VERSION, ReadCursor, ReadCutoff, ReadError, ReadPage, ReadPayload, RedactedText, SearchError, SearchHit,
+    SearchMode, SearchQuery, SearchResults, SessionKey, SessionUsage, ToolEffect,
 };
 use rusqlite::{OptionalExtension, params};
 
@@ -44,19 +44,20 @@ pub enum EventOrder {
 }
 
 impl ArchiveStore {
+    /// The best matches first.
     pub fn search(
         &self,
         key: &SessionKey,
         query: &SearchQuery,
         limits: PolicyLimits,
-    ) -> Result<Vec<SearchHit>, StoreError> {
-        if query.mode == SearchMode::Literal && query.query.chars().count() < limits.literal_min_chars {
-            return Err(StoreError::Read(ReadError::LiteralQueryTooShort(
-                limits.literal_min_chars,
-            )));
+    ) -> Result<SearchResults, StoreError> {
+        let min_chars = limits.literal_min_chars;
+        if query.mode == SearchMode::Literal && query.query.chars().count() < min_chars {
+            return Err(SearchError::LiteralQueryTooShort { min_chars }.into());
         }
+        let mut results = SearchResults::default();
         let Some(SessionArchive { record: rec, conn }) = self.open_archive(key)? else {
-            return Ok(Vec::new());
+            return Ok(results);
         };
         let max_seq = cutoff_max_seq(query.cutoff);
         let candidate_limit = sql_limit(query.limit.max(1).saturating_mul(4));
@@ -64,7 +65,7 @@ impl ArchiveStore {
         let candidate_seqs: Vec<u64> = match query.mode {
             SearchMode::Fts => {
                 let Some(sanitized) = sanitize_fts_query(&query.query) else {
-                    return Ok(Vec::new());
+                    return Ok(results);
                 };
                 let mut stmt = conn.prepare(
                     "SELECT rowid FROM events_fts
@@ -86,10 +87,9 @@ impl ArchiveStore {
             }
         };
 
-        let mut hits = Vec::new();
         let needle_lower = query.query.to_ascii_lowercase();
         for seq in candidate_seqs {
-            if hits.len() >= query.limit {
+            if results.hits.len() >= query.limit {
                 break;
             }
             let row = conn
@@ -118,12 +118,15 @@ impl ArchiveStore {
                 continue;
             }
 
-            let (redacted, _) = read_redacted_event(&rec.transcript_path, rec.harness, off, len)?;
+            let Ok((redacted, _)) = read_redacted_event(&rec, EventSeq(seq), off, len) else {
+                results.unreadable = results.unreadable.saturating_add(1);
+                continue;
+            };
             if query.mode == SearchMode::Literal && !redacted.as_str().to_ascii_lowercase().contains(&needle_lower) {
                 continue;
             }
             let snippet = extract_snippet(&redacted, &query.query, limits.snippet_radius_chars);
-            hits.push(SearchHit {
+            results.hits.push(SearchHit {
                 event_seq: EventSeq(seq),
                 provenance: prov,
                 tool_name: redact_name(tool_name),
@@ -131,7 +134,7 @@ impl ArchiveStore {
                 redacted_char_len: char_len,
             });
         }
-        Ok(hits)
+        Ok(results)
     }
 
     pub fn read_event(
@@ -145,10 +148,10 @@ impl ArchiveStore {
         if let ReadCutoff::At(max_seq) = cutoff
             && seq > max_seq
         {
-            return Err(StoreError::Read(ReadError::EventNotFound(seq)));
+            return Err(ReadError::EventNotFound(seq).into());
         }
         let Some(SessionArchive { record: rec, conn }) = self.open_archive(key)? else {
-            return Err(StoreError::Read(ReadError::EventNotFound(seq)));
+            return Err(ReadError::EventNotFound(seq).into());
         };
         let row = conn
             .query_row(
@@ -164,7 +167,7 @@ impl ArchiveStore {
                 },
             )
             .optional()?
-            .ok_or(StoreError::Read(ReadError::EventNotFound(seq)))?;
+            .ok_or(ReadError::EventNotFound(seq))?;
 
         let char_offset = match cursor {
             Some(c) => ReadCursor::decode(c, REDACTOR_VERSION)?.char_offset,
@@ -172,7 +175,10 @@ impl ArchiveStore {
         };
         let (off, len, prov_s, tool_name) = row;
         let provenance = Provenance::parse(&prov_s).unwrap_or(Provenance::Unattributed);
-        let (redacted, kind) = read_redacted_event(&rec.transcript_path, rec.harness, off, len)?;
+        let (redacted, kind) = read_redacted_event(&rec, seq, off, len)?;
+        if char_offset > 0 && char_offset >= redacted.char_len() {
+            return Err(ReadError::InvalidCursor.into());
+        }
         let (payload, next_cursor) = match kind {
             EventKind::Text => {
                 let (text, next) = page(&redacted, char_offset, max_chars);
@@ -262,7 +268,7 @@ impl ArchiveStore {
         })?;
         rows.map(|row| {
             let (seq, off, len, prov_s, tool_name, est_tokens) = row?;
-            let preview = match read_redacted_event(&rec.transcript_path, rec.harness, off, len) {
+            let preview = match read_redacted_event(&rec, EventSeq(seq), off, len) {
                 Ok((text, _)) => EventPreview::Text(text.slice_chars(0, preview_chars).0.on_one_line()),
                 Err(_) => EventPreview::SourceUnavailable,
             };
@@ -277,6 +283,7 @@ impl ArchiveStore {
         .collect()
     }
 
+    /// Fails if any of them can't be read back, because the eval would then measure an incomplete history.
     pub fn load_human_quotes(&self, key: &SessionKey, cutoff: ReadCutoff) -> Result<Vec<HumanQuote>, StoreError> {
         let Some(SessionArchive { record: rec, conn }) = self.open_archive(key)? else {
             return Ok(Vec::new());
@@ -292,16 +299,14 @@ impl ArchiveStore {
         let mut out = Vec::new();
         for row in rows {
             let (seq, off, len) = row?;
-            if let Ok((text, _)) = read_redacted_event(&rec.transcript_path, rec.harness, off, len) {
-                out.push(HumanQuote {
-                    seq: EventSeq(seq),
-                    text,
-                });
-            }
+            let seq = EventSeq(seq);
+            let (text, _) = read_redacted_event(&rec, seq, off, len)?;
+            out.push(HumanQuote { seq, text });
         }
         Ok(out)
     }
 
+    /// Fails if any of them can't be read back, because the eval would then measure an incomplete history.
     pub fn load_redacted_events(
         &self,
         key: &SessionKey,
@@ -328,14 +333,14 @@ impl ArchiveStore {
         for row in rows {
             let (seq, off, len, prov_s, is_compact) = row?;
             let prov = Provenance::parse(&prov_s).unwrap_or(Provenance::Unattributed);
-            if let Ok((text, _)) = read_redacted_event(&rec.transcript_path, rec.harness, off, len) {
-                out.push(StoredRedactedEvent {
-                    seq: EventSeq(seq),
-                    provenance: prov,
-                    text,
-                    is_compaction_boundary: is_compact,
-                });
-            }
+            let seq = EventSeq(seq);
+            let (text, _) = read_redacted_event(&rec, seq, off, len)?;
+            out.push(StoredRedactedEvent {
+                seq,
+                provenance: prov,
+                text,
+                is_compaction_boundary: is_compact,
+            });
         }
         Ok(out)
     }
@@ -431,7 +436,7 @@ mod tests {
     use super::*;
     use std::fs;
 
-    use ctxctl_domain::{EffectStatus, IngestState, REDACTED_MARKER, Redactor};
+    use ctxctl_domain::{EffectStatus, IngestState, REDACTED_MARKER, Redactor, UnreadableCause};
     use serde_json::json;
     use tempfile::TempDir;
 
@@ -472,7 +477,8 @@ mod tests {
                 },
                 PolicyLimits::default(),
             )
-            .unwrap();
+            .unwrap()
+            .hits;
         assert_eq!(hits.len(), 1);
         assert!(!hits[0].snippet.as_str().contains("BEARER_FAKE_SECRET_1234567890"));
         assert!(hits[0].snippet.as_str().contains("[REDACTED]"));
@@ -565,6 +571,57 @@ mod tests {
     }
 
     #[test]
+    fn a_history_with_an_event_that_cannot_be_read_back_is_refused() {
+        let tmp = TempDir::new().unwrap();
+        let rows = [prompt_row("first"), prompt_row("second")];
+        let (store, key) = ingested(&tmp, "session", &rows.concat());
+        let [first, second] = &rows;
+        let transcript = tmp.path().join("session.jsonl");
+        let seq = EventSeq(2);
+        let refused = |err: StoreError, cause| matches!(err, StoreError::Read(err) if err == ReadError::Unreadable { seq, cause });
+
+        fs::write(&transcript, format!("{first}{}", "#".repeat(second.len()))).unwrap();
+        let live = ReadCutoff::Live;
+        let changed = UnreadableCause::TranscriptChanged;
+        assert!(refused(store.load_human_quotes(&key, live).unwrap_err(), changed));
+        assert!(refused(store.load_redacted_events(&key, live).unwrap_err(), changed));
+
+        fs::remove_file(&transcript).unwrap();
+        let gone = UnreadableCause::TranscriptUnavailable;
+        assert!(refused(
+            store.read_event(&key, seq, None, 4000, live).unwrap_err(),
+            gone
+        ));
+    }
+
+    #[test]
+    fn a_cursor_that_no_page_gave_is_refused() {
+        let tmp = TempDir::new().unwrap();
+        let (store, key) = ingested(&tmp, "session", &prompt_row("0123456789"));
+        let read = |cursor: &str| store.read_event(&key, EventSeq(1), Some(cursor), 4, ReadCutoff::Live);
+        let next = store
+            .read_event(&key, EventSeq(1), None, 4, ReadCutoff::Live)
+            .unwrap()
+            .next_cursor;
+        assert_eq!(next, Some(format!("v{REDACTOR_VERSION}:4")));
+        assert_eq!(
+            read(&next.unwrap()).unwrap().next_cursor,
+            Some(format!("v{REDACTOR_VERSION}:8"))
+        );
+
+        for (cursor, refusal) in [
+            ("8", ReadError::InvalidCursor),
+            (&format!("v{REDACTOR_VERSION}:10"), ReadError::InvalidCursor),
+            (&format!("v{}:4", REDACTOR_VERSION - 1), ReadError::StaleCursor),
+        ] {
+            assert!(
+                matches!(read(cursor), Err(StoreError::Read(err)) if err == refusal),
+                "{cursor}"
+            );
+        }
+    }
+
+    #[test]
     fn a_full_text_search_finds_its_words_in_any_order_and_punctuation() {
         let tmp = TempDir::new().unwrap();
         let (store, key) = ingested(&tmp, "session", &prompt_row("the staging port is 48213"));
@@ -584,7 +641,7 @@ mod tests {
         assert_eq!(search(&store, &key, &query("ci", SearchMode::Fts)).len(), 1);
         assert!(matches!(
             store.search(&key, &query("ci", SearchMode::Literal), PolicyLimits::default()),
-            Err(StoreError::Read(ReadError::LiteralQueryTooShort(3)))
+            Err(StoreError::Search(SearchError::LiteralQueryTooShort { min_chars: 3 }))
         ));
     }
 

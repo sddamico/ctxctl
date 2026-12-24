@@ -3,6 +3,8 @@ mod hooks;
 mod mcp;
 
 use std::env;
+use std::error::Error;
+use std::iter::successors;
 use std::path::PathBuf;
 use std::process::{self, ExitCode};
 use std::sync::Arc;
@@ -123,8 +125,7 @@ fn main() -> ExitCode {
 fn run(command: Command) -> Result<(), String> {
     let config = AppConfig::from_env();
     // Doctor doesn't open the archive, because that repairs the permissions it reports.
-    let open =
-        |config| CtxApp::open(config, Arc::new(SystemClock)).map_err(|e| format!("could not open the archive: {e}"));
+    let open = |config| CtxApp::open(config, Arc::new(SystemClock)).map_err(|e| with_causes(&e));
     match command {
         Command::Mcp { pin } => {
             let binding = pin.map_or(mcp::Binding::PerCall, |args| {
@@ -146,8 +147,16 @@ fn run(command: Command) -> Result<(), String> {
     }
 }
 
+/// An error and what caused it, for stderr.
+fn with_causes(err: &(dyn Error + 'static)) -> String {
+    let chain: Vec<String> = successors(Some(err), |&err| err.source())
+        .map(ToString::to_string)
+        .collect();
+    chain.join(": ")
+}
+
 fn run_inspect(app: &CtxApp, json_out: bool) -> Result<(), String> {
-    let sessions = app.list_sessions().map_err(|e| e.to_string())?;
+    let sessions = app.list_sessions().map_err(|e| with_causes(&e))?;
     if json_out {
         let rows: Vec<_> = sessions
             .iter()
@@ -183,7 +192,7 @@ fn run_inspect(app: &CtxApp, json_out: bool) -> Result<(), String> {
 
 fn run_purge(app: &CtxApp, session: Option<String>, older_than: Option<u32>, all: bool) -> Result<(), String> {
     if let Some(id) = session {
-        let removed = app.purge_session(&id).map_err(|e| e.to_string())?;
+        let removed = app.purge_session(&id).map_err(|e| with_causes(&e))?;
         println!(
             "{}",
             if removed {
@@ -195,12 +204,12 @@ fn run_purge(app: &CtxApp, session: Option<String>, older_than: Option<u32>, all
         return Ok(());
     }
     if let Some(days) = older_than {
-        let n = app.purge_older_than(days).map_err(|e| e.to_string())?;
+        let n = app.purge_older_than(days).map_err(|e| with_causes(&e))?;
         println!("Purged {n} session(s) older than {days} days");
         return Ok(());
     }
     if all {
-        let n = app.purge_all().map_err(|e| e.to_string())?;
+        let n = app.purge_all().map_err(|e| with_causes(&e))?;
         println!("Purged all {n} session(s)");
         return Ok(());
     }

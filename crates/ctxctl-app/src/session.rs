@@ -439,7 +439,7 @@ mod tests {
                     provenance: None,
                     limit: None,
                 };
-                !app.search(session, request).unwrap().is_empty()
+                !app.search(session, request).unwrap().hits.is_empty()
             });
             assert_eq!(found, said_in, "{text}");
         }

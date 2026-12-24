@@ -5,8 +5,8 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use ctxctl_domain::{
-    Clock, EffectStatus, EventSeq, IngestState, REDACTOR_VERSION, ReadError, Redactor, SessionKey, SessionUsage,
-    ToolEffect, estimate_tokens,
+    Clock, EffectStatus, EventSeq, IngestState, REDACTOR_VERSION, Redactor, SessionKey, SessionUsage, ToolEffect,
+    estimate_tokens,
 };
 use ctxctl_transcript::{EventPayload, parse_line, parser_version};
 use rusqlite::{Transaction, params};
@@ -32,7 +32,7 @@ impl ArchiveStore {
         clock: &dyn Clock,
     ) -> Result<IngestOutcome, StoreError> {
         if !transcript_path.exists() {
-            return Err(StoreError::Read(ReadError::SourceUnavailable));
+            return Err(StoreError::TranscriptNotFound(key.canonical_id()));
         }
 
         let db_path = self.session_db_path(&Self::session_db_name(&key.canonical_id()));

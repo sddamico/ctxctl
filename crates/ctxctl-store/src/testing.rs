@@ -34,7 +34,7 @@ pub(crate) fn query(text: &str, mode: SearchMode) -> SearchQuery {
 }
 
 pub(crate) fn search(store: &ArchiveStore, key: &SessionKey, query: &SearchQuery) -> Vec<SearchHit> {
-    store.search(key, query, PolicyLimits::default()).unwrap()
+    store.search(key, query, PolicyLimits::default()).unwrap().hits
 }
 
 /// A store of its own holding one `agy` session with these rows.

@@ -6,10 +6,10 @@ use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use ctxctl_domain::{Harness, ReadError, RedactedText, Redactor};
-use ctxctl_transcript::{EventPayload, parse_line};
+use ctxctl_domain::{EventSeq, Harness, ReadError, RedactedText, Redactor, UnreadableCause};
+use ctxctl_transcript::{EventPayload, ParsedEvent, parse_line};
 
-use crate::StoreError;
+use crate::{SessionRecord, StoreError};
 
 /// What an event is, besides its text.
 pub(crate) enum EventKind {
@@ -20,14 +20,16 @@ pub(crate) enum EventKind {
 
 /// Single canonical redacted read path: reads exact raw span from source transcript, parses, and redacts.
 pub(crate) fn read_redacted_event(
-    transcript_path: &Path,
-    harness: Harness,
+    session: &SessionRecord,
+    seq: EventSeq,
     source_offset: u64,
     source_len: u64,
 ) -> Result<(RedactedText, EventKind), ReadError> {
-    let parsed = read_source_line(transcript_path, source_offset, source_len)
-        .and_then(|line| parse_line(harness, &line).ok().flatten())
-        .ok_or(ReadError::SourceUnavailable)?;
+    let unreadable = |cause| ReadError::Unreadable { seq, cause };
+    let file = File::open(&session.transcript_path).ok();
+    let file = file.ok_or(unreadable(UnreadableCause::TranscriptUnavailable))?;
+    let parsed = parse_line_at(file, source_offset, source_len, session.harness)
+        .ok_or(unreadable(UnreadableCause::TranscriptChanged))?;
     let kind = match parsed.payload {
         EventPayload::Text { .. } => EventKind::Text,
         EventPayload::Image { media_type } => EventKind::Image {
@@ -43,12 +45,14 @@ pub(crate) fn redact_name(name: Option<String>) -> Option<RedactedText> {
     name.map(|name| Redactor.redact(&name))
 }
 
-fn read_source_line(transcript_path: &Path, offset: u64, len: u64) -> Option<String> {
-    let mut file = File::open(transcript_path).ok()?;
+fn parse_line_at(mut file: File, offset: u64, len: u64, harness: Harness) -> Option<ParsedEvent> {
     file.seek(SeekFrom::Start(offset)).ok()?;
     let mut line = String::new();
     file.take(len).read_to_string(&mut line).ok()?;
-    (line.len() as u64 == len).then_some(line)
+    if line.len() as u64 != len {
+        return None;
+    }
+    parse_line(harness, &line).ok()?
 }
 
 pub(crate) fn hash_prefix_before_offset(path: &Path, offset: u64) -> Result<String, StoreError> {

@@ -1,10 +1,12 @@
 //! The JSON that each tool answers with. Text from a transcript gets into it only as `RedactedText`,
 //! and what was said in the session only inside a `Framed`.
 
+use std::num::NonZeroUsize;
+
 use ctxctl_app::{InspectResult, InspectedDetail};
 use ctxctl_domain::{
     ArtifactTrail, CompactionGeneration, CompactionLimit, EventPreview, EventSeq, EventSummary, Provenance, ReadPage,
-    ReadPayload, RedactedText, SearchHit, TrailOmitted, UsageSnapshot, WorkspaceSnapshot,
+    ReadPayload, RedactedText, SearchResults, TrailOmitted, UsageSnapshot, WorkspaceSnapshot,
 };
 use serde::Serialize;
 
@@ -134,6 +136,9 @@ impl From<EventSummary> for EventItem {
 #[derive(Serialize)]
 pub struct SearchAnswer {
     hits: Vec<Hit>,
+    /// Events that match, but that the transcript no longer gives back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unreadable_events: Option<NonZeroUsize>,
 }
 
 #[derive(Serialize)]
@@ -145,16 +150,19 @@ struct Hit {
     tool_name: Option<RedactedText>,
 }
 
-impl From<Vec<SearchHit>> for SearchAnswer {
-    fn from(hits: Vec<SearchHit>) -> Self {
-        let hits = hits.into_iter().map(|hit| Hit {
+impl From<SearchResults> for SearchAnswer {
+    fn from(results: SearchResults) -> Self {
+        let hits = results.hits.into_iter().map(|hit| Hit {
             event_seq: hit.event_seq,
             provenance: hit.provenance,
             redacted_char_len: hit.redacted_char_len,
             snippet: Framed::excerpt(&hit.snippet),
             tool_name: hit.tool_name,
         });
-        Self { hits: hits.collect() }
+        Self {
+            hits: hits.collect(),
+            unreadable_events: NonZeroUsize::new(results.unreadable),
+        }
     }
 }
 

@@ -10,12 +10,12 @@ use crate::{AppError, BoundSession, CtxApp, git};
 /// A step that failed. The steps after it still ran, because each is worth having without the others.
 #[derive(Debug, Error)]
 pub enum StepError {
-    #[error("could not index the session: {0}")]
-    Index(AppError),
-    #[error("could not capture the workspace: {0}")]
-    CaptureWorkspace(AppError),
-    #[error("could not list the session's files: {0}")]
-    ListFiles(AppError),
+    #[error("could not index the session")]
+    Index(#[source] AppError),
+    #[error("could not capture the workspace")]
+    CaptureWorkspace(#[source] AppError),
+    #[error("could not list the session's files")]
+    ListFiles(#[source] AppError),
 }
 
 #[derive(Debug, Default)]

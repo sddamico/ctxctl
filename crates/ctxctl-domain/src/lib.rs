@@ -16,7 +16,7 @@ use thiserror::Error;
 
 pub use archive::{
     EventPreview, EventSummary, HumanQuote, InspectDetail, ReadCursor, ReadPage, ReadPayload, SearchHit, SearchMode,
-    SearchQuery,
+    SearchQuery, SearchResults,
 };
 pub use redaction::{REDACTED_MARKER, REDACTOR_VERSION, RedactedText, Redactor};
 pub use usage::{
@@ -491,16 +491,31 @@ pub enum SessionBindingError {
     UnnamedRollout(PathBuf),
 }
 
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
 pub enum ReadError {
-    #[error("event {0:?} not found within active cutoff")]
+    #[error("this session has no event {}", .0.0)]
     EventNotFound(EventSeq),
-    #[error("invalid or stale read cursor")]
+    #[error("this is not a cursor for this event; leave it out to read from the start")]
     InvalidCursor,
-    #[error("underlying transcript file is unavailable")]
-    SourceUnavailable,
-    #[error("literal search query must be at least {0} characters")]
-    LiteralQueryTooShort(usize),
+    #[error("ctxctl's redaction changed after it gave this cursor; leave it out to read from the start")]
+    StaleCursor,
+    #[error("event {} can't be read back: {cause}", .seq.0)]
+    Unreadable { seq: EventSeq, cause: UnreadableCause },
+}
+
+/// Why a transcript no longer gives an event that was indexed from it.
+#[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
+pub enum UnreadableCause {
+    #[error("the transcript can't be opened")]
+    TranscriptUnavailable,
+    #[error("the transcript changed after it was indexed")]
+    TranscriptChanged,
+}
+
+#[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
+pub enum SearchError {
+    #[error("a literal query needs at least {min_chars} characters; `fts` finds shorter words")]
+    LiteralQueryTooShort { min_chars: usize },
 }
 
 #[cfg(test)]

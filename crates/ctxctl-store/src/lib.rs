@@ -18,7 +18,8 @@ mod testing;
 
 use std::path::PathBuf;
 
-use ctxctl_domain::ReadError;
+use ctxctl_domain::{ReadError, SearchError};
+use rusqlite::ErrorCode;
 use thiserror::Error;
 
 use connection::ensure_dir_0700;
@@ -30,14 +31,30 @@ pub use registry::{CallBinding, SessionRecord};
 
 #[derive(Debug, Error)]
 pub enum StoreError {
-    #[error("sqlite error: {0}")]
-    Sqlite(#[from] rusqlite::Error),
-    #[error("io error: {0}")]
-    Io(#[from] std::io::Error),
-    #[error("serialization error: {0}")]
-    Json(#[from] serde_json::Error),
-    #[error("read error: {0}")]
+    #[error("no transcript for `{0}`")]
+    TranscriptNotFound(String),
+    #[error("another process is writing to the archive")]
+    Busy,
+    #[error(transparent)]
     Read(#[from] ReadError),
+    #[error(transparent)]
+    Search(#[from] SearchError),
+    #[error(transparent)]
+    Sqlite(rusqlite::Error),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(err: rusqlite::Error) -> Self {
+        if err.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) {
+            Self::Busy
+        } else {
+            Self::Sqlite(err)
+        }
+    }
 }
 
 /// Manages `registry.db` and per-session `sessions/<hash>.db` archives under `state_dir`.

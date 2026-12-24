@@ -1,11 +1,12 @@
 //! `registry.db`: the sessions, the tool calls bound to them, their workspace snapshots and the meter's last turn.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
-use ctxctl_domain::{Clock, Harness, ReadError, SessionKey, WorkspaceSnapshot};
-use rusqlite::{OptionalExtension, Row, params};
+use ctxctl_domain::{Clock, Harness, SessionKey, WorkspaceSnapshot};
+use rusqlite::{OptionalExtension, Row, Transaction, params};
 
-use crate::connection::{open_conn, unlink_sqlite_files};
+use crate::connection::{begin_write, open_conn, unlink_sqlite_files};
 use crate::{ArchiveStore, StoreError};
 
 #[derive(Clone, Debug)]
@@ -77,29 +78,24 @@ impl ArchiveStore {
         Ok(())
     }
 
-    pub fn register_session(
+    /// Records which transcript the session's archive now reads. A rebuilt archive counts its turns
+    /// again from the start.
+    pub(crate) fn register_archive(
         &self,
         key: &SessionKey,
         transcript_path: &Path,
+        rebuilt: bool,
         clock: &dyn Clock,
-    ) -> Result<SessionRecord, StoreError> {
-        let now = clock.now_unix_secs();
-        let canonical_id = key.canonical_id();
-        let db_file = Self::session_db_name(&canonical_id);
-        let key_json = serde_json::to_string(key)?;
-        let path_str = transcript_path.to_string_lossy().to_string();
-
-        let conn = open_conn(&self.registry_path)?;
-        conn.execute(
-            "INSERT INTO sessions (canonical_id, harness, session_key_json, db_file, transcript_path, started_at, last_seen_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
-             ON CONFLICT(canonical_id) DO UPDATE SET
-                transcript_path = excluded.transcript_path,
-                last_seen_at = excluded.last_seen_at",
-            params![canonical_id, key.harness().as_str(), key_json, db_file, path_str, now],
+    ) -> Result<(), StoreError> {
+        let mut conn = open_conn(&self.registry_path)?;
+        let tx = begin_write(&mut conn)?;
+        register_session(&tx, key, transcript_path, clock)?;
+        tx.execute(
+            "UPDATE sessions SET transcript_path = ?2, last_meter_turn = iif(?3, 0, last_meter_turn)
+             WHERE canonical_id = ?1",
+            params![key.canonical_id(), transcript_path.to_string_lossy(), rebuilt],
         )?;
-        self.get_session(key)?
-            .ok_or_else(|| StoreError::Read(ReadError::SourceUnavailable))
+        Ok(tx.commit()?)
     }
 
     pub fn get_session(&self, key: &SessionKey) -> Result<Option<SessionRecord>, StoreError> {
@@ -130,10 +126,11 @@ impl ArchiveStore {
         transcript_path: &Path,
         clock: &dyn Clock,
     ) -> Result<(), StoreError> {
-        self.register_session(key, transcript_path, clock)?;
-        let conn = open_conn(&self.registry_path)?;
+        let mut conn = open_conn(&self.registry_path)?;
+        let tx = begin_write(&mut conn)?;
+        register_session(&tx, key, transcript_path, clock)?;
         let key_json = serde_json::to_string(key)?;
-        conn.execute(
+        tx.execute(
             "INSERT OR REPLACE INTO call_bindings (tool_use_id, canonical_id, session_key_json, transcript_path, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
@@ -144,7 +141,7 @@ impl ArchiveStore {
                 clock.now_unix_secs()
             ],
         )?;
-        Ok(())
+        Ok(tx.commit()?)
     }
 
     pub fn lookup_call_binding(&self, tool_use_id: &str) -> Result<Option<CallBinding>, StoreError> {
@@ -168,16 +165,19 @@ impl ArchiveStore {
     pub fn record_workspace_snapshot(
         &self,
         key: &SessionKey,
+        transcript_path: &Path,
         snapshot: &WorkspaceSnapshot,
         clock: &dyn Clock,
     ) -> Result<(), StoreError> {
-        let conn = open_conn(&self.registry_path)?;
+        let mut conn = open_conn(&self.registry_path)?;
+        let tx = begin_write(&mut conn)?;
+        register_session(&tx, key, transcript_path, clock)?;
         let json = serde_json::to_string(snapshot)?;
-        conn.execute(
+        tx.execute(
             "INSERT INTO workspace_snapshots (canonical_id, captured_at, snapshot_json) VALUES (?1, ?2, ?3)",
             params![key.canonical_id(), clock.now_unix_secs(), json],
         )?;
-        Ok(())
+        Ok(tx.commit()?)
     }
 
     pub fn latest_workspace_snapshot(&self, key: &SessionKey) -> Result<Option<WorkspaceSnapshot>, StoreError> {
@@ -207,40 +207,18 @@ impl ArchiveStore {
         Ok(changed > 0)
     }
 
-    /// A rebuilt archive counts its turns again from the start.
-    pub(crate) fn reset_meter_turn(&self, key: &SessionKey) -> Result<(), StoreError> {
-        let conn = open_conn(&self.registry_path)?;
-        conn.execute(
-            "UPDATE sessions SET last_meter_turn = 0 WHERE canonical_id = ?1",
-            params![key.canonical_id()],
-        )?;
-        Ok(())
-    }
-
-    /// Atomically unlink `sessions/<key>.db` (+ WAL/SHM) and remove registry rows.
+    /// Deletes the session's archive and everything the registry holds about it, and returns whether
+    /// there was anything.
     pub fn purge_session(&self, canonical_id: &str) -> Result<bool, StoreError> {
-        let conn = open_conn(&self.registry_path)?;
-        let db_file: Option<String> = conn
-            .query_row(
-                "SELECT db_file FROM sessions WHERE canonical_id = ?1",
-                params![canonical_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let Some(db_file) = db_file else {
-            return Ok(false);
-        };
-        conn.execute(
-            "DELETE FROM call_bindings WHERE canonical_id = ?1",
-            params![canonical_id],
-        )?;
-        conn.execute(
-            "DELETE FROM workspace_snapshots WHERE canonical_id = ?1",
-            params![canonical_id],
-        )?;
-        conn.execute("DELETE FROM sessions WHERE canonical_id = ?1", params![canonical_id])?;
-        unlink_sqlite_files(&self.session_db_path(&db_file))?;
-        Ok(true)
+        self.purge(|tx| {
+            let had_archive = unlink_sqlite_files(&self.session_db_path(&Self::session_db_name(canonical_id)))?;
+            let mut rows = 0usize;
+            for table in SESSION_TABLES {
+                let sql = format!("DELETE FROM {table} WHERE canonical_id = ?1");
+                rows = rows.saturating_add(tx.execute(&sql, params![canonical_id])?);
+            }
+            Ok(had_archive || rows > 0)
+        })
     }
 
     pub fn purge_older_than(&self, days: u32, clock: &dyn Clock) -> Result<usize, StoreError> {
@@ -255,44 +233,88 @@ impl ArchiveStore {
         Ok(count)
     }
 
+    /// Deletes every archive, and every row whether or not its session is still registered. Returns how
+    /// many sessions were.
     pub fn purge_all(&self) -> Result<usize, StoreError> {
-        let sessions = self.list_sessions()?;
-        let mut count = 0usize;
-        for s in sessions {
-            if self.purge_session(&s.canonical_id)? {
-                count = count.saturating_add(1);
+        self.purge(|tx| {
+            for file in fs::read_dir(&self.sessions_dir)? {
+                fs::remove_file(file?.path())?;
             }
-        }
-        Ok(count)
+            let sessions = tx.query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))?;
+            for table in SESSION_TABLES {
+                tx.execute(&format!("DELETE FROM {table}"), [])?;
+            }
+            Ok(sessions)
+        })
     }
+
+    /// `delete` removes files before rows: if a file can't be deleted, its rows stay, so the purge can
+    /// run again. No session can register until it is done.
+    fn purge<T>(&self, delete: impl FnOnce(&Transaction<'_>) -> Result<T, StoreError>) -> Result<T, StoreError> {
+        let mut conn = open_conn(&self.registry_path)?;
+        // Without this, SQLite leaves the text of deleted rows in the file.
+        conn.pragma_update(None, "secure_delete", true)?;
+        let tx = begin_write(&mut conn)?;
+        let deleted = delete(&tx)?;
+        tx.commit()?;
+        Ok(deleted)
+    }
+}
+
+/// The tables with rows about one session, by its `canonical_id`.
+const SESSION_TABLES: [&str; 3] = ["sessions", "call_bindings", "workspace_snapshots"];
+
+/// Every row about a session comes with this one, which `purge` and `ctxctl inspect` find it by. It
+/// leaves a known session's transcript alone, because the archive's offsets are into that file.
+fn register_session(
+    tx: &Transaction<'_>,
+    key: &SessionKey,
+    transcript_path: &Path,
+    clock: &dyn Clock,
+) -> Result<(), StoreError> {
+    let canonical_id = key.canonical_id();
+    tx.execute(
+        "INSERT INTO sessions (canonical_id, harness, session_key_json, db_file, transcript_path, started_at, last_seen_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+         ON CONFLICT(canonical_id) DO UPDATE SET last_seen_at = excluded.last_seen_at",
+        params![
+            canonical_id,
+            key.harness().as_str(),
+            serde_json::to_string(key)?,
+            ArchiveStore::session_db_name(&canonical_id),
+            transcript_path.to_string_lossy(),
+            clock.now_unix_secs()
+        ],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use std::collections::BTreeSet;
     use tempfile::TempDir;
 
-    use crate::testing::{FixedClock, prompt_row};
+    use ctxctl_domain::SearchMode;
+
+    use crate::testing::{FixedClock, ingested, prompt_row, query, search};
 
     #[test]
     fn a_session_gets_back_its_own_latest_workspace_snapshot() {
         let tmp = TempDir::new().unwrap();
         let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
-        let key = |id: &str| SessionKey::Agy {
-            conversation_id: id.into(),
-        };
-        let on = |branch: &str| WorkspaceSnapshot::Clean {
-            branch: Some(branch.into()),
-            head: "abc1234".into(),
-        };
         for (session, branch, taken_at) in [("a", "first", 100), ("a", "second", 200), ("b", "other", 300)] {
             store
-                .record_workspace_snapshot(&key(session), &on(branch), &FixedClock(taken_at))
+                .record_workspace_snapshot(
+                    &agy(session),
+                    Path::new("a.jsonl"),
+                    &on_branch(branch),
+                    &FixedClock(taken_at),
+                )
                 .unwrap();
         }
-        let latest = |session| store.latest_workspace_snapshot(&key(session)).unwrap();
-        assert_eq!(latest("a"), Some(on("second")));
+        let latest = |session| store.latest_workspace_snapshot(&agy(session)).unwrap();
+        assert_eq!(latest("a"), Some(on_branch("second")));
         assert_eq!(latest("c"), None);
     }
 
@@ -300,9 +322,7 @@ mod tests {
     fn a_snapshot_that_0_1_14_stored_still_reads() {
         let tmp = TempDir::new().unwrap();
         let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
-        let key = SessionKey::Agy {
-            conversation_id: "a".into(),
-        };
+        let key = agy("a");
         open_conn(&store.registry_path)
             .unwrap()
             .execute(
@@ -324,28 +344,151 @@ mod tests {
         );
     }
 
+    fn agy(id: &str) -> SessionKey {
+        SessionKey::Agy {
+            conversation_id: id.into(),
+        }
+    }
+
+    fn on_branch(branch: &str) -> WorkspaceSnapshot {
+        WorkspaceSnapshot::Clean {
+            branch: Some(branch.into()),
+            head: "abc1234".into(),
+        }
+    }
+
+    fn rows(store: &ArchiveStore, table: &str) -> u64 {
+        open_conn(&store.registry_path)
+            .unwrap()
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    }
+
     #[test]
-    fn purge_unlinks_per_session_db_atomically() {
+    fn a_purge_that_fails_to_delete_the_archive_can_run_again() {
         let tmp = TempDir::new().unwrap();
-        let transcript = tmp.path().join("codex.jsonl");
-        fs::write(
-            &transcript,
-            include_str!("../../../tests/fixtures/transcripts/codex_sample.jsonl"),
-        )
-        .unwrap();
+        for purge in [
+            |store: &ArchiveStore| store.purge_session("agy:session").map(usize::from),
+            ArchiveStore::purge_all,
+        ] {
+            let (store, key) = ingested(&tmp, "session", &prompt_row("hello"));
+            store
+                .record_call_binding("toolu_1", &key, Path::new("a.jsonl"), &FixedClock(100))
+                .unwrap();
+            store
+                .record_workspace_snapshot(&key, Path::new("a.jsonl"), &on_branch("main"), &FixedClock(100))
+                .unwrap();
+            let db_path = store.session_db_path(&store.get_session(&key).unwrap().unwrap().db_file);
 
+            // A file can't be unlinked by a name that a directory has.
+            let archive = fs::read(&db_path).unwrap();
+            fs::remove_file(&db_path).unwrap();
+            fs::create_dir(&db_path).unwrap();
+            purge(&store).unwrap_err();
+            assert!(store.get_session(&key).unwrap().is_some());
+
+            fs::remove_dir(&db_path).unwrap();
+            fs::write(&db_path, archive).unwrap();
+            assert_eq!(purge(&store).unwrap(), 1);
+            assert!(!db_path.exists());
+            for table in SESSION_TABLES {
+                assert_eq!(rows(&store, table), 0, "{table}");
+            }
+            assert_eq!(purge(&store).unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn a_purge_covers_every_table_of_the_registry() {
+        let tmp = TempDir::new().unwrap();
         let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
-        let key = SessionKey::Codex {
-            thread_id: "t-purge".into(),
-        };
-        store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
-        let rec = store.get_session(&key).unwrap().unwrap();
-        let db_path = store.session_db_path(&rec.db_file);
-        assert!(db_path.exists());
+        let conn = open_conn(&store.registry_path).unwrap();
+        let mut tables = conn
+            .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+            .unwrap();
+        let tables: BTreeSet<String> = tables
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(tables, SESSION_TABLES.map(str::to_string).into());
+    }
 
-        assert!(store.purge_session(&rec.canonical_id).unwrap());
-        assert!(!db_path.exists());
-        assert!(store.get_session(&key).unwrap().is_none());
+    #[test]
+    fn a_purge_finds_what_an_unregistered_session_left() {
+        let tmp = TempDir::new().unwrap();
+        for purge in [
+            |store: &ArchiveStore| store.purge_session("agy:session").map(drop),
+            |store: &ArchiveStore| store.purge_all().map(drop),
+        ] {
+            let (store, key) = ingested(&tmp, "session", &prompt_row("hello"));
+            store
+                .record_workspace_snapshot(&key, Path::new("a.jsonl"), &on_branch("main"), &FixedClock(100))
+                .unwrap();
+            open_conn(&store.registry_path)
+                .unwrap()
+                .execute("DELETE FROM sessions", [])
+                .unwrap();
+
+            purge(&store).unwrap();
+            assert_eq!(rows(&store, "workspace_snapshots"), 0);
+            assert_eq!(fs::read_dir(&store.sessions_dir).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn a_purged_session_is_not_left_in_the_registry_s_file() {
+        let tmp = TempDir::new().unwrap();
+        for purge in [
+            |store: &ArchiveStore| store.purge_session("agy:session").map(drop),
+            |store: &ArchiveStore| store.purge_all().map(drop),
+        ] {
+            let (store, key) = ingested(&tmp, "session", &prompt_row("hello"));
+            store
+                .record_workspace_snapshot(&key, Path::new("a.jsonl"), &on_branch("secret-plan"), &FixedClock(100))
+                .unwrap();
+            let mentioned = || {
+                let bytes = fs::read(&store.registry_path).unwrap();
+                String::from_utf8_lossy(&bytes).contains("secret-plan")
+            };
+            assert!(mentioned());
+            purge(&store).unwrap();
+            assert!(!mentioned());
+        }
+    }
+
+    #[test]
+    fn a_session_known_only_by_its_workspace_is_purged_by_age() {
+        let tmp = TempDir::new().unwrap();
+        let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
+        store
+            .record_workspace_snapshot(&agy("a"), Path::new("a.jsonl"), &on_branch("main"), &FixedClock(100))
+            .unwrap();
+        assert_eq!(store.purge_older_than(1, &FixedClock(100 + 86_400)).unwrap(), 1);
+        assert_eq!(store.latest_workspace_snapshot(&agy("a")).unwrap(), None);
+    }
+
+    #[test]
+    fn only_an_ingest_that_worked_changes_which_transcript_an_archive_reads() {
+        let tmp = TempDir::new().unwrap();
+        let (store, key) = ingested(&tmp, "session", &prompt_row("hello"));
+        let elsewhere = tmp.path().join("elsewhere.jsonl");
+        let hits = || search(&store, &key, &query("hello", SearchMode::Fts)).len();
+
+        store.ingest_session(&key, &elsewhere, &FixedClock(200)).unwrap_err();
+        assert_eq!(hits(), 1);
+        store
+            .record_call_binding("toolu_1", &key, &elsewhere, &FixedClock(200))
+            .unwrap();
+        store
+            .record_workspace_snapshot(&key, &elsewhere, &on_branch("main"), &FixedClock(200))
+            .unwrap();
+        assert_eq!(hits(), 1);
+
+        fs::write(&elsewhere, prompt_row("hello again")).unwrap();
+        store.ingest_session(&key, &elsewhere, &FixedClock(200)).unwrap();
+        assert_eq!(store.get_session(&key).unwrap().unwrap().transcript_path, elsewhere);
+        assert_eq!(hits(), 1);
     }
 
     #[test]
@@ -356,9 +499,7 @@ mod tests {
         let transcript = tmp.path().join("session.jsonl");
         fs::write(&transcript, prompt_row("hello")).unwrap();
         for day in [10, 20, 25] {
-            let key = SessionKey::Agy {
-                conversation_id: format!("day-{day}"),
-            };
+            let key = agy(&format!("day-{day}"));
             store.ingest_session(&key, &transcript, &FixedClock(day * DAY)).unwrap();
         }
         let left = || -> Vec<String> {

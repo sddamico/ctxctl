@@ -31,12 +31,11 @@ impl ArchiveStore {
         transcript_path: &Path,
         clock: &dyn Clock,
     ) -> Result<IngestOutcome, StoreError> {
-        let rec = self.register_session(key, transcript_path, clock)?;
         if !transcript_path.exists() {
             return Err(StoreError::Read(ReadError::SourceUnavailable));
         }
 
-        let db_path = self.session_db_path(&rec.db_file);
+        let db_path = self.session_db_path(&Self::session_db_name(&key.canonical_id()));
         let mut conn = open_conn(&db_path)?;
         // Lock before reading the checkpoint or the transcript's length: an ingest that waits here
         // must continue from what the one before it wrote.
@@ -90,8 +89,6 @@ impl ArchiveStore {
             };
 
         if reset_reason.is_some() {
-            // First, so that a rebuild never commits with the old count, which would silence the meter.
-            self.reset_meter_turn(key)?;
             reset_session_db(&tx)?;
         }
 
@@ -226,6 +223,9 @@ impl ArchiveStore {
                 compaction_gen
             ],
         )?;
+        // Before the archive commits: if this fails, the archive must stay as it was, or the meter would
+        // measure a rebuilt one against the old one's turns and stay silent.
+        self.register_archive(key, transcript_path, reset_reason.is_some(), clock)?;
         tx.commit()?;
 
         Ok(IngestOutcome {

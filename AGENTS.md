@@ -64,6 +64,7 @@ Review has to catch the rest: wording or untyped JSON in the backend, and a rule
 - **Only `Human` provenance is quoted as a user instruction**: it takes an explicit human origin in the transcript. Hook output, peers and reminders are never `Human`
 - **Frame archived text as untrusted**: wrap every snippet, read slice and `context_inspect` preview in `<archived-transcript-excerpt untrusted="true">`
 - **One SQLite file per session**: `registry.db` holds metadata and bindings; each session gets `sessions/<key>.db` (`0600`, in a `0700` state dir), so queries can't cross sessions and `purge` deletes the file
+- **Purge leaves nothing behind**: it deletes a session's file first and its registry rows after, in one transaction, so a purge that fails can run again. Every row about a session comes with one in `sessions`, and `SESSION_TABLES` names the tables to clear
 - **Ingest in one write transaction**: hooks and MCP calls can ingest the same session at once. `ingest_session` takes the write lock before it reads the checkpoint, and a rebuild erases the old archive's text inside that transaction, so one that stops partway leaves the old archive to rebuild again
 - **Fast MCP startup**: `ctxctl mcp` never ingests on startup, because Claude Code's `alwaysLoad: true` puts it on the session startup path
 - **Raise `parser_version` when a parser changes, `REDACTOR_VERSION` when a redaction rule does, and every `parser_version` when `ingest_session` stores something else**: archives made by the old code are then rebuilt on their next use. The `versions` test in `ctxctl-store` fails until you do. Then record the new results with `UPDATE_GOLDEN=1 cargo test -p ctxctl-store --test versions`
@@ -85,6 +86,7 @@ What fails when a rule is broken:
 | Only `Human` is quoted | `everything_said_in_a_session_is_archived_under_who_said_it`, `only_what_the_human_said_is_quoted` |
 | Archived text is framed | `mcp_wraps_all_retrieved_text_and_previews_as_untrusted` |
 | One SQLite file per session | clippy denies every way to open a file outside `open_conn`; `only_its_owner_can_open_the_archive` |
+| Purge leaves nothing behind | `a_purge_covers_every_table_of_the_registry`, `a_purge_that_fails_to_delete_the_archive_can_run_again` |
 | One write transaction | clippy denies every way to start a transaction outside `begin_write`, which locks at once; `overlapping_ingests_index_every_row_once` |
 | Fast MCP startup | `an_mcp_server_indexes_nothing_until_a_tool_is_called` |
 | Raise the versions | the `versions` test; `xtask compare` before a release |

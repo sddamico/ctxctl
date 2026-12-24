@@ -61,14 +61,17 @@ fn set_file_0600(path: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub(crate) fn unlink_sqlite_files(db_path: &Path) -> Result<(), StoreError> {
+/// Returns whether there was a file to delete.
+pub(crate) fn unlink_sqlite_files(db_path: &Path) -> Result<bool, StoreError> {
+    let mut found = false;
     for suffix in ["", "-wal", "-shm"] {
         let p = PathBuf::from(format!("{}{suffix}", db_path.to_string_lossy()));
         if p.exists() {
             fs::remove_file(&p)?;
+            found = true;
         }
     }
-    Ok(())
+    Ok(found)
 }
 
 #[cfg(test)]

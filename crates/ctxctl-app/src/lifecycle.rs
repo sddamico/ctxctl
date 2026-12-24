@@ -117,9 +117,12 @@ impl CtxApp {
     /// The checkout as it is now, even if that can't be recorded.
     fn capture_workspace(&self, session: &BoundSession, cwd: &Path) -> (WorkspaceSnapshot, Option<StepError>) {
         let snapshot = git::observe_workspace(cwd);
-        let recorded = self
-            .store
-            .record_workspace_snapshot(session.key(), &snapshot, self.clock.as_ref());
+        let recorded = self.store.record_workspace_snapshot(
+            session.key(),
+            session.transcript_path(),
+            &snapshot,
+            self.clock.as_ref(),
+        );
         (
             snapshot,
             recorded.map_err(|err| StepError::CaptureWorkspace(err.into())).err(),

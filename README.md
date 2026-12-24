@@ -67,7 +67,7 @@ No harness tells its hooks, MCP servers or transcripts which limit is in force, 
 - `ctxctl hook <claude|codex|agy> <event>`: harness lifecycle hook entrypoints
 - `ctxctl doctor <claude|codex|agy>`: check the archive's permissions, the harness binary and its ctxctl plugin. It only reads, and exits 1 if a check says `[fail]`
 - `ctxctl inspect [--json]`: list the archived sessions
-- `ctxctl purge [--session <id> | --older-than <days> | --all]`: atomically unlink per-session SQLite archives
+- `ctxctl purge [--session <id> | --older-than <days> | --all]`: delete sessions' SQLite archives and everything the registry holds about them
 
 ## Install
 
@@ -122,7 +122,7 @@ ctxctl doctor agy
 
 State lives under `$CTXCTL_STATE_DIR` (defaults to `$XDG_STATE_HOME/ctxctl` or `~/.local/state/ctxctl`) with `0700` directory permissions and `0600` SQLite files.
 
-`ctxctl` stores no second raw copy of transcripts: only contentless FTS5 indexes, byte offsets, and `ToolEffect` metadata are written to disk. `context_search` and `context_read` re-read exact spans from the source transcript and run the redactor before returning text. Run `ctxctl purge --session <id>` or `ctxctl purge --all` to immediately unlink the per-session database (`sessions/<hash>.db` along with its WAL/SHM files).
+`ctxctl` stores no second raw copy of transcripts: only contentless FTS5 indexes, byte offsets, and `ToolEffect` metadata are written to disk. `context_search` and `context_read` re-read exact spans from the source transcript and run the redactor before returning text. Run `ctxctl purge --session <id>` or `ctxctl purge --all` to delete the per-session database (`sessions/<hash>.db` along with its WAL/SHM files) and the session's rows in `registry.db`.
 
 ## Development
 

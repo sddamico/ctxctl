@@ -134,6 +134,28 @@ fn a_file_the_shell_writes_is_in_the_trail(harness: &'static dyn Harness) {
     );
 }
 
+fn a_command_that_fails_in_the_background_is_not_confirmed(harness: &'static dyn Harness) {
+    let mut session = Session::new(harness);
+    // Longer than the harness waits before it moves a command to the background.
+    let command = "sleep 7 && exit 3";
+    session.prompt(
+        "start the build",
+        [
+            Reply::calls([Call::Shell {
+                command: command.into(),
+            }]),
+            Reply::text("it is still running"),
+            Reply::text("it failed"),
+        ],
+    );
+    let requests = session.prompt("did it finish?", [inspect_trail(), Reply::text("it failed")]);
+
+    assert_eq!(
+        trail(&session.ctxctl_result(&requests)),
+        [format!("exec attempted {command}")]
+    );
+}
+
 fn the_archive_returns_what_was_said_in_an_earlier_run(harness: &'static dyn Harness) {
     let mut session = Session::new(harness);
     session.prompt("the staging port is 48213", [Reply::text("noted")]);
@@ -423,6 +445,7 @@ harness_tests! {
     antigravity: crate::agy::Agy => [
         the_trail_matches_what_the_tools_did,
         a_file_the_shell_writes_is_in_the_trail,
+        a_command_that_fails_in_the_background_is_not_confirmed,
         the_archive_returns_what_was_said_in_an_earlier_run,
         only_the_prompt_is_archived_as_human,
         the_meter_reports_the_last_turn,

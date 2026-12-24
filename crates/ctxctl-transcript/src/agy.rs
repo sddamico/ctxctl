@@ -1,8 +1,30 @@
 use ctxctl_domain::{EffectStatus, EventPayload, Provenance, ReplyUsage, ToolEffect, UsageSnapshot};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::shell::command_effects;
 use crate::{ParseError, ParsedEvent, ToolConfirmation};
+
+/// How far the step that a row describes has got.
+enum StepStatus {
+    Done,
+    Failed,
+    /// A command that `agy` moved to the background. It never gets a second row.
+    Running,
+    /// A status this parser doesn't know, which says nothing about the outcome.
+    Unrecognized,
+}
+
+impl StepStatus {
+    fn of(row: &Map<String, Value>) -> Self {
+        let exit_code = row.get("exit_code").and_then(Value::as_i64);
+        match row.get("status").and_then(Value::as_str) {
+            Some("DONE") if exit_code.is_none_or(|code| code == 0) => Self::Done,
+            Some("DONE" | "ERROR" | "INVALID" | "CANCELED") => Self::Failed,
+            Some("RUNNING") => Self::Running,
+            _ => Self::Unrecognized,
+        }
+    }
+}
 
 pub fn parse_agy_line(line: &str) -> Result<Option<ParsedEvent>, ParseError> {
     let v: Value = serde_json::from_str(line)?;
@@ -94,17 +116,16 @@ pub fn parse_agy_line(line: &str) -> Result<Option<ParsedEvent>, ParseError> {
             }))
         }
         "GENERIC" => {
-            let failed = matches!(
-                obj.get("status").and_then(Value::as_str),
-                Some("ERROR" | "INVALID" | "CANCELED")
-            ) || obj
-                .get("exit_code")
-                .and_then(Value::as_i64)
-                .is_some_and(|code| code != 0);
+            let is_error = match StepStatus::of(obj) {
+                StepStatus::Done => Some(false),
+                StepStatus::Failed => Some(true),
+                StepStatus::Running | StepStatus::Unrecognized => None,
+            };
             let confirmations = step_index
-                .map(|step| ToolConfirmation {
+                .zip(is_error)
+                .map(|(step, is_error)| ToolConfirmation {
                     call_id: step.to_string(),
-                    is_error: failed,
+                    is_error,
                 })
                 .into_iter()
                 .collect();

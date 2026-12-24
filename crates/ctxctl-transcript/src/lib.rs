@@ -47,7 +47,7 @@ pub fn parser_version(harness: Harness) -> u32 {
     match harness {
         Harness::Claude => 2,
         Harness::Codex => 4,
-        Harness::Agy => 2,
+        Harness::Agy => 3,
     }
 }
 
@@ -360,6 +360,33 @@ mod tests {
             ("rollout.jsonl".into(), None),
         ] {
             assert_eq!(codex_thread_id(name.as_ref()).as_deref(), thread_id, "{name}");
+        }
+    }
+
+    #[test]
+    fn agy_confirms_a_call_only_when_its_step_finished_without_an_error() {
+        let is_error = |outcome: Value| {
+            let mut row = json!({"step_index": 5, "type": "GENERIC", "content": "words"});
+            row.as_object_mut()
+                .unwrap()
+                .extend(outcome.as_object().unwrap().clone());
+            let confirmations = parse(Harness::Agy, &row).confirmations;
+            assert!(confirmations.iter().all(|c| c.call_id == "5"), "{row}");
+            confirmations.iter().map(|c| c.is_error).collect::<Vec<_>>()
+        };
+        for done in [json!({"status": "DONE"}), json!({"status": "DONE", "exit_code": 0})] {
+            assert_eq!(is_error(done.clone()), [false], "{done}");
+        }
+        for failed in [
+            json!({"status": "DONE", "exit_code": 1}),
+            json!({"status": "ERROR"}),
+            json!({"status": "INVALID"}),
+            json!({"status": "CANCELED"}),
+        ] {
+            assert_eq!(is_error(failed.clone()), [true], "{failed}");
+        }
+        for unfinished in [json!({"status": "RUNNING"}), json!({"status": "NEW_STATUS"}), json!({})] {
+            assert!(is_error(unfinished.clone()).is_empty(), "{unfinished}");
         }
     }
 

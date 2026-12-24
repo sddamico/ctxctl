@@ -83,6 +83,102 @@ fn build_prompt(window: &ReplayWindow, probe: &EvalProbe, arm: EvalArm, lookup_h
     )
 }
 
+struct ProbeCommandInput<'a> {
+    ctxctl_bin: &'a Path,
+    eval_state_dir: &'a Path,
+    model: &'a str,
+    window: &'a ReplayWindow,
+    arm: EvalArm,
+    prompt: &'a str,
+}
+
+struct PreparedProbe {
+    command: Command,
+    /// Keeps per-probe scratch files alive until the child process exits.
+    _scratch: TempDir,
+}
+
+trait ProbeDriver {
+    fn lookup_hint(&self) -> &'static str;
+    fn build_command(&self, input: &ProbeCommandInput<'_>) -> Result<PreparedProbe, String>;
+    fn parse_output(&self, stdout: &str, model: &str) -> (String, f64);
+}
+
+fn probe_driver(harness: Harness) -> &'static dyn ProbeDriver {
+    match harness {
+        Harness::Claude => &ClaudeDriver,
+        Harness::Codex => &CodexDriver,
+        Harness::Agy => &AgyDriver,
+    }
+}
+
+fn eval_mcp_args(window: &ReplayWindow) -> [String; 7] {
+    [
+        "mcp".to_string(),
+        "--eval-session".to_string(),
+        window.session_id.clone(),
+        "--eval-transcript".to_string(),
+        window.transcript_path.to_string_lossy().into_owned(),
+        "--eval-cutoff".to_string(),
+        window.cutoff_seq.0.to_string(),
+    ]
+}
+
+fn prepare_probe(
+    harness: Harness,
+    ctxctl_bin: &Path,
+    eval_state_dir: &Path,
+    model: &str,
+    window: &ReplayWindow,
+    probe: &EvalProbe,
+    arm: EvalArm,
+) -> Result<PreparedProbe, String> {
+    let driver = probe_driver(harness);
+    let prompt = build_prompt(window, probe, arm, driver.lookup_hint());
+    driver.build_command(&ProbeCommandInput {
+        ctxctl_bin,
+        eval_state_dir,
+        model,
+        window,
+        arm,
+        prompt: &prompt,
+    })
+}
+
+fn run_prepared_probe(
+    harness: Harness,
+    mut prepared: PreparedProbe,
+    model: &str,
+    window: &ReplayWindow,
+    probe: &EvalProbe,
+    arm: EvalArm,
+) -> Result<ProbeRunRecord, String> {
+    let label = harness.as_str();
+    let out = prepared
+        .command
+        .output()
+        .map_err(|e| format!("failed to launch {label}: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("{label} exited {}: {}", out.status, stderr.trim()));
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let (answer, cost_usd) = probe_driver(harness).parse_output(&stdout, model);
+    let score = score_answer_deterministic(probe, &answer);
+
+    Ok(ProbeRunRecord {
+        window_id: window.window_id.clone(),
+        session_id: window.session_id.clone(),
+        probe_id: probe.probe_id.clone(),
+        category: probe.category,
+        compaction_k: window.compaction_k,
+        arm,
+        score,
+        cost_usd,
+        answer_preview: answer.chars().take(240).collect(),
+    })
+}
+
 /// Dispatch one isolated single-probe turn to the selected harness (`claude`, `codex`, or `agy`).
 pub fn execute_probe(
     harness: Harness,
@@ -93,253 +189,174 @@ pub fn execute_probe(
     probe: &EvalProbe,
     arm: EvalArm,
 ) -> Result<ProbeRunRecord, String> {
-    match harness {
-        Harness::Claude => execute_probe_claude(ctxctl_bin, eval_state_dir, model, window, probe, arm),
-        Harness::Codex => execute_probe_codex(ctxctl_bin, eval_state_dir, model, window, probe, arm),
-        Harness::Agy => execute_probe_agy(ctxctl_bin, eval_state_dir, model, window, probe, arm),
-    }
+    let prepared = prepare_probe(harness, ctxctl_bin, eval_state_dir, model, window, probe, arm)?;
+    run_prepared_probe(harness, prepared, model, window, probe, arm)
 }
 
-/// Execute one isolated single-probe turn via `claude -p` (with real cutoff-locked `ctxctl mcp` on lookup arms).
-pub fn execute_probe_claude(
-    ctxctl_bin: &Path,
-    eval_state_dir: &Path,
-    model: &str,
-    window: &ReplayWindow,
-    probe: &EvalProbe,
-    arm: EvalArm,
-) -> Result<ProbeRunRecord, String> {
-    let prompt = build_prompt(
-        window,
-        probe,
-        arm,
-        "You have read-only archive tools (`mcp__ctxctl__context_search`, `mcp__ctxctl__context_read`, `mcp__ctxctl__context_inspect`) scoped to this session before compaction. Use them whenever the summary omits exact paths, IDs, or details.",
-    );
+struct ClaudeDriver;
 
-    let mut cmd = Command::new("claude");
-    cmd.args([
-        "-p",
-        "--model",
-        model,
-        "--output-format",
-        "json",
-        "--no-session-persistence",
-        "--dangerously-skip-permissions",
-        "--strict-mcp-config",
-    ]);
+impl ProbeDriver for ClaudeDriver {
+    fn lookup_hint(&self) -> &'static str {
+        "You have read-only archive tools (`mcp__ctxctl__context_search`, `mcp__ctxctl__context_read`, `mcp__ctxctl__context_inspect`) scoped to this session before compaction. Use them whenever the summary omits exact paths, IDs, or details."
+    }
 
-    // Write isolated temp MCP config (empty for non-lookup arms, cutoff-locked ctxctl mcp for lookup arms).
-    let tmp_cfg = eval_state_dir.join(format!(
-        "mcp-{}-{}.json",
-        arm.as_str(),
-        probe.probe_id.replace([':', '/', '#'], "_")
-    ));
-    let mcp_json = if arm.uses_lookup() {
-        json!({
-            "mcpServers": {
-                "ctxctl": {
-                    "command": ctxctl_bin,
-                    "args": [
-                        "mcp",
-                        "--eval-session", &window.session_id,
-                        "--eval-transcript", &window.transcript_path,
-                        "--eval-cutoff", window.cutoff_seq.0.to_string()
-                    ],
-                    "alwaysLoad": true,
-                    "env": {
-                        "CTXCTL_STATE_DIR": eval_state_dir
+    fn build_command(&self, input: &ProbeCommandInput<'_>) -> Result<PreparedProbe, String> {
+        let tmp_dir = TempDir::new().map_err(|e| e.to_string())?;
+        let mcp_cfg = tmp_dir.path().join("mcp.json");
+        let mcp_json = if input.arm.uses_lookup() {
+            json!({
+                "mcpServers": {
+                    "ctxctl": {
+                        "command": input.ctxctl_bin,
+                        "args": eval_mcp_args(input.window),
+                        "alwaysLoad": true,
+                        "env": {
+                            "CTXCTL_STATE_DIR": input.eval_state_dir
+                        }
                     }
                 }
-            }
+            })
+        } else {
+            json!({ "mcpServers": {} })
+        };
+        fs::write(&mcp_cfg, serde_json::to_string(&mcp_json).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+
+        let mut cmd = Command::new("claude");
+        cmd.current_dir(tmp_dir.path()).args([
+            "-p",
+            "--model",
+            input.model,
+            "--output-format",
+            "json",
+            "--no-session-persistence",
+            "--dangerously-skip-permissions",
+            "--strict-mcp-config",
+        ]);
+        cmd.arg("--mcp-config").arg(&mcp_cfg);
+        // Disable built-in filesystem/shell tools so the model can't read live repo files on disk.
+        cmd.args(["--tools", ""]);
+        if input.arm.uses_lookup() {
+            cmd.args([
+                "--allowed-tools",
+                "mcp__ctxctl__context_inspect,mcp__ctxctl__context_search,mcp__ctxctl__context_read",
+            ]);
+        }
+        cmd.arg("--").arg(input.prompt);
+
+        Ok(PreparedProbe {
+            command: cmd,
+            _scratch: tmp_dir,
         })
-    } else {
-        json!({ "mcpServers": {} })
-    };
-    fs::write(&tmp_cfg, serde_json::to_string(&mcp_json).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    cmd.arg("--mcp-config").arg(&tmp_cfg);
-    // Disable all built-in filesystem/shell tools so the model can NEVER peek at live repo files on disk.
-    cmd.args(["--tools", ""]);
-    if arm.uses_lookup() {
-        cmd.args([
-            "--allowed-tools",
-            "mcp__ctxctl__context_inspect,mcp__ctxctl__context_search,mcp__ctxctl__context_read",
-        ]);
     }
-    cmd.arg("--").arg(&prompt);
 
-    let out = cmd.output().map_err(|e| format!("failed to launch claude: {e}"))?;
-    if let Err(err) = fs::remove_file(&tmp_cfg) {
-        eprintln!("  [warn] could not remove {}: {err}", tmp_cfg.display());
+    fn parse_output(&self, stdout: &str, _model: &str) -> (String, f64) {
+        parse_claude_json(stdout)
     }
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("claude exited {}: {}", out.status, stderr.trim()));
-    }
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let parsed: Value = serde_json::from_str(&stdout).unwrap_or_else(|_| json!({ "result": stdout.to_string() }));
-    let answer = parsed.get("result").and_then(Value::as_str).unwrap_or("").to_string();
-    let cost_usd = parsed.get("total_cost_usd").and_then(Value::as_f64).unwrap_or(0.0);
-    let score = score_answer_deterministic(probe, &answer);
-
-    Ok(ProbeRunRecord {
-        window_id: window.window_id.clone(),
-        session_id: window.session_id.clone(),
-        probe_id: probe.probe_id.clone(),
-        category: probe.category,
-        compaction_k: window.compaction_k,
-        arm,
-        score,
-        cost_usd,
-        answer_preview: answer.chars().take(240).collect(),
-    })
 }
 
-/// Execute one isolated single-probe turn via `codex exec` (with shell/plugins/apps disabled and
-/// cutoff-locked `ctxctl mcp` attached only on lookup arms).
-pub fn execute_probe_codex(
-    ctxctl_bin: &Path,
-    eval_state_dir: &Path,
-    model: &str,
-    window: &ReplayWindow,
-    probe: &EvalProbe,
-    arm: EvalArm,
-) -> Result<ProbeRunRecord, String> {
-    let prompt = build_prompt(
-        window,
-        probe,
-        arm,
-        "You have read-only archive tools from the `ctxctl` MCP server (`context_search`, `context_read`, `context_inspect`) scoped to this session before compaction. Use them whenever the summary omits exact paths, IDs, or details.",
-    );
+struct CodexDriver;
 
-    let tmp_dir = TempDir::new().map_err(|e| e.to_string())?;
-    let mut cmd = Command::new("codex");
-    cmd.args([
-        "exec",
-        "--ignore-user-config",
-        "--ephemeral",
-        "--skip-git-repo-check",
-        "--sandbox",
-        "read-only",
-        "--json",
-        "-C",
-    ]);
-    cmd.arg(tmp_dir.path());
-    cmd.args([
-        "-m",
-        model,
-        "-c",
-        "approval_policy=\"never\"",
-        "-c",
-        "model_reasoning_effort=\"medium\"",
-        "-c",
-        "features.shell_tool=false",
-        "-c",
-        "features.unified_exec=false",
-        "-c",
-        "features.plugins=false",
-        "-c",
-        "features.apps=false",
-    ]);
+impl ProbeDriver for CodexDriver {
+    fn lookup_hint(&self) -> &'static str {
+        "You have read-only archive tools from the `ctxctl` MCP server (`context_search`, `context_read`, `context_inspect`) scoped to this session before compaction. Use them whenever the summary omits exact paths, IDs, or details."
+    }
 
-    if arm.uses_lookup() {
-        let bin_toml = serde_json::to_string(&ctxctl_bin.to_string_lossy()).map_err(|e| e.to_string())?;
-        let mcp_args = vec![
-            "mcp".to_string(),
-            "--eval-session".to_string(),
-            window.session_id.clone(),
-            "--eval-transcript".to_string(),
-            window.transcript_path.to_string_lossy().into_owned(),
-            "--eval-cutoff".to_string(),
-            window.cutoff_seq.0.to_string(),
-        ];
-        let args_toml = serde_json::to_string(&mcp_args).map_err(|e| e.to_string())?;
-        let state_toml = serde_json::to_string(&eval_state_dir.to_string_lossy()).map_err(|e| e.to_string())?;
+    fn build_command(&self, input: &ProbeCommandInput<'_>) -> Result<PreparedProbe, String> {
+        let tmp_dir = TempDir::new().map_err(|e| e.to_string())?;
+        let mut cmd = Command::new("codex");
         cmd.args([
-            "-c",
-            &format!("mcp_servers.ctxctl.command={bin_toml}"),
-            "-c",
-            &format!("mcp_servers.ctxctl.args={args_toml}"),
-            "-c",
-            &format!("mcp_servers.ctxctl.env.CTXCTL_STATE_DIR={state_toml}"),
+            "exec",
+            "--ignore-user-config",
+            "--ephemeral",
+            "--skip-git-repo-check",
+            "--sandbox",
+            "read-only",
+            "--json",
+            "-C",
         ]);
-    }
-    cmd.arg(&prompt);
+        cmd.arg(tmp_dir.path());
+        cmd.args([
+            "-m",
+            input.model,
+            "-c",
+            "approval_policy=\"never\"",
+            "-c",
+            "model_reasoning_effort=\"medium\"",
+            "-c",
+            "features.shell_tool=false",
+            "-c",
+            "features.unified_exec=false",
+            "-c",
+            "features.plugins=false",
+            "-c",
+            "features.apps=false",
+        ]);
 
-    let out = cmd.output().map_err(|e| format!("failed to launch codex: {e}"))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("codex exited {}: {}", out.status, stderr.trim()));
-    }
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let (answer, cost_usd) = parse_codex_exec_jsonl(&stdout, model);
-    let score = score_answer_deterministic(probe, &answer);
+        if input.arm.uses_lookup() {
+            let bin_toml = serde_json::to_string(&input.ctxctl_bin.to_string_lossy()).map_err(|e| e.to_string())?;
+            let args_toml = serde_json::to_string(&eval_mcp_args(input.window)).map_err(|e| e.to_string())?;
+            let state_toml =
+                serde_json::to_string(&input.eval_state_dir.to_string_lossy()).map_err(|e| e.to_string())?;
+            cmd.args([
+                "-c",
+                &format!("mcp_servers.ctxctl.command={bin_toml}"),
+                "-c",
+                &format!("mcp_servers.ctxctl.args={args_toml}"),
+                "-c",
+                &format!("mcp_servers.ctxctl.env.CTXCTL_STATE_DIR={state_toml}"),
+            ]);
+        }
+        cmd.arg(input.prompt);
 
-    Ok(ProbeRunRecord {
-        window_id: window.window_id.clone(),
-        session_id: window.session_id.clone(),
-        probe_id: probe.probe_id.clone(),
-        category: probe.category,
-        compaction_k: window.compaction_k,
-        arm,
-        score,
-        cost_usd,
-        answer_preview: answer.chars().take(240).collect(),
-    })
+        Ok(PreparedProbe {
+            command: cmd,
+            _scratch: tmp_dir,
+        })
+    }
+
+    fn parse_output(&self, stdout: &str, model: &str) -> (String, f64) {
+        parse_codex_exec_jsonl(stdout, model)
+    }
 }
 
-/// Execute one isolated single-probe turn via `agy -p` with a workspace-local `PreToolUse` sandbox hook
-/// that blocks all tools on baseline arms and permits only the cutoff-locked `ctxctl-eval_archive` MCP
-/// server on lookup arms.
-pub fn execute_probe_agy(
-    ctxctl_bin: &Path,
-    eval_state_dir: &Path,
-    model: &str,
-    window: &ReplayWindow,
-    probe: &EvalProbe,
-    arm: EvalArm,
-) -> Result<ProbeRunRecord, String> {
-    let prompt = build_prompt(
-        window,
-        probe,
-        arm,
-        "You have read-only archive tools from the `ctxctl-eval_archive` MCP server (`context_search`, `context_read`, `context_inspect`) scoped to this session before compaction. Call them via `call_mcp_tool` with `ServerName: \"ctxctl-eval_archive\"` whenever the summary omits exact paths, IDs, or details. Do not call `ctxctl_ctxctl` or any filesystem/shell tools.",
-    );
+struct AgyDriver;
 
-    let tmp_dir = TempDir::new().map_err(|e| e.to_string())?;
-    let plugin_dir = tmp_dir.path().join(".agents").join("plugins").join("ctxctl-eval");
-    fs::create_dir_all(&plugin_dir).map_err(|e| e.to_string())?;
-    fs::write(
-        plugin_dir.join("plugin.json"),
-        serde_json::to_string(&json!({ "name": "ctxctl-eval" })).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
+impl ProbeDriver for AgyDriver {
+    fn lookup_hint(&self) -> &'static str {
+        "You have read-only archive tools from the `ctxctl-eval_archive` MCP server (`context_search`, `context_read`, `context_inspect`) scoped to this session before compaction. Call them via `call_mcp_tool` with `ServerName: \"ctxctl-eval_archive\"` whenever the summary omits exact paths, IDs, or details. Do not call `ctxctl_ctxctl` or any filesystem/shell tools."
+    }
 
-    if arm.uses_lookup() {
-        let mcp_cfg = json!({
-            "mcpServers": {
-                "archive": {
-                    "command": ctxctl_bin,
-                    "args": [
-                        "mcp",
-                        "--eval-session", &window.session_id,
-                        "--eval-transcript", &window.transcript_path,
-                        "--eval-cutoff", window.cutoff_seq.0.to_string()
-                    ],
-                    "env": {
-                        "CTXCTL_STATE_DIR": eval_state_dir
-                    }
-                }
-            }
-        });
+    fn build_command(&self, input: &ProbeCommandInput<'_>) -> Result<PreparedProbe, String> {
+        let tmp_dir = TempDir::new().map_err(|e| e.to_string())?;
+        let plugin_dir = tmp_dir.path().join(".agents").join("plugins").join("ctxctl-eval");
+        fs::create_dir_all(&plugin_dir).map_err(|e| e.to_string())?;
         fs::write(
-            plugin_dir.join("mcp_config.json"),
-            serde_json::to_string(&mcp_cfg).map_err(|e| e.to_string())?,
+            plugin_dir.join("plugin.json"),
+            serde_json::to_string(&json!({ "name": "ctxctl-eval" })).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
-    }
 
-    let guard_script = if arm.uses_lookup() {
-        r#"import json, sys
+        if input.arm.uses_lookup() {
+            let mcp_cfg = json!({
+                "mcpServers": {
+                    "archive": {
+                        "command": input.ctxctl_bin,
+                        "args": eval_mcp_args(input.window),
+                        "env": {
+                            "CTXCTL_STATE_DIR": input.eval_state_dir
+                        }
+                    }
+                }
+            });
+            fs::write(
+                plugin_dir.join("mcp_config.json"),
+                serde_json::to_string(&mcp_cfg).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        let guard_script = if input.arm.uses_lookup() {
+            r#"import json, sys
 data = json.load(sys.stdin)
 tc = data.get("toolCall") or {}
 name = tc.get("name") or ""
@@ -357,67 +374,63 @@ if ok:
 else:
     print(json.dumps({"decision": "deny", "reason": "eval sandbox: only ctxctl-eval_archive is allowed"}))
 "#
-    } else {
-        r#"import json
+        } else {
+            r#"import json
 print(json.dumps({"decision": "deny", "reason": "eval sandbox: no tools allowed on baseline arm"}))
 "#
-    };
-    fs::write(plugin_dir.join("guard.py"), guard_script).map_err(|e| e.to_string())?;
+        };
+        fs::write(plugin_dir.join("guard.py"), guard_script).map_err(|e| e.to_string())?;
 
-    let hooks_cfg = json!({
-        "eval-isolation": {
-            "PreToolUse": [
-                {
-                    "matcher": "*",
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": "python3 ./guard.py",
-                            "timeout": 10
-                        }
-                    ]
-                }
-            ]
-        }
-    });
-    fs::write(
-        plugin_dir.join("hooks.json"),
-        serde_json::to_string(&hooks_cfg).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
+        let hooks_cfg = json!({
+            "eval-isolation": {
+                "PreToolUse": [
+                    {
+                        "matcher": "*",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "python3 ./guard.py",
+                                "timeout": 10
+                            }
+                        ]
+                    }
+                ]
+            }
+        });
+        fs::write(
+            plugin_dir.join("hooks.json"),
+            serde_json::to_string(&hooks_cfg).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
 
-    let mut cmd = Command::new("agy");
-    cmd.current_dir(tmp_dir.path()).env("CTXCTL_AGY_METER", "0").args([
-        "--model",
-        model,
-        "--output-format",
-        "json",
-        "--disable-slash-commands",
-        "--dangerously-skip-permissions",
-        "-p",
-        &prompt,
-    ]);
+        let mut cmd = Command::new("agy");
+        cmd.current_dir(tmp_dir.path()).env("CTXCTL_AGY_METER", "0").args([
+            "--model",
+            input.model,
+            "--output-format",
+            "json",
+            "--disable-slash-commands",
+            "--dangerously-skip-permissions",
+            "-p",
+            input.prompt,
+        ]);
 
-    let out = cmd.output().map_err(|e| format!("failed to launch agy: {e}"))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("agy exited {}: {}", out.status, stderr.trim()));
+        Ok(PreparedProbe {
+            command: cmd,
+            _scratch: tmp_dir,
+        })
     }
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let (answer, cost_usd) = parse_agy_json(&stdout, model);
-    let score = score_answer_deterministic(probe, &answer);
 
-    Ok(ProbeRunRecord {
-        window_id: window.window_id.clone(),
-        session_id: window.session_id.clone(),
-        probe_id: probe.probe_id.clone(),
-        category: probe.category,
-        compaction_k: window.compaction_k,
-        arm,
-        score,
-        cost_usd,
-        answer_preview: answer.chars().take(240).collect(),
-    })
+    fn parse_output(&self, stdout: &str, model: &str) -> (String, f64) {
+        parse_agy_json(stdout, model)
+    }
+}
+
+fn parse_claude_json(stdout: &str) -> (String, f64) {
+    let parsed: Value = serde_json::from_str(stdout).unwrap_or_else(|_| json!({ "result": stdout }));
+    let answer = parsed.get("result").and_then(Value::as_str).unwrap_or("").to_string();
+    let cost_usd = parsed.get("total_cost_usd").and_then(Value::as_f64).unwrap_or(0.0);
+    (answer, cost_usd)
 }
 
 fn parse_codex_exec_jsonl(stdout: &str, model: &str) -> (String, f64) {
@@ -591,7 +604,54 @@ pub fn default_ctxctl_bin() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use ctxctl_domain::{EventSeq, SessionKey};
+
     use super::*;
+    use crate::corpus::Split;
+
+    fn sample_window_and_probe() -> (ReplayWindow, EvalProbe) {
+        let probe = EvalProbe {
+            probe_id: "claude:sess-1#k3:id:1".into(),
+            session_id: "claude:sess-1".into(),
+            category: ProbeCategory::ExactIdentifier,
+            compaction_k: 3,
+            origin_window: 1,
+            source_seq: EventSeq(12),
+            question: "Which ticket was referenced?".into(),
+            expected_tokens: vec!["PROJ-123".into(), "src/lib.rs".into()],
+        };
+        let window = ReplayWindow {
+            window_id: "claude:sess-1#k3".into(),
+            session_id: "claude:sess-1".into(),
+            session_key: SessionKey::Claude {
+                session_id: "sess-1".into(),
+                agent_id: None,
+            },
+            harness: Harness::Claude,
+            split: Split::Dev,
+            project_lineage: "repo:demo".into(),
+            transcript_path: PathBuf::from("/work/transcript.jsonl"),
+            compaction_k: 3,
+            cutoff_seq: EventSeq(42),
+            native_summary: "Native summary text".into(),
+            domain_checkpoint: "Domain checkpoint text".into(),
+            stage1_injection: "Stage 1 injection text".into(),
+            probes: vec![probe.clone()],
+        };
+        (window, probe)
+    }
+
+    #[test]
+    fn parses_claude_json_answer_and_cost() {
+        let sample = r#"{"type":"result","result":"PROJ-123 in src/lib.rs","total_cost_usd":0.042}"#;
+        let (ans, cost) = parse_claude_json(sample);
+        assert_eq!(ans, "PROJ-123 in src/lib.rs");
+        assert!((cost - 0.042).abs() < 1e-9, "unexpected cost: {cost}");
+
+        let (plain_ans, plain_cost) = parse_claude_json("plain text fallback");
+        assert_eq!(plain_ans, "plain text fallback");
+        assert!((plain_cost - 0.0).abs() < 1e-9);
+    }
 
     #[test]
     fn parses_codex_exec_jsonl_answer_and_cost() {
@@ -616,5 +676,139 @@ mod tests {
         assert_eq!(ans, "src/bar.rs");
         // uncached 10k * $3/M = $0.030 + cached 40k * $0.15/M = $0.006 + 1k * $15/M = $0.015 -> $0.051
         assert!((cost - 0.051).abs() < 1e-6, "unexpected cost: {cost}");
+    }
+
+    #[test]
+    fn a_probe_reads_the_archive_only_up_to_the_cutoff_and_only_when_its_arm_allows_lookup() {
+        let (window, probe) = sample_window_and_probe();
+        for harness in [Harness::Claude, Harness::Codex, Harness::Agy] {
+            for arm in [
+                EvalArm::NativeCompact,
+                EvalArm::NativePlusLookup,
+                EvalArm::ClearNoLookup,
+                EvalArm::ClearPlusLookup,
+            ] {
+                let bin = Path::new("/opt/bin/ctxctl");
+                let prepared = prepare_probe(harness, bin, Path::new("/eval"), "model", &window, &probe, arm).unwrap();
+                let given = everything_given_to(&prepared);
+                assert_eq!(
+                    given.contains("/opt/bin/ctxctl"),
+                    arm.uses_lookup(),
+                    "{harness:?} {arm:?}"
+                );
+                assert_eq!(
+                    given.contains(r#""--eval-cutoff","42""#),
+                    arm.uses_lookup(),
+                    "{harness:?} {arm:?}"
+                );
+            }
+        }
+    }
+
+    /// The command line and the scratch files, where each harness is told which MCP servers to start.
+    fn everything_given_to(prepared: &PreparedProbe) -> String {
+        let mut given: String = prepared.command.get_args().map(|arg| arg.to_string_lossy()).collect();
+        let mut dirs = vec![prepared._scratch.path().to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else {
+                    given.push_str(&fs::read_to_string(path).unwrap());
+                }
+            }
+        }
+        given
+    }
+
+    #[test]
+    fn shared_runner_scores_records_and_reports_errors_for_all_harnesses() {
+        let (window, probe) = sample_window_and_probe();
+        let long_tail = "x".repeat(300);
+
+        let claude_out = json!({
+            "result": format!("PROJ-123 and src/lib.rs {long_tail}"),
+            "total_cost_usd": 0.015
+        })
+        .to_string();
+        let codex_out = concat!(
+            r#"{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"PROJ-123 only","phase":"final_answer"}}"#,
+            "\n",
+            r#"{"type":"turn.completed","usage":{"input_tokens":100000,"cached_input_tokens":80000,"output_tokens":500}}"#,
+            "\n"
+        )
+        .to_string();
+        let agy_out = r#"{"status":"SUCCESS","response":"proj-123 and src/lib.rs","usage":{"input_tokens":10000,"cache_read_tokens":40000,"output_tokens":1000}}"#.to_string();
+
+        let cases = [
+            (Harness::Claude, "opus", claude_out, 1.0, 0.015, 240usize),
+            (Harness::Codex, "gpt-6.2-sol", codex_out, 0.5, 0.053, 13usize),
+            (Harness::Agy, "gemini-4-neon-medium", agy_out, 0.75, 0.051, 23usize),
+        ];
+
+        for (harness, model, payload, expected_score, expected_cost, expected_preview_len) in cases {
+            let scratch = TempDir::new().unwrap();
+            let scratch_path = scratch.path().to_path_buf();
+            let mut command = Command::new("sh");
+            command.args(["-c", "printf '%s' \"$1\"", "sh", &payload]);
+            let prepared = PreparedProbe {
+                command,
+                _scratch: scratch,
+            };
+
+            let rec = run_prepared_probe(harness, prepared, model, &window, &probe, EvalArm::NativePlusLookup)
+                .expect("fake probe command should succeed");
+            assert!(!scratch_path.exists(), "scratch dir should be removed after run");
+            assert_eq!(rec.window_id, window.window_id);
+            assert_eq!(rec.session_id, window.session_id);
+            assert_eq!(rec.probe_id, probe.probe_id);
+            assert_eq!(rec.category, probe.category);
+            assert_eq!(rec.compaction_k, window.compaction_k);
+            assert_eq!(rec.arm, EvalArm::NativePlusLookup);
+            assert!((rec.score - expected_score).abs() < 1e-9);
+            assert!((rec.cost_usd - expected_cost).abs() < 1e-6);
+            assert_eq!(rec.answer_preview.chars().count(), expected_preview_len);
+        }
+
+        // Non-zero exit includes harness label and stderr, and cleans up scratch.
+        let scratch = TempDir::new().unwrap();
+        let scratch_path = scratch.path().to_path_buf();
+        let mut failing = Command::new("sh");
+        failing.args(["-c", "echo 'boom' >&2; exit 7"]);
+        let err = run_prepared_probe(
+            Harness::Codex,
+            PreparedProbe {
+                command: failing,
+                _scratch: scratch,
+            },
+            "gpt-6.2-sol",
+            &window,
+            &probe,
+            EvalArm::NativeCompact,
+        )
+        .unwrap_err();
+        assert!(err.starts_with("codex exited "), "unexpected error: {err}");
+        assert!(err.ends_with(": boom"), "unexpected error: {err}");
+        assert!(!scratch_path.exists());
+
+        // Launch failure includes harness label and cleans up scratch.
+        let scratch = TempDir::new().unwrap();
+        let scratch_path = scratch.path().to_path_buf();
+        let missing_bin = scratch_path.join("no-such-harness-binary");
+        let err = run_prepared_probe(
+            Harness::Claude,
+            PreparedProbe {
+                command: Command::new(missing_bin),
+                _scratch: scratch,
+            },
+            "opus",
+            &window,
+            &probe,
+            EvalArm::NativeCompact,
+        )
+        .unwrap_err();
+        assert!(err.starts_with("failed to launch claude: "), "unexpected error: {err}");
+        assert!(!scratch_path.exists());
     }
 }

@@ -4,7 +4,7 @@
 #![expect(clippy::disallowed_methods, reason = "the tests write files and run the binary")]
 
 use std::fs;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, ErrorKind, Write};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
@@ -26,7 +26,10 @@ fn ctxctl(state_dir: &Path, args: &[&str], stdin: &[u8]) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(stdin).unwrap();
+    if let Err(err) = child.stdin.take().unwrap().write_all(stdin) {
+        // A command that has no use for its input can exit before it is written.
+        assert_eq!(err.kind(), ErrorKind::BrokenPipe);
+    }
     child.wait_with_output().unwrap()
 }
 

@@ -44,6 +44,25 @@ impl Clock for SystemClock {
     }
 }
 
+/// The session that a Claude Code hook fired in, and its transcript.
+///
+/// A subagent's hooks give its `agent_id` but the main session's `transcript_path`. The subagent's own
+/// transcript may not exist yet, and that is never a reason to read the main session's instead.
+pub fn claude_hook_session(session_id: &str, agent_id: Option<&str>, main_transcript: &Path) -> (SessionKey, PathBuf) {
+    let agent_id = agent_id.filter(|id| !id.is_empty());
+    let transcript = match agent_id {
+        Some(id) => main_transcript
+            .with_extension("")
+            .join(format!("subagents/agent-{id}.jsonl")),
+        None => main_transcript.to_path_buf(),
+    };
+    let key = SessionKey::Claude {
+        session_id: session_id.to_string(),
+        agent_id: agent_id.map(str::to_string),
+    };
+    (key, transcript)
+}
+
 pub struct CtxApp {
     config: AppConfig,
     store: ArchiveStore,
@@ -74,13 +93,11 @@ impl CtxApp {
     pub fn bind_claude_tool_call(
         &self,
         tool_use_id: &str,
-        session_id: String,
-        agent_id: Option<String>,
+        key: &SessionKey,
         transcript_path: &Path,
     ) -> Result<(), AppError> {
-        let key = SessionKey::Claude { session_id, agent_id };
         self.store
-            .record_call_binding(tool_use_id, &key, transcript_path, self.clock.as_ref())?;
+            .record_call_binding(tool_use_id, key, transcript_path, self.clock.as_ref())?;
         Ok(())
     }
 
@@ -207,6 +224,10 @@ impl CtxApp {
 
     /// Render the factual meter line at most once per turn (guards against duplicate hook fires).
     pub fn emit_meter_if_new_turn(&self, key: &SessionKey, transcript_path: &Path) -> Result<Option<String>, AppError> {
+        // A harness can run a session's first hooks before it writes the transcript.
+        if !transcript_path.exists() {
+            return Ok(None);
+        }
         self.store.ingest_session(key, transcript_path, self.clock.as_ref())?;
         let Some(inputs) = self.store.load_meter_inputs(key)? else {
             return Ok(None);
@@ -417,6 +438,27 @@ mod tests {
     }
 
     #[test]
+    fn every_hook_in_a_claude_subagent_leads_to_the_transcript_it_names_when_it_stops() {
+        let hooks: Vec<Value> = include_str!("../../../tests/fixtures/claude_subagent_hooks.jsonl")
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        // Only `SubagentStop`, which ctxctl doesn't register, says where the subagent's transcript is.
+        let own = hooks
+            .iter()
+            .find_map(|hook| hook["agent_transcript_path"].as_str())
+            .unwrap();
+        for hook in &hooks {
+            let (_, transcript) = claude_hook_session(
+                hook["session_id"].as_str().unwrap(),
+                hook["agent_id"].as_str(),
+                Path::new(hook["transcript_path"].as_str().unwrap()),
+            );
+            assert_eq!(transcript, Path::new(own), "{}", hook["hook_event_name"]);
+        }
+    }
+
+    #[test]
     fn interleaved_mcp_calls_across_harnesses_and_teammates_stay_strictly_isolated() {
         let tmp = TempDir::new().unwrap();
         let app = make_app(&tmp, 1_700_000_000);
@@ -434,10 +476,16 @@ mod tests {
             "{\"type\":\"user\",\"origin\":{\"kind\":\"human\"},\"message\":{\"role\":\"user\",\"content\":\"teammate secret beta\"}}\n",
         )
         .unwrap();
-        app.bind_claude_tool_call("toolu_parent", "s1".into(), None, &cc_parent)
-            .unwrap();
-        app.bind_claude_tool_call("toolu_mate", "s1".into(), Some("agent-2".into()), &cc_mate)
-            .unwrap();
+        for (tool_use_id, agent_id, transcript) in [
+            ("toolu_parent", None, &cc_parent),
+            ("toolu_mate", Some("agent-2"), &cc_mate),
+        ] {
+            let key = SessionKey::Claude {
+                session_id: "s1".into(),
+                agent_id: agent_id.map(str::to_string),
+            };
+            app.bind_claude_tool_call(tool_use_id, &key, transcript).unwrap();
+        }
 
         // 2. Codex thread discovered under codex_home/sessions.
         let cx_dir = tmp.path().join("codex/sessions/2026/12/16");

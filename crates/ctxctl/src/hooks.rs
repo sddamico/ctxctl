@@ -1,9 +1,10 @@
 use std::env;
-use std::io::{self, Read};
+use std::fmt::Display;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
-use ctxctl_app::{AppError, CtxApp};
+use ctxctl_app::{CtxApp, claude_hook_session};
 use ctxctl_domain::SessionKey;
 use ctxctl_transcript::codex_thread_id;
 use serde_json::{Value, json};
@@ -47,84 +48,60 @@ pub enum AgyHookEvent {
     PreInvocation,
 }
 
-pub fn run_hook(app: &CtxApp, target: HookHarness) -> io::Result<()> {
-    let mut raw = String::new();
-    io::stdin().read_to_string(&mut raw)?;
-    let input: Value = serde_json::from_str(raw.trim()).unwrap_or_else(|_| json!({}));
-
-    let output = match target {
-        HookHarness::Claude { event } => handle_claude(app, event, &input),
-        HookHarness::Codex { event } => handle_codex(app, event, &input),
-        HookHarness::Agy { event } => handle_agy(app, event, &input),
+/// Answers a hook. It returns nothing, because a hook must not fail the harness: what goes wrong is
+/// reported on stderr and the harness gets an empty answer.
+pub fn run_hook(app: Result<CtxApp, String>, target: HookHarness) {
+    let input = succeeded("read the hook's input", serde_json::from_reader(io::stdin().lock()));
+    let app = app.inspect_err(|err| eprintln!("ctxctl: {err}")).ok();
+    let output = match (app, input) {
+        (Some(app), Some(input)) => match target {
+            HookHarness::Claude { event } => handle_claude(&app, event, &input),
+            HookHarness::Codex { event } => handle_codex(&app, event, &input),
+            HookHarness::Agy { event } => handle_agy(&app, event, &input),
+        },
+        (None, _) | (_, None) => json!({}),
     };
     println!("{output}");
-    Ok(())
 }
 
 fn handle_claude(app: &CtxApp, event: ClaudeHookEvent, input: &Value) -> Value {
-    let session_id = input.get("session_id").and_then(Value::as_str);
-    let agent_id = input
-        .get("agent_id")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let transcript_path = input.get("transcript_path").and_then(Value::as_str).map(PathBuf::from);
-    let cwd = input.get("cwd").and_then(Value::as_str).map(PathBuf::from);
+    let Some((session_id, main_transcript)) =
+        required(input, "session_id", Value::as_str).zip(required(input, "transcript_path", Value::as_str))
+    else {
+        return json!({});
+    };
+    let agent_id = input.get("agent_id").and_then(Value::as_str);
+    let (key, transcript) = claude_hook_session(session_id, agent_id, Path::new(main_transcript));
+    let cwd = input.get("cwd").and_then(Value::as_str).map(Path::new);
 
     match event {
         ClaudeHookEvent::PreToolUse => {
-            if let (Some(tool_use_id), Some(sid), Some(tpath)) = (
-                input.get("tool_use_id").and_then(Value::as_str),
-                session_id,
-                transcript_path.as_deref(),
-            ) {
+            if let Some(tool_use_id) = required(input, "tool_use_id", Value::as_str) {
                 succeeded(
                     "bind the tool call",
-                    app.bind_claude_tool_call(tool_use_id, sid.to_string(), agent_id, tpath),
+                    app.bind_claude_tool_call(tool_use_id, &key, &transcript),
                 );
             }
             json!({})
         }
-        ClaudeHookEvent::PostToolBatch => {
-            emit_claude_meter(app, "PostToolBatch", session_id, agent_id, transcript_path.as_deref())
-        }
-        ClaudeHookEvent::UserPromptSubmit => emit_claude_meter(
-            app,
-            "UserPromptSubmit",
-            session_id,
-            agent_id,
-            transcript_path.as_deref(),
-        ),
+        ClaudeHookEvent::PostToolBatch => emit_claude_meter(app, "PostToolBatch", &key, &transcript),
+        ClaudeHookEvent::UserPromptSubmit => emit_claude_meter(app, "UserPromptSubmit", &key, &transcript),
         ClaudeHookEvent::PreCompact => {
-            if let (Some(sid), Some(tpath)) = (session_id, transcript_path.as_deref()) {
-                let key = SessionKey::Claude {
-                    session_id: sid.to_string(),
-                    agent_id,
-                };
-                succeeded("index the session", app.ingest(&key, tpath));
-                if let Some(dir) = cwd.as_deref() {
-                    succeeded("capture the workspace", app.capture_workspace_snapshot(&key, dir));
-                }
+            succeeded("index the session", app.ingest(&key, &transcript));
+            if let Some(dir) = cwd {
+                succeeded("capture the workspace", app.capture_workspace_snapshot(&key, dir));
             }
             json!({})
         }
         ClaudeHookEvent::SessionStart => {
-            let Some(sid) = session_id else {
-                return json!({});
-            };
-            let key = SessionKey::Claude {
-                session_id: sid.to_string(),
-                agent_id,
-            };
-            if let Some(dir) = cwd.as_deref() {
+            if let Some(dir) = cwd {
                 succeeded("capture the workspace", app.capture_workspace_snapshot(&key, dir));
             }
             let source = input.get("source").and_then(Value::as_str).unwrap_or("");
             if (source == "compact" || source == "clear")
-                && let Some(tpath) = transcript_path.as_deref()
                 && let Some(text) = succeeded(
                     "list the session's files",
-                    app.format_post_compact_context(&key, tpath, cwd.as_deref()),
+                    app.format_post_compact_context(&key, &transcript, cwd),
                 )
             {
                 return json!({
@@ -139,21 +116,8 @@ fn handle_claude(app: &CtxApp, event: ClaudeHookEvent, input: &Value) -> Value {
     }
 }
 
-fn emit_claude_meter(
-    app: &CtxApp,
-    event_name: &str,
-    session_id: Option<&str>,
-    agent_id: Option<String>,
-    transcript_path: Option<&Path>,
-) -> Value {
-    let (Some(sid), Some(tpath)) = (session_id, transcript_path) else {
-        return json!({});
-    };
-    let key = SessionKey::Claude {
-        session_id: sid.to_string(),
-        agent_id,
-    };
-    if let Some(Some(line)) = succeeded("read the meter", app.emit_meter_if_new_turn(&key, tpath)) {
+fn emit_claude_meter(app: &CtxApp, event_name: &str, key: &SessionKey, transcript_path: &Path) -> Value {
+    if let Some(Some(line)) = succeeded("read the meter", app.emit_meter_if_new_turn(key, transcript_path)) {
         return json!({
             "hookSpecificOutput": {
                 "hookEventName": event_name,
@@ -170,7 +134,7 @@ fn handle_codex(app: &CtxApp, event: CodexHookEvent, input: &Value) -> Value {
         .as_deref()
         .and_then(codex_thread_id)
         .or_else(|| input.get("thread_id").and_then(Value::as_str).map(str::to_string))
-        .or_else(|| input.get("session_id").and_then(Value::as_str).map(str::to_string));
+        .or_else(|| required(input, "session_id", Value::as_str).map(str::to_string));
     let cwd = input.get("cwd").and_then(Value::as_str).map(PathBuf::from);
 
     let Some(tid) = thread_id else {
@@ -222,11 +186,10 @@ fn handle_agy(app: &CtxApp, event: AgyHookEvent, input: &Value) -> Value {
             if env::var("CTXCTL_AGY_METER").as_deref() == Ok("0") {
                 return json!({});
             }
-            let invocation_num = input.get("invocationNum").and_then(Value::as_u64).unwrap_or(1);
-            if invocation_num != 0 {
+            if required(input, "invocationNum", Value::as_u64) != Some(0) {
                 return json!({});
             }
-            let Some(conv_id) = input.get("conversationId").and_then(Value::as_str) else {
+            let Some(conv_id) = required(input, "conversationId", Value::as_str) else {
                 return json!({});
             };
             let full_from_artifacts = input
@@ -235,7 +198,7 @@ fn handle_agy(app: &CtxApp, event: AgyHookEvent, input: &Value) -> Value {
                 .map(|dir| PathBuf::from(dir).join(".system_generated/logs/transcript_full.jsonl"))
                 .filter(|p| p.exists());
             let Some(tpath) =
-                full_from_artifacts.or_else(|| input.get("transcriptPath").and_then(Value::as_str).map(PathBuf::from))
+                full_from_artifacts.or_else(|| required(input, "transcriptPath", Value::as_str).map(PathBuf::from))
             else {
                 return json!({});
             };
@@ -255,8 +218,17 @@ fn handle_agy(app: &CtxApp, event: AgyHookEvent, input: &Value) -> Value {
     }
 }
 
+/// A field that the harness always sends with this event.
+fn required<'a, T>(input: &'a Value, field: &str, read: impl FnOnce(&'a Value) -> Option<T>) -> Option<T> {
+    let value = input.get(field).and_then(read);
+    if value.is_none() {
+        eprintln!("ctxctl: the hook's input has no usable `{field}`");
+    }
+    value
+}
+
 /// A hook must not fail the harness, so an error goes to stderr and the harness carries on without the result.
-fn succeeded<T>(action: &str, result: Result<T, AppError>) -> Option<T> {
+fn succeeded<T>(action: &str, result: Result<T, impl Display>) -> Option<T> {
     result
         .inspect_err(|err| eprintln!("ctxctl: could not {action}: {err}"))
         .ok()
@@ -266,7 +238,7 @@ fn succeeded<T>(action: &str, result: Result<T, AppError>) -> Option<T> {
 mod tests {
     use super::*;
     use ctxctl_app::AppConfig;
-    use ctxctl_domain::{Clock, PolicyLimits};
+    use ctxctl_domain::{Clock, PolicyLimits, ReadCutoff, SearchMode, SearchQuery};
     use std::fs;
     use std::sync::Arc;
     use tempfile::TempDir;
@@ -294,10 +266,12 @@ mod tests {
     fn a_claude_tool_call_binds_to_the_agent_that_made_it() {
         let tmp = TempDir::new().unwrap();
         let app = open_app(&tmp);
-        for (tool_use_id, agent_id, expected) in [
-            ("toolu_main", None, None),
-            ("toolu_blank", Some(""), None),
-            ("toolu_sub", Some("agent-2"), Some("agent-2")),
+        let main = tmp.path().join("s1.jsonl");
+        let sub = tmp.path().join("s1/subagents/agent-2.jsonl");
+        for (tool_use_id, agent_id, bound_agent, transcript) in [
+            ("toolu_main", None, None, &main),
+            ("toolu_blank", Some(""), None, &main),
+            ("toolu_sub", Some("2"), Some("2"), &sub),
         ] {
             handle_claude(
                 &app,
@@ -306,20 +280,70 @@ mod tests {
                     "session_id": "s1",
                     "agent_id": agent_id,
                     "tool_use_id": tool_use_id,
-                    "transcript_path": tmp.path().join("claude.jsonl")
+                    "transcript_path": main
                 }),
             );
-            let (key, _) = app
+            let bound = app
                 .resolve_mcp_call(Some(&json!({"claudecode/toolUseId": tool_use_id})))
                 .unwrap();
-            assert_eq!(
-                key,
-                SessionKey::Claude {
-                    session_id: "s1".into(),
-                    agent_id: expected.map(str::to_string),
-                }
-            );
+            let key = SessionKey::Claude {
+                session_id: "s1".into(),
+                agent_id: bound_agent.map(str::to_string),
+            };
+            assert_eq!(bound, (key, transcript.clone()));
         }
+    }
+
+    /// A prompt and a reply that reports `input_tokens`, as Claude Code records them.
+    fn claude_transcript(prompt: &str, input_tokens: u64) -> String {
+        [
+            json!({"type": "user", "message": {"role": "user", "content": prompt}}),
+            json!({"type": "assistant", "message": {
+                "id": "msg_1", "role": "assistant", "model": "claude-opus-5-6",
+                "content": [{"type": "text", "text": "noted"}],
+                "usage": {"input_tokens": input_tokens, "output_tokens": 5}
+            }}),
+        ]
+        .map(|row| format!("{row}\n"))
+        .concat()
+    }
+
+    #[test]
+    fn a_claude_subagent_sees_its_own_session_and_never_its_parents() {
+        let tmp = TempDir::new().unwrap();
+        let app = open_app(&tmp);
+        let main = tmp.path().join("s1.jsonl");
+        let sub = tmp.path().join("s1/subagents/agent-2.jsonl");
+        let hook = |event| {
+            let input = json!({
+                "session_id": "s1", "agent_id": "2", "tool_use_id": "toolu_1", "transcript_path": main
+            });
+            handle_claude(&app, event, &input).to_string()
+        };
+        let search = || {
+            hook(ClaudeHookEvent::PreToolUse);
+            let (key, transcript) = app.resolve_mcp_call(Some(&json!({"claudecode/toolUseId": "toolu_1"})))?;
+            let query = SearchQuery {
+                query: "the port is".into(),
+                mode: SearchMode::Literal,
+                provenance: None,
+                limit: 10,
+                cutoff: ReadCutoff::Live,
+            };
+            app.search(&key, &transcript, &query)
+        };
+
+        // Claude Code can run a subagent's first hooks before it has written the subagent's transcript.
+        fs::write(&main, claude_transcript("the port is 48213", 900_000)).unwrap();
+        assert_eq!(hook(ClaudeHookEvent::PostToolBatch), "{}");
+        assert!(search().is_err());
+
+        fs::create_dir_all(sub.parent().unwrap()).unwrap();
+        fs::write(&sub, claude_transcript("the port is 5150", 7_000)).unwrap();
+        let meter = hook(ClaudeHookEvent::PostToolBatch);
+        assert!(meter.contains("[ctx] turn 1 (last) | 7.0k/"), "{meter}");
+        let found: Vec<String> = search().unwrap().into_iter().map(|hit| hit.snippet).collect();
+        assert_eq!(found, ["the port is 5150"]);
     }
 
     #[test]

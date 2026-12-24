@@ -66,3 +66,12 @@ Captured on 2026-12-23 with an empty home and a scripted model, against `claude`
 **Codex**: read from whether a session at 120,000 tokens compacted on its next prompt.
 - `-c`, then a trusted project's `.codex/config.toml`, then `$CODEX_HOME/config.toml`. An untrusted project's file is ignored
 - With nothing set, `gpt-6.2-sol` compacted at 460,000 tokens and not at 440,000. The source puts the default at 90% of the full window
+
+## 4. Hooks in a Claude Code Subagent
+
+Captured on 2026-12-23 with an empty home and a scripted model, against `claude` `2.1.357`. The payloads are in `tests/fixtures/claude_subagent_hooks.jsonl`.
+
+- `PreToolUse`, `PostToolBatch`, `PreCompact` and `SessionStart` (`source: "compact"`) fire in a subagent with its `agent_id`. Their `session_id` and `transcript_path` are the main session's
+- Only `SubagentStop` names the subagent's own transcript, as `agent_transcript_path`. It is `<session_id>/subagents/agent-<agent_id>.jsonl`, in the directory that holds the main transcript. A subagent started by another subagent has its file in the same place
+- The file was missing at some subagents' first `PreToolUse`, and there by the `PostToolBatch` that followed
+- The agent that writes a compaction summary has an `agent_id` too, but no transcript file ever appeared for it

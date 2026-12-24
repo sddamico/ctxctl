@@ -122,6 +122,7 @@ fn script(call: &Call) -> String {
         Call::Write { path, content } => patch(format!("*** Add File: {path}\n+{content}\n")),
         Call::Edit { path, old, new } => patch(format!("*** Update File: {path}\n@@\n-{old}\n+{new}\n")),
         Call::Ctxctl { tool, args } => format!("tools.mcp__ctxctl__{tool}({args}).then(r => r.content[0].text)"),
+        Call::Native { tool, args } => format!("tools.{tool}({args})"),
     };
     format!("try {{ text(await {call}) }} catch (e) {{ text(String(e)) }}\n")
 }

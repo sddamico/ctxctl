@@ -56,7 +56,7 @@ The root `Cargo.toml` denies the clippy lints that catch bugs: panics, lossy cas
 - Let rusqlite convert integers (`r.get::<_, u64>(0)`) instead of casting. It reports a value that doesn't fit
 - Take the time from `Clock`. `SystemTime::now` is denied outside `SystemClock`
 - Never print to stdout in the library crates or `mcp.rs`. It carries the MCP protocol and the hooks' answers
-- Hooks report a failure on stderr through `succeeded` and still exit 0
+- Hooks report a failure on stderr and still exit 0, even when the archive won't open or the input doesn't parse. `run_hook` returns nothing, so `main` has no failure to pass on. Read a field that the harness always sends with `required`, and any other result with `succeeded`
 
 ## Decisions
 
@@ -76,6 +76,7 @@ Schemas and `_meta` keys come from live captures in [docs/phase0-verification.md
 
 - No harness reports the compaction limit in force. `ContextLimits` reads the settings files, and a flag such as `--autocompact` or `-c` can override them unseen, so always show where a limit was read
 - Claude Code writes an empty `tool_result` when an `Edit` or `Write` succeeds. It still confirms the effect
+- Claude Code's hooks in a subagent carry its `agent_id` but the main session's `transcript_path`. `claude_hook_session` finds the subagent's own transcript, `<session>/subagents/agent-<agent_id>.jsonl` beside the main one. The first hooks can run before that file exists, so report nothing rather than read the main session's
 - Codex starts MCP servers with an empty env; forward variables through `env_vars` in its plugin manifest
 - Codex runs its tools from inside a script, so a tool call doesn't say what ran. Take effects from the `CommandExecution` and `FileChange` items in `item_completed` events
 - Codex hooks report the root session's `session_id`, so take the thread ID from the rollout filename

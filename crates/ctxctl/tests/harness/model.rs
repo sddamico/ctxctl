@@ -12,11 +12,30 @@ use crate::harness::Harness;
 /// A tool call, translated by each harness into its own tool names and arguments.
 #[derive(Clone, Debug)]
 pub enum Call {
-    Read { path: String },
-    Write { path: String, content: String },
-    Edit { path: String, old: String, new: String },
-    Shell { command: String },
-    Ctxctl { tool: &'static str, args: Value },
+    Read {
+        path: String,
+    },
+    Write {
+        path: String,
+        content: String,
+    },
+    Edit {
+        path: String,
+        old: String,
+        new: String,
+    },
+    Shell {
+        command: String,
+    },
+    Ctxctl {
+        tool: &'static str,
+        args: Value,
+    },
+    /// A tool of the harness's own, by its own name.
+    Native {
+        tool: &'static str,
+        args: Value,
+    },
 }
 
 /// What the model says on one turn.

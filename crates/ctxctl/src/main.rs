@@ -2,8 +2,9 @@ mod doctor;
 mod hooks;
 mod mcp;
 
+use std::env;
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{self, ExitCode};
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
@@ -76,50 +77,57 @@ impl From<HarnessArg> for Harness {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
-    let config = AppConfig::from_env();
-    let app = match CtxApp::open(config, Arc::new(SystemClock)) {
-        Ok(a) => a,
-        Err(e) => {
-            eprintln!("ctxctl: failed to open archive store: {e}");
-            return ExitCode::FAILURE;
+    let cli = Cli::try_parse().unwrap_or_else(|err| {
+        // Clap exits 2 on a usage error, which tells a harness to block the prompt or tool call. A plugin
+        // newer than this binary can name an event it doesn't know.
+        if err.use_stderr() && env::args_os().nth(1).is_some_and(|command| command == "hook") {
+            eprint!("ctxctl: {err}");
+            println!("{{}}");
+            process::exit(0);
         }
-    };
-
-    let result = match cli.command {
-        Command::Mcp {
-            eval_session,
-            eval_transcript,
-            eval_cutoff,
-        } => match (eval_session, eval_transcript, eval_cutoff) {
-            (Some(cid), Some(tpath), Some(seq)) => parse_canonical_session_key(&cid).and_then(|key| {
-                let lock = mcp::EvalLock {
-                    session_key: key,
-                    transcript_path: tpath,
-                    cutoff: ReadCutoff::At(EventSeq(seq)),
-                };
-                mcp::run_stdio(&app, Some(&lock)).map_err(|e| e.to_string())
-            }),
-            _ => mcp::run_stdio(&app, None).map_err(|e| e.to_string()),
-        },
-        Command::Hook { harness } => hooks::run_hook(&app, harness).map_err(|e| e.to_string()),
-        Command::Inspect { json } => run_inspect(&app, json),
-        Command::Purge {
-            session,
-            older_than,
-            all,
-        } => run_purge(&app, session, older_than, all),
-        Command::Doctor { harness } => {
-            doctor::run_doctor(&app, harness.into());
-            Ok(())
-        }
-    };
-
-    match result {
+        err.exit()
+    });
+    match run(cli.command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
             eprintln!("ctxctl: {msg}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(command: Command) -> Result<(), String> {
+    let app = CtxApp::open(AppConfig::from_env(), Arc::new(SystemClock))
+        .map_err(|e| format!("could not open the archive: {e}"));
+    match command {
+        Command::Mcp {
+            eval_session,
+            eval_transcript,
+            eval_cutoff,
+        } => {
+            let lock = match (eval_session, eval_transcript, eval_cutoff) {
+                (Some(cid), Some(tpath), Some(seq)) => Some(mcp::EvalLock {
+                    session_key: parse_canonical_session_key(&cid)?,
+                    transcript_path: tpath,
+                    cutoff: ReadCutoff::At(EventSeq(seq)),
+                }),
+                _ => None,
+            };
+            mcp::run_stdio(&app?, lock.as_ref()).map_err(|e| e.to_string())
+        }
+        Command::Hook { harness } => {
+            hooks::run_hook(app, harness);
+            Ok(())
+        }
+        Command::Inspect { json } => run_inspect(&app?, json),
+        Command::Purge {
+            session,
+            older_than,
+            all,
+        } => run_purge(&app?, session, older_than, all),
+        Command::Doctor { harness } => {
+            doctor::run_doctor(&app?, harness.into());
+            Ok(())
         }
     }
 }

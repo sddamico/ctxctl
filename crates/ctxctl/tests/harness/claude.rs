@@ -2,7 +2,7 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
-use crate::harness::{Compaction, Harness, LimitFiles, Machine, plugin_repo};
+use crate::harness::{Compaction, Harness, LimitFiles, Machine, Subagents, plugin_repo};
 use crate::model::{Call, Reply, Request, Say, typed_events};
 
 pub struct Claude;
@@ -121,6 +121,21 @@ fn tool_use(call: &Call) -> (String, Value) {
         ),
         Call::Shell { command } => ("Bash".into(), json!({"command": command})),
         Call::Ctxctl { tool, args } => (format!("mcp__plugin_ctxctl_ctxctl__{tool}"), args.clone()),
+        Call::Native { tool, args } => ((*tool).into(), args.clone()),
+    }
+}
+
+impl Subagents for Claude {
+    fn subagent(&self, prompt: &str) -> Call {
+        Call::Native {
+            tool: "Agent",
+            args: json!({
+                "description": "a subagent",
+                "prompt": prompt,
+                "subagent_type": "general-purpose",
+                "run_in_background": false
+            }),
+        }
     }
 }
 

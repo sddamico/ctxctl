@@ -21,7 +21,7 @@ mod model;
 
 use std::fs;
 
-use harness::{Harness, LimitFiles, Session};
+use harness::{Harness, LimitFiles, Session, Subagents};
 use model::{Call, Reply};
 use serde_json::{Value, json};
 
@@ -220,6 +220,43 @@ fn the_meter_measures_against_the_limit_that_the_harness_obeys(harness: &'static
     );
 }
 
+fn a_subagent_sees_its_own_session_and_never_its_parents(harness: &'static impl Subagents) {
+    let mut session = Session::new(harness);
+    let requests = session.prompt(
+        "the port is 48213",
+        [
+            Reply::calls([harness.subagent("the port is 5150")]).with_input_tokens(90_000),
+            // Long enough for Claude Code to write what the subagent has done so far to its transcript.
+            Reply::calls([Call::Shell {
+                command: "sleep 1; echo waited".into(),
+            }])
+            .with_input_tokens(40_000),
+            Reply::calls([Call::Ctxctl {
+                tool: "context_search",
+                args: json!({"query": "the port is", "mode": "literal"}),
+            }])
+            .with_input_tokens(41_000),
+            Reply::text("5150"),
+            Reply::text("done"),
+        ],
+    );
+    let [_, subagent @ .., _] = requests.as_slice() else {
+        panic!("the subagent made no requests");
+    };
+
+    let found = session.ctxctl_result(subagent)["hits"].to_string();
+    assert!(found.contains("the port is 5150"), "{found}");
+    assert!(!found.contains("48213"), "{found}");
+
+    let text = subagent.last().unwrap().text();
+    let meters: Vec<&str> = text.lines().filter(|l| l.contains("[ctx] turn")).collect();
+    assert!(
+        meters.iter().any(|m| m.contains("[ctx] turn 1 (last) | 40.0k/")),
+        "{meters:?}"
+    );
+    assert!(!meters.iter().any(|m| m.contains("90.0k")), "{meters:?}");
+}
+
 /// Enough changed files that an injection without a limit, or a trail on Antigravity, would be saved
 /// to a file and not shown to the model.
 const MANY_FILES: usize = 150;
@@ -332,6 +369,7 @@ harness_tests! {
         the_meter_measures_against_the_limit_that_the_harness_obeys,
         after_compaction_the_model_gets_its_latest_files,
         after_compaction_the_archive_keeps_earlier_turns,
+        a_subagent_sees_its_own_session_and_never_its_parents,
     ];
     codex_cli: crate::codex::Codex => [
         the_trail_matches_what_the_tools_did,

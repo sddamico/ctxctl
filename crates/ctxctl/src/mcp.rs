@@ -400,8 +400,11 @@ mod tests {
         let app = open_app(&tmp);
         let transcript = tmp.path().join("claude.jsonl");
         fs::write(&transcript, include_str!("../../../tests/fixtures/claude_sample.jsonl")).unwrap();
-        app.bind_claude_tool_call("toolu_1", "s1".into(), None, &transcript)
-            .unwrap();
+        let key = SessionKey::Claude {
+            session_id: "s1".into(),
+            agent_id: None,
+        };
+        app.bind_claude_tool_call("toolu_1", &key, &transcript).unwrap();
 
         let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
             "name": "context_inspect",

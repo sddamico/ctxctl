@@ -9,7 +9,7 @@ use std::{env, fs, thread};
 use serde_json::{Deserializer, Value};
 use tempfile::TempDir;
 
-use crate::model::{Model, Reply, Request};
+use crate::model::{Call, Model, Reply, Request};
 
 const RUN_LIMIT: Duration = Duration::from_secs(60);
 
@@ -37,6 +37,11 @@ pub trait LimitFiles: Harness {
     /// Sets the user's compaction limit, and another for the project that overrides it.
     /// Returns what the meter calls the project's.
     fn limit_context(&self, machine: &Machine, user: u64, project: u64) -> &'static str;
+}
+
+/// A harness that can run a subagent while the conversation waits for it, so the script's order holds.
+pub trait Subagents: Harness {
+    fn subagent(&self, prompt: &str) -> Call;
 }
 
 pub enum Compaction {

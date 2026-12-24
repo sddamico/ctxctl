@@ -110,6 +110,7 @@ fn function_call(call: &Call) -> Value {
             "call_mcp_tool",
             json!({"ServerName": "ctxctl_ctxctl", "ToolName": tool, "Arguments": args}),
         ),
+        Call::Native { tool, args } => (*tool, args.clone()),
     };
     json!({ "name": name, "args": args })
 }

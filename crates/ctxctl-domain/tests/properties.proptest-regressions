@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 1f2106d5d2df74981cb721d9f05c4404708ddfb66565bfbb6d8b4d467fce7430 # shrinks to ASecretIsHiddenHoweverItIsWrittenArgs = ASecretIsHiddenHoweverItIsWrittenArgs { planted: PlantedSecret { text: " Authorization: Basic OmFBYUEwQUFBYTA=\r\n ", secret: "OmFBYUEwQUFBYTA=" } }

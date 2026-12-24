@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Bump whenever redaction rules change so `ctxctl-store` invalidates stale cursors and reindexes.
-pub const REDACTOR_VERSION: u32 = 6;
+pub const REDACTOR_VERSION: u32 = 7;
 
 /// Stands in for a secret.
 pub const REDACTED_MARKER: &str = "[REDACTED]";
@@ -48,6 +48,8 @@ pub struct Redactor;
 impl Redactor {
     pub fn redact(&self, raw: &str) -> RedactedText {
         let mut s = redact_pem_blocks(raw);
+        // Before the assignment pass, which can hide the header's name in `password= Authorization: Basic ...`.
+        s = redact_basic_credentials(&s);
         // Before the assignment pass, which can take a password with a `=` in it apart.
         s = redact_url_passwords(&s);
         // Before the token passes, which can hide the name of the next secret.
@@ -209,6 +211,76 @@ fn redact_bearer_headers(input: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// "Basic" is an ordinary word, so what follows it is hidden only when it decodes to `user:pass`, or when an
+/// `Authorization` header holds what looks like an API key.
+fn redact_basic_credentials(input: &str) -> String {
+    const SCHEME: &str = "basic";
+    const ENCODED_SPACE: &str = "%20";
+
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some((through_scheme, after)) = split_after_ignore_ascii_case(rest, SCHEME) {
+        out.push_str(through_scheme);
+        rest = after;
+        let from_token = after
+            .strip_prefix(ENCODED_SPACE)
+            .unwrap_or_else(|| after.trim_start_matches([' ', '\t']));
+        let (token, after_token) = split_before(from_token, |c| !is_token_char(c));
+        let in_header = strip_suffix_ignore_ascii_case(through_scheme, SCHEME).is_some_and(ends_with_authorization);
+        let is_api_key = || in_header && token.len() >= 16 && token.contains(|c: char| c.is_ascii_digit());
+        if from_token.len() < after.len() && token.len() >= 8 && (decodes_to_user_and_password(token) || is_api_key()) {
+            out.push_str(after.strip_suffix(from_token).unwrap_or_default());
+            out.push_str(REDACTED_MARKER);
+            rest = after_token;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Whether `text` ends with the header's name and what separates it from its value, in a request, JSON or code.
+fn ends_with_authorization(text: &str) -> bool {
+    let name = text.trim_end_matches([' ', '\t', '"', '\'', '`', '\\', ':', '=', '>', ',']);
+    strip_suffix_ignore_ascii_case(name, "authorization").is_some()
+}
+
+fn decodes_to_user_and_password(token: &str) -> bool {
+    let (base64, _) = split_before(token, |c| matches!(c, '=' | '.'));
+    decode_base64(base64)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .is_some_and(|text| text.contains(':') && !text.contains(char::is_control))
+}
+
+/// Decodes unpadded base64 in the standard or the URL-safe alphabet. Drops a last character that is cut off.
+fn decode_base64(text: &str) -> Option<Vec<u8>> {
+    let sextets: Vec<u8> = text.bytes().map(base64_value).collect::<Option<_>>()?;
+    let mut bytes = Vec::with_capacity(sextets.len());
+    for group in sextets.chunks(4) {
+        if let [a, b, ..] = group {
+            bytes.push(a << 2 | b >> 4);
+        }
+        if let [_, b, c, ..] = group {
+            bytes.push(b << 4 | c >> 2);
+        }
+        if let [_, _, c, d] = group {
+            bytes.push(c << 6 | d);
+        }
+    }
+    Some(bytes)
+}
+
+fn base64_value(digit: u8) -> Option<u8> {
+    let (first, offset) = match digit {
+        b'A'..=b'Z' => (b'A', 0),
+        b'a'..=b'z' => (b'a', 26),
+        b'0'..=b'9' => (b'0', 52),
+        b'+' | b'-' => return Some(62),
+        b'/' | b'_' => return Some(63),
+        _ => return None,
+    };
+    digit.checked_sub(first)?.checked_add(offset)
 }
 
 fn split_after_ignore_ascii_case<'a>(text: &'a str, needle: &str) -> Option<(&'a str, &'a str)> {
@@ -384,6 +456,67 @@ mod tests {
             ("Bearer access_token='hunter2hunter2'", "Bearer [REDACTED]'[REDACTED]'"),
         ] {
             assert_eq!(Redactor.redact(raw).as_str(), expected);
+        }
+    }
+
+    #[test]
+    fn redacts_basic_credentials() {
+        for (raw, expected) in [
+            // sam:hunter2hunter2
+            (
+                "Authorization: Basic c2FtOmh1bnRlcjJodW50ZXIy\r\nAccept: */*",
+                "Authorization: Basic [REDACTED]\r\nAccept: */*",
+            ),
+            (
+                "curl -H 'proxy-authorization:basic  c2FtOmh1bnRlcjJodW50ZXIy' https://host",
+                "curl -H 'proxy-authorization:basic  [REDACTED]' https://host",
+            ),
+            (
+                r#"{"content":"{\"Authorization\": \"Basic c2FtOmh1bnRlcjJodW50ZXIy\"}"}"#,
+                r#"{"content":"{\"Authorization\": \"Basic [REDACTED]\"}"}"#,
+            ),
+            (
+                "OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic%20c2FtOmh1bnRlcjJodW50ZXIy",
+                "OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic%20[REDACTED]",
+            ),
+            // No header, so only what the text decodes to shows it is a credential.
+            ("AUTH='Basic c2FtOmh1bnRlcjJodW50ZXIy'", "AUTH='Basic [REDACTED]'"),
+            // sam:pass, sam:hunter2 and :hunter2hunter2
+            ("AUTH='Basic c2FtOnBhc3M='", "AUTH='Basic [REDACTED]'"),
+            ("AUTH='Basic c2FtOmh1bnRlcjI='", "AUTH='Basic [REDACTED]'"),
+            ("AUTH='Basic Omh1bnRlcjJodW50ZXIy'", "AUTH='Basic [REDACTED]'"),
+            // sam:>>>???hunter2 in the standard and URL-safe alphabets
+            ("AUTH='Basic c2FtOj4+Pj8/P2h1bnRlcjI='", "AUTH='Basic [REDACTED]'"),
+            ("AUTH='Basic c2FtOj4-Pj8_P2h1bnRlcjI'", "AUTH='Basic [REDACTED]'"),
+            // An API key that isn't a user and password
+            (
+                r#"headers = {"Authorization": "Basic os_v2_app_hunter2hunter2"}"#,
+                r#"headers = {"Authorization": "Basic [REDACTED]"}"#,
+            ),
+            (
+                r#"request.set("Authorization", "Basic os_v2_app_hunter2hunter2")"#,
+                r#"request.set("Authorization", "Basic [REDACTED]")"#,
+            ),
+        ] {
+            assert_eq!(Redactor.redact(raw).as_str(), expected);
+        }
+    }
+
+    #[test]
+    fn the_word_basic_does_not_hide_what_follows_it() {
+        for raw in [
+            "Basic authentication sends a password with every request",
+            "Authorization: Basic authentication is off",
+            "Authorization: Basic credentials",
+            "Authorization: Basic $CREDENTIALS",
+            "Authorization: Basic ${btoa(`${user}:${pass}`)}",
+            "Authorization: Basic base64(user:pass)",
+            "WWW-Authenticate: Basic realm=\"staging\"",
+            "## Basic Overview, Basic Options and basically everything",
+            "basic src/auth/login2.rs and basic 550e8400-e29b-41d4-a716-446655440000",
+            r#"auth = "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()"#,
+        ] {
+            assert_eq!(Redactor.redact(raw).as_str(), raw);
         }
     }
 

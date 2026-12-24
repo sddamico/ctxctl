@@ -77,6 +77,7 @@ fn written_secret() -> impl Strategy<Value = (String, String)> {
         shell_quoted_assignment(),
         prefixed_token(),
         bearer_header(),
+        basic_credentials(),
         url_password(),
         private_key(),
     ]
@@ -165,6 +166,42 @@ fn prefixed_token() -> impl Strategy<Value = (String, String)> {
 fn bearer_header() -> impl Strategy<Value = (String, String)> {
     (select(vec!["Bearer", "bearer", "BEARER"]), "([A-Za-z]{4}[0-9]){3,8}")
         .prop_map(|(scheme, token)| (format!("Authorization: {scheme} {token}"), token))
+}
+
+fn basic_credentials() -> impl Strategy<Value = (String, String)> {
+    let around = select(vec![
+        ("Authorization: ", "\r\n"),
+        ("-H 'authorization:", "'"),
+        ("-H \"Proxy-Authorization: ", "\""),
+        ("\"Authorization\": \"", "\""),
+        ("(\"AUTHORIZATION\", \"", "\")"),
+        ("AUTH='", "'"),
+    ]);
+    let scheme = select(vec!["Basic ", "basic ", "BASIC  ", "Basic%20"]);
+    let password = words_joined_by(&["-", "_", ".", "+", "=", ":", "@", "!", "%", "&", " ", ">", "?", "é"]);
+    (around, scheme, select(vec!["", "sam", "sam@example.com"]), password).prop_map(
+        |((before, after), scheme, user, password)| {
+            let credentials = base64(&format!("{user}:{password}"));
+            (format!("{before}{scheme}{credentials}{after}"), credentials)
+        },
+    )
+}
+
+fn base64(text: &str) -> String {
+    const ALPHABET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    let bits: Vec<char> = text
+        .bytes()
+        .flat_map(|byte| format!("{byte:08b}").into_bytes())
+        .map(char::from)
+        .collect();
+    let encoded: String = bits
+        .chunks(6)
+        .map(|sextet| format!("{:0<6}", sextet.iter().collect::<String>()))
+        .filter_map(|sextet| ALPHABET.chars().nth(usize::from_str_radix(&sextet, 2).ok()?))
+        .collect();
+    let padded = encoded.len().next_multiple_of(4);
+    format!("{encoded:=<padded$}")
 }
 
 fn url_password() -> impl Strategy<Value = (String, String)> {

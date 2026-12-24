@@ -4,7 +4,7 @@
 
 **Source Event**: an immutable, ordered record (`EventSeq(u64)`) parsed from a harness transcript carrying `Provenance`, `EventPayload`, and optional normalized `ToolEffect`s.
 
-**Provenance**: where a `SourceEvent` came from — `Human`, `Assistant`, `ToolResult`, `System`, `Reminder`, `HookInjected`, `CompactSummary`, `Checkpoint`, `Peer`, or `Unattributed`. Only an explicit human origin (`origin.kind: "human"` on Claude Code, `user.text` in `content_item_kinds` on Codex) becomes `Human`, and only `Human` is quoted as a user instruction. `Peer` is a message from another agent, and `Unattributed` is a row that doesn't say where it came from.
+**Provenance**: where a `SourceEvent` came from — `Human`, `Assistant`, `ToolResult`, `System`, `Reminder`, `HookInjected`, `CompactSummary`, `Checkpoint`, `Peer`, or `Unattributed`. Only an explicit human origin (`origin.kind: "human"` on Claude Code, or `promptSource: "sdk"` or `"typed"` on a row with no origin; `user.text` in `content_item_kinds` on Codex) becomes `Human`, and only `Human` is quoted as a user instruction. `Peer` is a message from another agent, and `Unattributed` is a row that doesn't say where it came from.
 
 **Tool Effect**: a harness-neutral workspace action extracted from a tool call and its correlated result (`Read`, `Edit`, `Create`, `Exec`), marked `Attempted` or `Confirmed`. A shell command is an `Exec`, plus an `Edit` for each file its text shows it writing. It never claims a `Create`, because `>` can replace a file, and a file that takes a command's errors along with its output is a log, so it doesn't count. Harness tool schemas stop inside `ctxctl-transcript`.
 

@@ -14,7 +14,6 @@ const SKIPPED_TYPES: &[&str] = &[
     "data-flow-records",
     "api-request-blob",
     "api-request",
-    "attachment",
     "queue-operation",
     "last-prompt",
     "session-owner",
@@ -41,7 +40,8 @@ pub fn parse_claude_line(line: &str) -> Result<Option<ParsedEvent>, ParseError> 
 
     match kind {
         "system" => parse_system(obj),
-        "user" => parse_user(obj),
+        "user" => parse_message(obj, obj.get("message").and_then(|m| m.get("content"))),
+        "attachment" => parse_attachment(obj),
         "assistant" => parse_assistant(obj),
         _ => Ok(None),
     }
@@ -88,10 +88,31 @@ fn parse_system(obj: &serde_json::Map<String, Value>) -> Result<Option<ParsedEve
     }))
 }
 
-fn parse_user(obj: &serde_json::Map<String, Value>) -> Result<Option<ParsedEvent>, ParseError> {
-    let is_compact_summary = obj.get("isCompactSummary").and_then(Value::as_bool).unwrap_or(false);
-    let origin_kind = obj.get("origin").and_then(|o| o.get("kind")).and_then(Value::as_str);
-    let content_val = obj.get("message").and_then(|m| m.get("content"));
+/// A prompt sent while the model works is recorded only as a `queued_command` attachment. One that
+/// waits for the turn to end gets a `user` row and no attachment, so neither is archived twice.
+fn parse_attachment(obj: &serde_json::Map<String, Value>) -> Result<Option<ParsedEvent>, ParseError> {
+    match obj.get("attachment").and_then(Value::as_object) {
+        Some(queued) if queued.get("type").and_then(Value::as_str) == Some("queued_command") => {
+            parse_message(queued, queued.get("prompt"))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Parses `content` under the sender that `envelope`, the object holding it, names.
+fn parse_message(
+    envelope: &serde_json::Map<String, Value>,
+    content: Option<&Value>,
+) -> Result<Option<ParsedEvent>, ParseError> {
+    let is_compact_summary = envelope
+        .get("isCompactSummary")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let origin_kind = envelope
+        .get("origin")
+        .and_then(|o| o.get("kind"))
+        .and_then(Value::as_str);
+    let prompt_source = envelope.get("promptSource").and_then(Value::as_str);
 
     let mut texts = Vec::new();
     let mut confirmations = Vec::new();
@@ -99,7 +120,7 @@ fn parse_user(obj: &serde_json::Map<String, Value>) -> Result<Option<ParsedEvent
     let mut saw_image = None;
     let mut tool_name = None;
 
-    match content_val {
+    match content {
         Some(Value::String(s)) => texts.push(s.clone()),
         Some(Value::Array(blocks)) => {
             for block in blocks {
@@ -167,10 +188,12 @@ fn parse_user(obj: &serde_json::Map<String, Value>) -> Result<Option<ParsedEvent
     } else if joined.trim_start().starts_with("<system-reminder>") {
         Provenance::Reminder
     } else {
-        match origin_kind {
-            Some("human") => Provenance::Human,
-            Some("peer") => Provenance::Peer,
-            Some("task-notification") => Provenance::Reminder,
+        match (origin_kind, prompt_source) {
+            // `claude -p` gives its prompt no origin. Hook feedback and the host's own messages never
+            // carry these sources, though a task notification can, beside its origin.
+            (Some("human"), _) | (None, Some("sdk" | "typed")) => Provenance::Human,
+            (Some("peer" | "coordinator"), _) => Provenance::Peer,
+            (Some("task-notification"), _) => Provenance::Reminder,
             _ => Provenance::Unattributed,
         }
     };
@@ -308,4 +331,39 @@ fn extract_claude_tool_effects(name: &str, input: Option<&Value>, cwd: Option<&P
         _ => None,
     };
     effect.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_prompt_is_archived_once_under_who_sent_it() {
+        use Provenance::{Human, Peer, Reminder, Unattributed};
+
+        let events: Vec<ParsedEvent> = include_str!("../../../tests/fixtures/claude_prompts.jsonl")
+            .lines()
+            .filter_map(|line| parse_claude_line(line).unwrap())
+            .collect();
+        let archived: Vec<(Provenance, &str)> = events
+            .iter()
+            .map(|event| (event.provenance, event.text_for_index.as_str()))
+            .collect();
+        assert_eq!(
+            archived,
+            [
+                (Human, "fix the login test"),
+                (Human, "use the staging port"),
+                (Human, "and skip the docs"),
+                (Peer, "the build is green"),
+                (Peer, "stop after the parser"),
+                (Reminder, "<task-notification>done</task-notification>"),
+                (Unattributed, "sent by a script"),
+                (Unattributed, "made up by the host"),
+                (Unattributed, "Stop hook feedback:\nrun the tests"),
+                (Human, "now commit it"),
+                (Reminder, "<task-notification>done</task-notification>"),
+            ]
+        );
+    }
 }

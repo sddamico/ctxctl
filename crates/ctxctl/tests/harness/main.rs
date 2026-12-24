@@ -418,11 +418,11 @@ macro_rules! harness_tests {
 }
 
 harness_tests! {
-    // `only_the_prompt_is_archived_as_human` is left out: `claude -p` records no origin for its prompt.
     claude_code: crate::claude::Claude => [
         the_trail_matches_what_the_tools_did,
         a_file_the_shell_writes_is_in_the_trail,
         the_archive_returns_what_was_said_in_an_earlier_run,
+        only_the_prompt_is_archived_as_human,
         the_meter_reports_the_last_turn,
         a_long_trail_reaches_the_model_and_says_what_it_leaves_out,
         the_meter_measures_against_the_limit_that_the_harness_obeys,

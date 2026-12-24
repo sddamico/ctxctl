@@ -45,7 +45,7 @@ pub struct ParsedEvent {
 /// changes, so archives indexed by the old one are rebuilt.
 pub fn parser_version(harness: Harness) -> u32 {
     match harness {
-        Harness::Claude => 2,
+        Harness::Claude => 3,
         Harness::Codex => 4,
         Harness::Agy => 3,
     }

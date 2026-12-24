@@ -1,0 +1,649 @@
+//! Indexes a transcript's new rows into its session's archive.
+
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+
+use ctxctl_domain::{
+    Clock, EffectStatus, EventPayload, EventSeq, IngestState, REDACTOR_VERSION, ReadError, Redactor, SessionKey,
+    SessionUsage, ToolEffect, estimate_tokens,
+};
+use ctxctl_transcript::{parse_line, parser_version};
+use rusqlite::{Transaction, TransactionBehavior, params};
+
+use crate::connection::open_conn;
+use crate::session_archive::{init_session_db, load_ingest_meta, reset_session_db};
+use crate::source::{file_identity, hash_prefix_before_offset};
+use crate::{ArchiveStore, StoreError};
+
+#[derive(Clone, Debug)]
+pub struct IngestOutcome {
+    pub state: IngestState,
+    pub indexed_through: Option<EventSeq>,
+    pub new_events: usize,
+}
+
+impl ArchiveStore {
+    /// Incrementally ingest new complete JSONL lines from `transcript_path` into `sessions/<key>.db`.
+    pub fn ingest_session(
+        &self,
+        key: &SessionKey,
+        transcript_path: &Path,
+        clock: &dyn Clock,
+    ) -> Result<IngestOutcome, StoreError> {
+        let rec = self.register_session(key, transcript_path, clock)?;
+        if !transcript_path.exists() {
+            return Err(StoreError::Read(ReadError::SourceUnavailable));
+        }
+
+        let db_path = self.session_db_path(&rec.db_file);
+        let mut conn = open_conn(&db_path)?;
+        // Lock before reading the checkpoint or the transcript's length: an ingest that waits here
+        // must continue from what the one before it wrote.
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        init_session_db(&tx)?;
+
+        let mut file = File::open(transcript_path)?;
+        let meta = file.metadata()?;
+        let file_len = meta.len();
+        let (file_dev, file_ino) = file_identity(&meta);
+
+        let indexed_by: u32 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let indexed: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM ingest_meta)", [], |r| r.get(0))?;
+        let mut reset_reason: Option<IngestState> = None;
+        // An older version's columns can differ too, so check before reading them.
+        let existing = if indexed && indexed_by != parser_version(key.harness()) {
+            reset_reason = Some(IngestState::RotatedOrTruncated);
+            None
+        } else {
+            load_ingest_meta(&tx)?
+        };
+
+        let (mut byte_offset, mut last_seq, mut model, mut context_window, mut usage, mut compaction_gen) =
+            if let Some(m) = existing {
+                if m.redactor_version != REDACTOR_VERSION
+                    || m.transcript_path != transcript_path.to_string_lossy()
+                    || m.file_dev != file_dev
+                    || m.file_ino != file_ino
+                    || file_len < m.byte_offset
+                {
+                    reset_reason = Some(IngestState::RotatedOrTruncated);
+                    (0u64, 0u64, None, None, SessionUsage::default(), 0u32)
+                } else {
+                    let current_hash = hash_prefix_before_offset(transcript_path, m.byte_offset)?;
+                    if current_hash != m.pre_offset_hash {
+                        reset_reason = Some(IngestState::Forked);
+                        (0u64, 0u64, None, None, SessionUsage::default(), 0u32)
+                    } else {
+                        (
+                            m.byte_offset,
+                            m.last_seq,
+                            m.model,
+                            m.context_window,
+                            m.usage,
+                            m.compaction_gen,
+                        )
+                    }
+                }
+            } else {
+                (0u64, 0u64, None, None, SessionUsage::default(), 0u32)
+            };
+
+        if reset_reason.is_some() {
+            // First, so that a rebuild never commits with the old count, which would silence the meter.
+            self.reset_meter_turn(key)?;
+            reset_session_db(&tx)?;
+        }
+
+        file.seek(SeekFrom::Start(byte_offset))?;
+        let mut buf = Vec::new();
+        file.read_to_end(&mut buf)?;
+
+        let mut new_events = 0usize;
+        let mut saw_partial = false;
+        let redactor = Redactor;
+
+        for line in buf.split_inclusive(|&b| b == b'\n') {
+            let Some(line_bytes) = line.strip_suffix(b"\n") else {
+                // Trailing bytes without newline: leave byte_offset before this incomplete line.
+                saw_partial = true;
+                break;
+            };
+            let line_start = byte_offset;
+            byte_offset = byte_offset.saturating_add(line.len() as u64);
+
+            let Ok(line_str) = std::str::from_utf8(line_bytes) else {
+                continue;
+            };
+            let Ok(Some(parsed)) = parse_line(key.harness(), line_str) else {
+                continue;
+            };
+
+            if let Some(m) = parsed.model {
+                model = Some(m);
+            }
+            if let Some(win) = parsed.context_window {
+                context_window = Some(win);
+            }
+            if let Some(u) = parsed.usage {
+                usage.record(u);
+            }
+            if parsed.is_compaction_boundary {
+                compaction_gen = compaction_gen.saturating_add(1);
+            }
+
+            // Correlate tool_result confirmations back to prior Attempted ToolEffects.
+            for conf in &parsed.confirmations {
+                if !conf.is_error {
+                    confirm_tool_call(&tx, &conf.call_id)?;
+                }
+            }
+
+            let redacted = redactor.redact(&parsed.text_for_index);
+            let char_len = redacted.char_len();
+            let est_tokens = estimate_tokens(char_len);
+            let (call_ids, effects): (Vec<Option<String>>, Vec<ToolEffect>) = parsed
+                .tool_effects
+                .into_iter()
+                .map(|(call_id, effect)| (call_id, effect.redacted(redactor)))
+                .unzip();
+            let effect_json = serde_json::to_string(&effects)?;
+            let payload_kind = payload_kind_str(&parsed.payload);
+
+            // Skip empty metadata-only token_count rows from archive event list unless they carry text/effects/boundary.
+            if char_len == 0 && effects.is_empty() && !parsed.is_compaction_boundary && payload_kind == "text" {
+                continue;
+            }
+
+            last_seq = last_seq.saturating_add(1);
+            new_events = new_events.saturating_add(1);
+            tx.execute(
+                "INSERT INTO events (seq, source_offset, source_len, provenance, tool_name, est_tokens, redacted_char_len, is_compaction_boundary, payload_kind, effect_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    last_seq,
+                    line_start,
+                    line_bytes.len(),
+                    parsed.provenance.as_str(),
+                    parsed.tool_name,
+                    est_tokens,
+                    char_len,
+                    i64::from(parsed.is_compaction_boundary),
+                    payload_kind,
+                    effect_json
+                ],
+            )?;
+
+            for (idx, call_id) in call_ids.iter().enumerate() {
+                if let Some(cid) = call_id {
+                    tx.execute(
+                        "INSERT INTO tool_calls (call_id, event_seq, effect_idx) VALUES (?1, ?2, ?3)",
+                        params![cid, last_seq, idx],
+                    )?;
+                }
+            }
+
+            if !redacted.as_str().is_empty() {
+                tx.execute(
+                    "INSERT INTO events_fts(rowid, content) VALUES (?1, ?2)",
+                    params![last_seq, redacted.as_str()],
+                )?;
+                if char_len >= 3 {
+                    tx.execute(
+                        "INSERT INTO events_trigram(rowid, content) VALUES (?1, ?2)",
+                        params![last_seq, redacted.as_str()],
+                    )?;
+                }
+            }
+        }
+
+        let pre_offset_hash = hash_prefix_before_offset(transcript_path, byte_offset)?;
+        let final_state = if saw_partial {
+            IngestState::PartialLine
+        } else if let Some(r) = reset_reason {
+            r
+        } else {
+            IngestState::Synced
+        };
+
+        tx.pragma_update(None, "user_version", parser_version(key.harness()))?;
+        tx.execute(
+            "INSERT OR REPLACE INTO ingest_meta
+             (id, transcript_path, file_dev, file_ino, byte_offset, pre_offset_hash, last_seq, redactor_version, ingest_state, model, context_window, usage_json, compaction_gen)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                transcript_path.to_string_lossy().to_string(),
+                file_dev.cast_signed(),
+                file_ino.cast_signed(),
+                byte_offset,
+                pre_offset_hash,
+                last_seq,
+                REDACTOR_VERSION,
+                ingest_state_str(final_state),
+                model,
+                context_window,
+                serde_json::to_string(&usage)?,
+                compaction_gen
+            ],
+        )?;
+        tx.commit()?;
+
+        Ok(IngestOutcome {
+            state: final_state,
+            indexed_through: (last_seq > 0).then_some(EventSeq(last_seq)),
+            new_events,
+        })
+    }
+}
+
+/// Confirms every effect of a call. A call ID that turns up again means its latest event.
+fn confirm_tool_call(tx: &Transaction<'_>, call_id: &str) -> Result<(), StoreError> {
+    let calls = tx
+        .prepare_cached(
+            "SELECT event_seq, effect_idx FROM tool_calls WHERE call_id = ?1
+             AND event_seq = (SELECT MAX(event_seq) FROM tool_calls WHERE call_id = ?1)",
+        )?
+        .query_map(params![call_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, usize>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let Some(&(seq, _)) = calls.first() else {
+        return Ok(());
+    };
+    let json: String = tx.query_row("SELECT effect_json FROM events WHERE seq = ?1", params![seq], |r| {
+        r.get(0)
+    })?;
+    let mut effects: Vec<ToolEffect> = serde_json::from_str(&json)?;
+    for (_, idx) in calls {
+        if let Some(
+            ToolEffect::Read { status, .. }
+            | ToolEffect::Edit { status, .. }
+            | ToolEffect::Create { status, .. }
+            | ToolEffect::Exec { status, .. },
+        ) = effects.get_mut(idx)
+        {
+            *status = EffectStatus::Confirmed;
+        }
+    }
+    tx.execute(
+        "UPDATE events SET effect_json = ?2 WHERE seq = ?1",
+        params![seq, serde_json::to_string(&effects)?],
+    )?;
+    Ok(())
+}
+
+fn payload_kind_str(p: &EventPayload) -> &'static str {
+    match p {
+        EventPayload::Text { .. } => "text",
+        EventPayload::Image { .. } => "image",
+        EventPayload::Binary { .. } => "binary",
+        EventPayload::Truncated { .. } => "truncated",
+        EventPayload::Unknown { .. } => "unknown",
+    }
+}
+
+fn ingest_state_str(state: IngestState) -> &'static str {
+    match state {
+        IngestState::Synced => "synced",
+        IngestState::PartialLine => "partial_line",
+        IngestState::RotatedOrTruncated => "rotated_or_truncated",
+        IngestState::Forked => "forked",
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the tests change an archive behind the store's back"
+)]
+mod tests {
+    use super::*;
+    use std::fs::{self, OpenOptions};
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread;
+    use std::time::Duration;
+
+    use ctxctl_domain::{ReadCutoff, SearchMode};
+    use rusqlite::Connection;
+    use serde_json::json;
+    use tempfile::TempDir;
+
+    use crate::testing::{FixedClock, ingested, prompt_row, query, search};
+
+    #[test]
+    fn the_archive_keeps_no_copy_of_what_was_said() {
+        let said = "seven purple walruses juggle quietly";
+        let tmp = TempDir::new().unwrap();
+        let (store, key) = ingested(&tmp, "session", &prompt_row(said));
+        assert_eq!(search(&store, &key, &query("walruses", SearchMode::Fts)).len(), 1);
+
+        let files = [&store.state_dir, &store.sessions_dir].map(|dir| fs::read_dir(dir).unwrap());
+        for file in files.into_iter().flatten().map(|entry| entry.unwrap().path()) {
+            if file.is_file() {
+                let text = String::from_utf8_lossy(&fs::read(&file).unwrap()).into_owned();
+                assert!(!text.contains(said), "{}", file.display());
+            }
+        }
+    }
+
+    #[test]
+    fn tools_claude_runs_from_its_repl_reach_the_trail_but_not_the_meter() {
+        let tmp = TempDir::new().unwrap();
+        let transcript = tmp.path().join("repl.jsonl");
+        fs::write(&transcript, include_str!("../../../tests/fixtures/claude_repl.jsonl")).unwrap();
+        let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
+        let key = SessionKey::Claude {
+            session_id: "sess-repl".into(),
+            agent_id: None,
+        };
+        store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
+
+        assert_eq!(
+            store.artifact_trail(&key, ReadCutoff::Live).unwrap().entries,
+            [ToolEffect::Edit {
+                path: "/repo/src/client.rs".into(),
+                status: EffectStatus::Confirmed
+            }]
+        );
+        let meter = store.load_meter_inputs(&key).unwrap().unwrap();
+        assert_eq!(meter.model.as_deref(), Some("claude-opus-5-6"));
+        assert_eq!(meter.usage.turns, 1);
+        assert_eq!(meter.usage.last().unwrap().context_tokens, 42_000);
+        assert_eq!(meter.usage.cumulative.output_tokens, 90);
+    }
+
+    #[test]
+    fn an_archive_from_an_older_parser_is_rebuilt() {
+        let tmp = TempDir::new().unwrap();
+        let transcript = tmp.path().join("rollout.jsonl");
+        fs::write(
+            &transcript,
+            include_str!("../../../tests/fixtures/codex_script_tools.jsonl"),
+        )
+        .unwrap();
+        let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
+        let key = SessionKey::Codex { thread_id: "t1".into() };
+        let first = store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
+        assert_eq!(
+            store
+                .ingest_session(&key, &transcript, &FixedClock(101))
+                .unwrap()
+                .new_events,
+            0
+        );
+
+        assert!(store.claim_meter_turn(&key, 500).unwrap());
+
+        let rec = store.get_session(&key).unwrap().unwrap();
+        let conn = Connection::open(store.session_db_path(&rec.db_file)).unwrap();
+        conn.execute("UPDATE events SET effect_json = '[]'", []).unwrap();
+        conn.execute(
+            "ALTER TABLE ingest_meta RENAME COLUMN usage_json TO cumulative_usage_json",
+            [],
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 0).unwrap();
+        drop(conn);
+
+        let rebuilt = store.ingest_session(&key, &transcript, &FixedClock(102)).unwrap();
+        assert_eq!(rebuilt.new_events, first.new_events);
+        assert_eq!(store.artifact_trail(&key, ReadCutoff::Live).unwrap().entries.len(), 4);
+        assert!(
+            store.claim_meter_turn(&key, 1).unwrap(),
+            "the meter stays silent after a rebuild"
+        );
+    }
+
+    #[test]
+    fn ingest_state_detects_partial_line_truncation_and_fork() {
+        let tmp = TempDir::new().unwrap();
+        let transcript = tmp.path().join("agy.jsonl");
+        let line1 =
+            "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"content\":\"first prompt\"}\n";
+        let partial = "{\"step_index\":1,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"content\":\"half written";
+        fs::write(&transcript, format!("{line1}{partial}")).unwrap();
+
+        let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
+        let key = SessionKey::Agy {
+            conversation_id: "conv-1".into(),
+        };
+        let clock = FixedClock(100);
+
+        let out1 = store.ingest_session(&key, &transcript, &clock).unwrap();
+        assert_eq!(out1.state, IngestState::PartialLine);
+        assert_eq!(out1.indexed_through, Some(EventSeq(1)));
+
+        // Finish writing the partial line -> Synced.
+        let mut fh = OpenOptions::new().append(true).open(&transcript).unwrap();
+        fh.write_all(b" line\"}\n").unwrap();
+        let out2 = store.ingest_session(&key, &transcript, &clock).unwrap();
+        assert_eq!(out2.state, IngestState::Synced);
+        assert_eq!(out2.indexed_through, Some(EventSeq(2)));
+
+        // Rewrite earlier bytes with same length -> Forked.
+        let rewritten = format!(
+            "{}{}",
+            "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"content\":\"OTHER prompt\"}\n",
+            "{\"step_index\":1,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"content\":\"half written line\"}\n"
+        );
+        fs::write(&transcript, rewritten).unwrap();
+        let out3 = store.ingest_session(&key, &transcript, &clock).unwrap();
+        assert_eq!(out3.state, IngestState::Forked);
+        assert_eq!(out3.indexed_through, Some(EventSeq(2)));
+
+        // Truncate -> RotatedOrTruncated.
+        fs::write(&transcript, line1).unwrap();
+        let out4 = store.ingest_session(&key, &transcript, &clock).unwrap();
+        assert_eq!(out4.state, IngestState::RotatedOrTruncated);
+        assert_eq!(out4.indexed_through, Some(EventSeq(1)));
+    }
+
+    #[test]
+    fn overlapping_ingests_index_every_row_once() {
+        const ROWS: usize = 100;
+        let tmp = TempDir::new().unwrap();
+        let (store, key) = ingested(&tmp, "session", "");
+        let transcript = store.get_session(&key).unwrap().unwrap().transcript_path;
+        let done = AtomicBool::new(false);
+
+        thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        let outcome = store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
+                        assert!(
+                            matches!(outcome.state, IngestState::Synced | IngestState::PartialLine),
+                            "{outcome:?}"
+                        );
+                    }
+                });
+            }
+            let mut growing = OpenOptions::new().append(true).open(&transcript).unwrap();
+            for row in 0..ROWS {
+                growing.write_all(prompt_row(&format!("row {row}")).as_bytes()).unwrap();
+                thread::sleep(Duration::from_millis(5));
+            }
+            done.store(true, Ordering::Relaxed);
+        });
+
+        store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
+        let events = store.load_redacted_events(&key, ReadCutoff::Live).unwrap();
+        let texts: Vec<&str> = events.iter().map(|event| event.text.as_str()).collect();
+        let expected: Vec<String> = (0..ROWS).map(|row| format!("row {row}")).collect();
+        assert_eq!(texts, expected);
+    }
+
+    #[test]
+    fn a_rebuild_that_fails_keeps_the_old_archive_and_runs_again() {
+        let tmp = TempDir::new().unwrap();
+        let (store, key) = ingested(&tmp, "session", &prompt_row("hello"));
+        let record = store.get_session(&key).unwrap().unwrap();
+        Connection::open(store.session_db_path(&record.db_file))
+            .unwrap()
+            .execute("UPDATE ingest_meta SET redactor_version = redactor_version - 1", [])
+            .unwrap();
+
+        // A directory opens like a file and fails when it is read, after the old archive is dropped.
+        store.ingest_session(&key, tmp.path(), &FixedClock(100)).unwrap_err();
+        assert!(
+            store.load_meter_inputs(&key).unwrap().is_some(),
+            "the old archive is gone"
+        );
+
+        let rebuilt = store
+            .ingest_session(&key, &record.transcript_path, &FixedClock(100))
+            .unwrap();
+        assert_eq!(rebuilt.state, IngestState::RotatedOrTruncated);
+        assert_eq!(rebuilt.new_events, 1);
+    }
+
+    #[test]
+    fn a_rebuilt_archive_keeps_nothing_of_the_old_one_on_disk() {
+        let tmp = TempDir::new().unwrap();
+        let transcript = tmp.path().join("agy.jsonl");
+        let row = |step: u32, path: &str| {
+            format!(
+                "{{\"step_index\":{step},\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{{\"name\":\"read_file\",\"args\":{{\"Path\":\"{path}\"}}}}]}}\n"
+            )
+        };
+        let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
+        let key = SessionKey::Agy {
+            conversation_id: "conv-1".into(),
+        };
+        let archive_mentions = |path: &str| {
+            let record = store.get_session(&key).unwrap().unwrap();
+            let db = store.session_db_path(&record.db_file);
+            let wal = PathBuf::from(format!("{}-wal", db.display()));
+            [db, wal].iter().any(|file| {
+                let bytes = if file.exists() {
+                    fs::read(file).unwrap()
+                } else {
+                    Vec::new()
+                };
+                String::from_utf8_lossy(&bytes).contains(path)
+            })
+        };
+
+        let before: String = (0..500).map(|step| row(step, "/old/path")).collect();
+        fs::write(&transcript, before).unwrap();
+        store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
+        assert!(archive_mentions("/old/path"));
+
+        // Leave text in free pages too, as SQLite does when it merges index segments.
+        let record = store.get_session(&key).unwrap().unwrap();
+        Connection::open(store.session_db_path(&record.db_file))
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE merged AS SELECT replace(effect_json, '/old/path', '/freed/path') AS text FROM events;
+                 DROP TABLE merged;",
+            )
+            .unwrap();
+        assert!(archive_mentions("/freed/path"));
+
+        fs::write(&transcript, row(0, "/new/path")).unwrap();
+        let rebuilt = store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
+        assert_eq!(rebuilt.state, IngestState::RotatedOrTruncated);
+        assert!(archive_mentions("/new/path"));
+        assert!(!archive_mentions("/old/path"));
+        assert!(!archive_mentions("/freed/path"));
+    }
+
+    #[test]
+    fn an_archive_from_an_older_redactor_is_rebuilt() {
+        let tmp = TempDir::new().unwrap();
+        let (store, key) = ingested(&tmp, "session", &prompt_row("hello"));
+        let record = store.get_session(&key).unwrap().unwrap();
+        Connection::open(store.session_db_path(&record.db_file))
+            .unwrap()
+            .execute("UPDATE ingest_meta SET redactor_version = redactor_version - 1", [])
+            .unwrap();
+
+        let rebuilt = store
+            .ingest_session(&key, &record.transcript_path, &FixedClock(100))
+            .unwrap();
+        assert_eq!(rebuilt.new_events, 1);
+    }
+
+    #[test]
+    fn a_long_transcript_is_read_again_when_its_earlier_rows_change() {
+        let session = |middle: &str, last: &str| -> String {
+            [&"first".repeat(200), middle, &last.repeat(200)]
+                .map(prompt_row)
+                .concat()
+        };
+        let tmp = TempDir::new().unwrap();
+        let (store, key) = ingested(&tmp, "session", &session("draft one", "last"));
+        let transcript = store.get_session(&key).unwrap().unwrap().transcript_path;
+        let ingest = || store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
+
+        fs::write(&transcript, session("draft one", "best")).unwrap();
+        assert_eq!(ingest().state, IngestState::Forked);
+
+        let replacement = tmp.path().join("replacement.jsonl");
+        fs::write(&replacement, session("draft two", "best")).unwrap();
+        fs::rename(&replacement, &transcript).unwrap();
+        assert_eq!(ingest().state, IngestState::RotatedOrTruncated);
+    }
+
+    #[test]
+    fn a_row_without_text_is_an_event_only_when_it_has_other_content() {
+        let tmp = TempDir::new().unwrap();
+        let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
+        let ingest = |key: &SessionKey, row: serde_json::Value| {
+            let transcript = tmp.path().join("session.jsonl");
+            fs::write(&transcript, format!("{row}\n")).unwrap();
+            store.ingest_session(key, &transcript, &FixedClock(100)).unwrap()
+        };
+
+        let codex = SessionKey::Codex { thread_id: "t1".into() };
+        let count = json!({"type": "event_msg", "payload": {"type": "token_count", "info": {
+            "total_token_usage": {"input_tokens": 9}, "last_token_usage": {"input_tokens": 9}}}});
+        assert_eq!(ingest(&codex, count).indexed_through, None);
+        assert_eq!(store.load_meter_inputs(&codex).unwrap().unwrap().usage.turns, 1);
+
+        let claude = SessionKey::Claude {
+            session_id: "s1".into(),
+            agent_id: None,
+        };
+        let image = json!({"type": "user", "message": {"role": "user", "content": [
+            {"type": "image", "source": {"media_type": "image/png"}}]}});
+        assert_eq!(ingest(&claude, image).indexed_through, Some(EventSeq(1)));
+    }
+
+    #[test]
+    fn a_result_settles_every_effect_of_its_call() {
+        let tmp = TempDir::new().unwrap();
+        let transcript = tmp.path().join("claude.jsonl");
+        let rows = [("t1", "a", false), ("t2", "b", true)].map(|(id, name, is_error)| {
+            let command = format!("cd /repo && echo x > {name}1.rs && echo x > {name}2.rs");
+            format!(
+                "{}\n{}\n",
+                json!({"type": "assistant", "message": {"content": [
+                    {"type": "tool_use", "id": id, "name": "Bash", "input": {"command": command}}]}}),
+                json!({"type": "user", "message": {"content": [
+                    {"type": "tool_result", "tool_use_id": id, "content": "", "is_error": is_error}]}}),
+            )
+        });
+        fs::write(&transcript, rows.concat()).unwrap();
+        let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
+        let key = SessionKey::Claude {
+            session_id: "s-shell".into(),
+            agent_id: None,
+        };
+        store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
+
+        let trail = store.artifact_trail(&key, ReadCutoff::Live).unwrap();
+        let lines: Vec<String> = trail.entries.iter().map(ToolEffect::render_line).collect();
+        assert_eq!(
+            lines,
+            [
+                "exec (Confirmed) cd /repo && echo x > a1.rs && echo x > a2.rs",
+                "edit (Confirmed) /repo/a1.rs",
+                "edit (Confirmed) /repo/a2.rs",
+                "exec (Attempted) cd /repo && echo x > b1.rs && echo x > b2.rs",
+                "edit (Attempted) /repo/b1.rs",
+                "edit (Attempted) /repo/b2.rs",
+            ]
+        );
+    }
+}

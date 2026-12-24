@@ -7,7 +7,7 @@ allow-unwrap-in-tests = true
 disallowed-methods = [
     { path = "std::time::SystemTime::now", reason = "take a `Clock`" },
     { path = "std::time::SystemTime::elapsed", reason = "it reads the time; take a `Clock`" },
-    { path = "rusqlite::Connection::open", reason = "use `ArchiveStore::open_conn`, which hides the file from other users and waits for locks" },
+    { path = "rusqlite::Connection::open", reason = "use `ctxctl-store`'s `open_conn`, which hides the file from other users and waits for locks" },
     { path = "rusqlite::Connection::transaction", reason = "it locks at the first write, so what it read before can be out of date; use `transaction_with_behavior(Immediate)`" },
     { path = "rusqlite::Connection::unchecked_transaction", reason = "it locks at the first write, as `transaction` does; use `transaction_with_behavior(Immediate)`" },
     { path = "std::env::args", reason = "`ctxctl-app` reads the environment; take the value as an argument" },

@@ -77,7 +77,7 @@ With [mise](https://mise.jdx.dev/) (prebuilt release binaries for macOS and Linu
 
 ```toml
 # ~/.config/mise/config.toml
-"github:sddamico/ctxctl" = "0.1.13"
+"github:sddamico/ctxctl" = "0.1.14"
 ```
 
 Or from source with Cargo:

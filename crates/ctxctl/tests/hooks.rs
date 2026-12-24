@@ -8,7 +8,7 @@ use std::io::{BufRead, ErrorKind, Write};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-use serde_json::json;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const CLAUDE: [&str; 2] = ["claude", "post-tool-batch"];
@@ -62,13 +62,13 @@ fn a_hook_reports_input_it_cannot_use_and_lets_the_harness_carry_on() {
             json!({"session_id": "s1", "transcript_path": "/none/s1.jsonl"}),
             "tool_use_id",
         ),
-        (CODEX, json!({"transcript_path": null}), "session_id"),
+        (CODEX, json!({"session_id": "t1"}), "transcript_path"),
         (AGY, json!({"conversationId": "c1"}), "invocationNum"),
         (AGY, json!({"invocationNum": 0}), "conversationId"),
         (
             AGY,
             json!({"invocationNum": 0, "conversationId": "c1"}),
-            "transcriptPath",
+            "artifactDirectoryPath",
         ),
     ] {
         let stderr = complaint(tmp.path(), hook, input.to_string().as_bytes());
@@ -106,6 +106,105 @@ fn an_mcp_server_indexes_nothing_until_a_tool_is_called() {
     }
 }
 
+/// The result of one tool call to a server started with `flags`.
+fn tool_result(state_dir: &Path, flags: &[&str], params: &Value) -> Value {
+    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params});
+    let args = [&["mcp"], flags].concat();
+    let out = ctxctl(state_dir, &args, format!("{call}\n").as_bytes());
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    reply.get("result").cloned().unwrap()
+}
+
+#[test]
+fn a_call_that_no_harness_identifies_is_refused_without_blaming_one() {
+    let tmp = TempDir::new().unwrap();
+    for meta in [
+        json!(null),
+        json!({}),
+        json!({"sessionId": "s1"}),
+        json!({"threadId": ""}),
+    ] {
+        let result = tool_result(
+            tmp.path(),
+            &[],
+            &json!({"name": "context_inspect", "arguments": {}, "_meta": meta}),
+        );
+        assert_eq!(result["isError"], true, "{meta}");
+        assert_eq!(
+            result["content"][0]["text"], "session binding failed: missing session binding metadata",
+            "{meta}"
+        );
+    }
+}
+
+/// `xtask compare` passes these flags to released binaries, so their names and meaning can't change.
+#[test]
+fn a_server_can_be_pinned_to_one_session_up_to_a_cutoff() {
+    let tmp = TempDir::new().unwrap();
+    let transcript = tmp.path().join("t.jsonl");
+    let prompts = ["the port is 5150", "the port is 48213"]
+        .map(|text| json!({"type": "user", "message": {"role": "user", "content": text}}).to_string() + "\n");
+    fs::write(&transcript, prompts.concat()).unwrap();
+    let search = json!({"name": "context_search", "arguments": {"query": "the port is", "mode": "literal"}});
+    let pin = [
+        "--eval-session",
+        "claude:s1",
+        "--eval-transcript",
+        transcript.to_str().unwrap(),
+    ];
+
+    for (cutoff, hits) in [(&["--eval-cutoff", "1"][..], 1), (&["--eval-cutoff", "2"], 2), (&[], 2)] {
+        let result = tool_result(tmp.path(), &[&pin, cutoff].concat(), &search);
+        let found: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(found["hits"].as_array().unwrap().len(), hits, "{cutoff:?}");
+    }
+    for half in [
+        &pin[..2],
+        &pin[2..],
+        &["--eval-cutoff", "1"],
+        &["--eval-session", "nonsense"],
+    ] {
+        assert!(
+            !ctxctl(tmp.path(), &[&["mcp"], half].concat(), b"").status.success(),
+            "{half:?}"
+        );
+    }
+    let help = ctxctl(tmp.path(), &["mcp", "--help"], b"").stdout;
+    assert!(!String::from_utf8(help).unwrap().contains("--eval"));
+}
+
+/// Each harness shows a different amount of a result, and a replay can put one's session in front of another.
+#[test]
+fn a_pinned_session_s_trail_fits_what_its_reader_shows() {
+    let tmp = TempDir::new().unwrap();
+    let transcript = tmp.path().join("t.jsonl");
+    let calls: Vec<Value> = (0..200)
+        .map(|n| {
+            json!({"type": "tool_use", "id": format!("c{n}"), "name": "Edit",
+                "input": {"file_path": format!("/repo/crates/some-crate/src/module/file_{n}.rs")}})
+        })
+        .collect();
+    let row = json!({"type": "assistant", "message": {"role": "assistant", "content": calls}});
+    fs::write(&transcript, format!("{row}\n")).unwrap();
+    let trail = json!({"name": "context_inspect", "arguments": {"detail": "trail"}});
+    let pin = [
+        "--eval-session",
+        "claude:s1",
+        "--eval-transcript",
+        transcript.to_str().unwrap(),
+    ];
+    let size = |reader: &[&str]| {
+        let result = tool_result(tmp.path(), &[&pin, reader].concat(), &trail);
+        result["content"][0]["text"].as_str().unwrap().len()
+    };
+
+    let claude = size(&[]);
+    assert!(claude > 10_240, "{claude}");
+    assert_eq!(size(&["--eval-reader", "claude"]), claude);
+    assert!(size(&["--eval-reader", "agy"]) <= 10_240);
+}
+
 /// The plugin and the binary update separately, and exit code 2 would block every prompt.
 #[test]
 fn a_hook_event_from_a_newer_plugin_does_not_block_the_harness() {
@@ -140,12 +239,15 @@ fn an_archive_that_will_not_open_fails_a_command_but_not_a_hook() {
 fn a_hook_that_runs_before_the_transcript_exists_has_nothing_to_report() {
     let tmp = TempDir::new().unwrap();
     let transcript = tmp.path().join("s1.jsonl");
+    let rollout = tmp.path().join("rollout-01a2a64c-1165-72c3-bb37-9a739ee1177b.jsonl");
     for (hook, input) in [
         (CLAUDE, json!({"session_id": "s1", "transcript_path": transcript})),
-        (CODEX, json!({"session_id": "t1", "transcript_path": transcript})),
+        (CODEX, json!({"session_id": "t1", "transcript_path": rollout})),
+        // Codex writes no transcript for `codex exec --ephemeral`.
+        (CODEX, json!({"session_id": "t1", "transcript_path": null})),
         (
             AGY,
-            json!({"conversationId": "c1", "invocationNum": 0, "transcriptPath": transcript}),
+            json!({"conversationId": "c1", "invocationNum": 0, "artifactDirectoryPath": tmp.path()}),
         ),
     ] {
         assert_eq!(complaint(tmp.path(), hook, input.to_string().as_bytes()), "");

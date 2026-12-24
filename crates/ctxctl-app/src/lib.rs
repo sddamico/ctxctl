@@ -9,23 +9,22 @@
 pub mod config;
 mod context_limits;
 pub mod git;
+mod session;
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ctxctl_domain::{
-    ArtifactTrail, Clock, EventSeq, Harness, InspectDetail, InspectReport, MeterSnapshot, ModelCatalog,
-    PostCompactContext, ReadCutoff, ReadPage, SearchHit, SearchQuery, SessionBindingError, SessionKey,
-    WorkspaceSnapshot,
+    ArtifactTrail, Clock, EventSeq, InspectDetail, InspectReport, MeterSnapshot, ModelCatalog, PostCompactContext,
+    Provenance, ReadPage, SearchHit, SearchMode, SearchQuery, SessionBindingError, WorkspaceSnapshot,
 };
 use ctxctl_store::{ArchiveStore, IngestOutcome, SessionRecord, StoreError};
-use serde_json::Value;
 use thiserror::Error;
 
 pub use config::AppConfig;
 pub use context_limits::{CodexConfig, CompactAt, ConfigFile, ContextLimits};
+pub use session::{BoundSession, CallIdentity, HookIdentity, PinnedSession};
 
 #[derive(Debug, Error)]
 pub enum AppError {
@@ -49,23 +48,26 @@ impl Clock for SystemClock {
     }
 }
 
-/// The session that a Claude Code hook fired in, and its transcript.
-///
-/// A subagent's hooks give its `agent_id` but the main session's `transcript_path`. The subagent's own
-/// transcript may not exist yet, and that is never a reason to read the main session's instead.
-pub fn claude_hook_session(session_id: &str, agent_id: Option<&str>, main_transcript: &Path) -> (SessionKey, PathBuf) {
-    let agent_id = agent_id.filter(|id| !id.is_empty());
-    let transcript = match agent_id {
-        Some(id) => main_transcript
-            .with_extension("")
-            .join(format!("subagents/agent-{id}.jsonl")),
-        None => main_transcript.to_path_buf(),
-    };
-    let key = SessionKey::Claude {
-        session_id: session_id.to_string(),
-        agent_id: agent_id.map(str::to_string),
-    };
-    (key, transcript)
+/// What `context_inspect` was asked for. The backend fills in what the caller leaves out.
+#[derive(Clone, Copy, Debug)]
+pub struct InspectRequest {
+    pub detail: InspectDetail,
+    pub limit: Option<usize>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SearchRequest {
+    pub query: String,
+    pub mode: SearchMode,
+    pub provenance: Option<Vec<Provenance>>,
+    pub limit: Option<usize>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReadRequest {
+    pub event_seq: EventSeq,
+    pub cursor: Option<String>,
+    pub max_chars: Option<usize>,
 }
 
 pub struct CtxApp {
@@ -90,150 +92,69 @@ impl CtxApp {
         &self.config
     }
 
-    /// Record a Claude Code `PreToolUse` binding so `ctxctl mcp` can join on `_meta["claudecode/toolUseId"]`.
-    pub fn bind_claude_tool_call(
-        &self,
-        tool_use_id: &str,
-        key: &SessionKey,
-        transcript_path: &Path,
-    ) -> Result<(), AppError> {
-        self.store
-            .record_call_binding(tool_use_id, key, transcript_path, self.clock.as_ref())?;
-        Ok(())
+    pub fn ingest(&self, session: &BoundSession) -> Result<IngestOutcome, AppError> {
+        Ok(self
+            .store
+            .ingest_session(session.key(), session.transcript_path(), self.clock.as_ref())?)
     }
 
-    /// Per-call MCP session resolution strictly from harness `_meta` (zero `cwd`/recency/env fallbacks).
-    pub fn resolve_mcp_call(&self, meta: Option<&Value>) -> Result<(SessionKey, PathBuf), AppError> {
-        let Some(obj) = meta.and_then(Value::as_object) else {
-            return Err(AppError::Binding(SessionBindingError::MissingMetadata(Harness::Claude)));
-        };
-
-        // 1. Codex: `_meta["threadId"]` directly (verified live on codex 0.178.0).
-        if let Some(thread_id) = obj.get("threadId").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            let key = SessionKey::Codex {
-                thread_id: thread_id.to_string(),
-            };
-            let path = self.resolve_codex_transcript(&key, thread_id)?;
-            return Ok((key, path));
-        }
-
-        // 2. Antigravity (`agy`): `_meta["antigravity.google/conversation_id"]` + `artifacts_dir` (verified live on agy 1.5.32).
-        if let Some(conv_id) = obj
-            .get("antigravity.google/conversation_id")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
-            let key = SessionKey::Agy {
-                conversation_id: conv_id.to_string(),
-            };
-            let base = obj
-                .get("antigravity.google/artifacts_dir")
-                .and_then(Value::as_str)
-                .map(PathBuf::from)
-                .unwrap_or_else(|| self.config.agy_data_dir.join("brain").join(conv_id));
-            let full = base.join(".system_generated/logs/transcript_full.jsonl");
-            let compact = base.join(".system_generated/logs/transcript.jsonl");
-            let path = if full.exists() {
-                full
-            } else if compact.exists() {
-                compact
-            } else {
-                return Err(AppError::TranscriptNotFound(key.canonical_id()));
-            };
-            return Ok((key, path));
-        }
-
-        // 3. Claude Code: `_meta["claudecode/toolUseId"]` joined against `PreToolUse` binding (verified live on claude 2.1.348).
-        if let Some(tool_use_id) = obj
-            .get("claudecode/toolUseId")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
-            let binding = self
-                .store
-                .lookup_call_binding(tool_use_id)?
-                .ok_or_else(|| AppError::Binding(SessionBindingError::UnregisteredToolCall(tool_use_id.to_string())))?;
-            return Ok((binding.session_key, binding.transcript_path));
-        }
-
-        Err(AppError::Binding(SessionBindingError::MissingMetadata(Harness::Claude)))
-    }
-
-    fn resolve_codex_transcript(&self, key: &SessionKey, thread_id: &str) -> Result<PathBuf, AppError> {
-        if let Some(rec) = self.store.get_session(key)?
-            && rec.transcript_path.exists()
-        {
-            return Ok(rec.transcript_path);
-        }
-        let sessions_root = self.config.codex_home.join("sessions");
-        if let Some(found) = find_file_containing(&sessions_root, thread_id, "jsonl") {
-            return Ok(found);
-        }
-        Err(AppError::TranscriptNotFound(key.canonical_id()))
-    }
-
-    pub fn ingest(&self, key: &SessionKey, transcript_path: &Path) -> Result<IngestOutcome, AppError> {
-        Ok(self.store.ingest_session(key, transcript_path, self.clock.as_ref())?)
-    }
-
-    pub fn inspect(
-        &self,
-        key: &SessionKey,
-        transcript_path: &Path,
-        detail: InspectDetail,
-        limit: Option<usize>,
-        cutoff: ReadCutoff,
-    ) -> Result<InspectReport, AppError> {
-        self.store.ingest_session(key, transcript_path, self.clock.as_ref())?;
-        let lim = limit.unwrap_or(self.config.limits.default_inspect_limit);
-        let mut report = self.store.inspect(key, detail, lim, cutoff, &self.catalog)?;
+    pub fn inspect(&self, session: &BoundSession, request: InspectRequest) -> Result<InspectReport, AppError> {
+        self.ingest(session)?;
+        let key = session.key();
+        let lim = request.limit.unwrap_or(self.config.limits.default_inspect_limit);
+        let mut report = self
+            .store
+            .inspect(key, request.detail, lim, session.cutoff(), &self.catalog)?;
         let limits = &self.config.context_limits;
         report.context_window = limits.window(key.harness(), report.context_window);
         report.compaction_limit = limits.compaction(key.harness(), report.model.as_deref(), report.context_window);
         Ok(report)
     }
 
-    pub fn search(
-        &self,
-        key: &SessionKey,
-        transcript_path: &Path,
-        query: &SearchQuery,
-    ) -> Result<Vec<SearchHit>, AppError> {
-        self.store.ingest_session(key, transcript_path, self.clock.as_ref())?;
-        Ok(self.store.search(key, query, self.config.limits)?)
+    pub fn search(&self, session: &BoundSession, request: SearchRequest) -> Result<Vec<SearchHit>, AppError> {
+        self.ingest(session)?;
+        let limits = self.config.limits;
+        let query = SearchQuery {
+            query: request.query,
+            mode: request.mode,
+            provenance: request.provenance,
+            limit: request.limit.unwrap_or(limits.default_search_limit),
+            cutoff: session.cutoff(),
+        };
+        Ok(self.store.search(session.key(), &query, limits)?)
     }
 
-    pub fn read(
-        &self,
-        key: &SessionKey,
-        transcript_path: &Path,
-        seq: EventSeq,
-        cursor: Option<&str>,
-        max_chars: Option<usize>,
-        cutoff: ReadCutoff,
-    ) -> Result<ReadPage, AppError> {
-        self.store.ingest_session(key, transcript_path, self.clock.as_ref())?;
-        let lim = max_chars.unwrap_or(self.config.limits.default_read_max_chars);
-        Ok(self.store.read_event(key, seq, cursor, lim, cutoff)?)
+    pub fn read(&self, session: &BoundSession, request: &ReadRequest) -> Result<ReadPage, AppError> {
+        self.ingest(session)?;
+        let max_chars = request.max_chars.unwrap_or(self.config.limits.default_read_max_chars);
+        Ok(self.store.read_event(
+            session.key(),
+            request.event_seq,
+            request.cursor.as_deref(),
+            max_chars,
+            session.cutoff(),
+        )?)
     }
 
-    pub fn capture_workspace_snapshot(&self, key: &SessionKey, cwd: &Path) -> Result<WorkspaceSnapshot, AppError> {
+    pub fn capture_workspace_snapshot(
+        &self,
+        session: &BoundSession,
+        cwd: &Path,
+    ) -> Result<WorkspaceSnapshot, AppError> {
         let snap = git::observe_workspace(cwd);
-        self.store.record_workspace_snapshot(key, &snap, self.clock.as_ref())?;
+        self.store
+            .record_workspace_snapshot(session.key(), &snap, self.clock.as_ref())?;
         Ok(snap)
     }
 
     /// The session's meter, at most once per turn: two hooks can fire for the same one.
-    pub fn meter_for_new_turn(
-        &self,
-        key: &SessionKey,
-        transcript_path: &Path,
-    ) -> Result<Option<MeterSnapshot>, AppError> {
+    pub fn meter_for_new_turn(&self, session: &BoundSession) -> Result<Option<MeterSnapshot>, AppError> {
         // A harness can run a session's first hooks before it writes the transcript.
-        if !transcript_path.exists() {
+        if !session.transcript_path().exists() {
             return Ok(None);
         }
-        self.store.ingest_session(key, transcript_path, self.clock.as_ref())?;
+        self.ingest(session)?;
+        let key = session.key();
         let Some(inputs) = self.store.load_meter_inputs(key)? else {
             return Ok(None);
         };
@@ -264,21 +185,20 @@ impl CtxApp {
     /// What the session did, and the state of the checkout it worked in.
     pub fn post_compact_context(
         &self,
-        key: &SessionKey,
-        transcript_path: &Path,
+        session: &BoundSession,
         cwd: Option<&Path>,
     ) -> Result<PostCompactContext, AppError> {
-        if transcript_path.exists() {
+        if session.transcript_path().exists() {
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "what the archive already holds is still worth handing back"
             )]
-            let _ = self.store.ingest_session(key, transcript_path, self.clock.as_ref());
+            let _ = self.ingest(session);
         }
-        let trail = self.store.artifact_trail(key, ReadCutoff::Live)?;
+        let trail = self.artifact_trail(session)?;
         let workspace = match cwd {
-            Some(dir) => Some(self.capture_workspace_snapshot(key, dir)?),
-            None => self.store.latest_workspace_snapshot(key)?,
+            Some(dir) => Some(self.capture_workspace_snapshot(session, dir)?),
+            None => self.store.latest_workspace_snapshot(session.key())?,
         };
         Ok(PostCompactContext { trail, workspace })
     }
@@ -299,42 +219,17 @@ impl CtxApp {
         Ok(self.store.purge_all()?)
     }
 
-    pub fn artifact_trail(&self, key: &SessionKey, cutoff: ReadCutoff) -> Result<ArtifactTrail, AppError> {
-        Ok(self.store.artifact_trail(key, cutoff)?)
+    pub fn artifact_trail(&self, session: &BoundSession) -> Result<ArtifactTrail, AppError> {
+        Ok(self.store.artifact_trail(session.key(), session.cutoff())?)
     }
-}
-
-fn find_file_containing(root: &Path, needle: &str, ext: &str) -> Option<PathBuf> {
-    if !root.exists() {
-        return None;
-    }
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.extension().and_then(|e| e.to_str()) == Some(ext)
-                && path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.contains(needle))
-            {
-                return Some(path);
-            }
-        }
-    }
-    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ctxctl_domain::{EffectStatus, PolicyLimits, SearchMode, ToolEffect};
+    use ctxctl_domain::{EffectStatus, PolicyLimits, ToolEffect};
     use serde_json::json;
+    use std::fs;
     use std::process::Command;
     use tempfile::TempDir;
 
@@ -345,7 +240,7 @@ mod tests {
         }
     }
 
-    fn make_app(tmp: &TempDir, now: u64) -> CtxApp {
+    pub(crate) fn make_app(tmp: &TempDir, now: u64) -> CtxApp {
         let cfg = AppConfig {
             state_dir: tmp.path().join("state"),
             claude_config_dir: tmp.path().join("claude"),
@@ -358,6 +253,15 @@ mod tests {
             limits: PolicyLimits::default(),
         };
         CtxApp::open(cfg, Arc::new(FixedClock(now))).unwrap()
+    }
+
+    fn claude_session(session_id: &str, transcript: &Path) -> BoundSession {
+        let identity = HookIdentity::Claude {
+            session_id: session_id.into(),
+            agent_id: None,
+            main_transcript: transcript.into(),
+        };
+        identity.bind().unwrap()
     }
 
     #[test]
@@ -377,189 +281,15 @@ mod tests {
                 }
             });
             fs::write(&path, format!("{turn}\n")).unwrap();
-            let key = SessionKey::Claude {
-                session_id: model.into(),
-                agent_id: None,
+            let session = claude_session(model, &path);
+            let meter = app.meter_for_new_turn(&session).unwrap().unwrap();
+            let summary = InspectRequest {
+                detail: InspectDetail::Summary,
+                limit: None,
             };
-            let meter = app.meter_for_new_turn(&key, &path).unwrap().unwrap();
-            let report = app
-                .inspect(&key, &path, InspectDetail::Summary, None, ReadCutoff::Live)
-                .unwrap();
+            let report = app.inspect(&session, summary).unwrap();
             assert_eq!(report.context_window, Some(window));
             assert_eq!(meter.context_window, Some(window));
-        }
-    }
-
-    #[test]
-    fn every_hook_in_a_claude_subagent_leads_to_the_transcript_it_names_when_it_stops() {
-        let hooks: Vec<Value> = include_str!("../../../tests/fixtures/claude_subagent_hooks.jsonl")
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        // Only `SubagentStop`, which ctxctl doesn't register, says where the subagent's transcript is.
-        let own = hooks
-            .iter()
-            .find_map(|hook| hook["agent_transcript_path"].as_str())
-            .unwrap();
-        for hook in &hooks {
-            let (_, transcript) = claude_hook_session(
-                hook["session_id"].as_str().unwrap(),
-                hook["agent_id"].as_str(),
-                Path::new(hook["transcript_path"].as_str().unwrap()),
-            );
-            assert_eq!(transcript, Path::new(own), "{}", hook["hook_event_name"]);
-        }
-    }
-
-    #[test]
-    fn interleaved_mcp_calls_across_harnesses_and_teammates_stay_strictly_isolated() {
-        let tmp = TempDir::new().unwrap();
-        let app = make_app(&tmp, 1_700_000_000);
-
-        // 1. Two Claude sessions (parent + in-process teammate) sharing one cwd.
-        let cc_parent = tmp.path().join("cc_parent.jsonl");
-        let cc_mate = tmp.path().join("cc_mate.jsonl");
-        fs::write(
-            &cc_parent,
-            "{\"type\":\"user\",\"origin\":{\"kind\":\"human\"},\"message\":{\"role\":\"user\",\"content\":\"parent secret alpha\"}}\n",
-        )
-        .unwrap();
-        fs::write(
-            &cc_mate,
-            "{\"type\":\"user\",\"origin\":{\"kind\":\"human\"},\"message\":{\"role\":\"user\",\"content\":\"teammate secret beta\"}}\n",
-        )
-        .unwrap();
-        for (tool_use_id, agent_id, transcript) in [
-            ("toolu_parent", None, &cc_parent),
-            ("toolu_mate", Some("agent-2"), &cc_mate),
-        ] {
-            let key = SessionKey::Claude {
-                session_id: "s1".into(),
-                agent_id: agent_id.map(str::to_string),
-            };
-            app.bind_claude_tool_call(tool_use_id, &key, transcript).unwrap();
-        }
-
-        // 2. Codex thread discovered under codex_home/sessions.
-        let cx_dir = tmp.path().join("codex/sessions/2026/12/16");
-        fs::create_dir_all(&cx_dir).unwrap();
-        let cx_file = cx_dir.join("rollout-2026-12-16-thread-abc.jsonl");
-        fs::write(&cx_file, include_str!("../../../tests/fixtures/codex_sample.jsonl")).unwrap();
-
-        // 3. Agy conversation resolved from artifacts_dir.
-        let agy_logs = tmp.path().join("agy/brain/conv-xyz/.system_generated/logs");
-        fs::create_dir_all(&agy_logs).unwrap();
-        fs::write(
-            agy_logs.join("transcript_full.jsonl"),
-            include_str!("../../../tests/fixtures/agy_sample.jsonl"),
-        )
-        .unwrap();
-
-        // Interleave resolves on the single CtxApp instance.
-        let (k_p, p_p) = app
-            .resolve_mcp_call(Some(&json!({"claudecode/toolUseId": "toolu_parent"})))
-            .unwrap();
-        let (k_m, p_m) = app
-            .resolve_mcp_call(Some(&json!({"claudecode/toolUseId": "toolu_mate"})))
-            .unwrap();
-        let (k_cx, p_cx) = app.resolve_mcp_call(Some(&json!({"threadId": "thread-abc"}))).unwrap();
-        let (k_agy, p_agy) = app
-            .resolve_mcp_call(Some(&json!({
-                "antigravity.google/conversation_id": "conv-xyz",
-                "antigravity.google/artifacts_dir": tmp.path().join("agy/brain/conv-xyz")
-            })))
-            .unwrap();
-
-        // Parent sees alpha, never beta.
-        let p_hits = app
-            .search(
-                &k_p,
-                &p_p,
-                &SearchQuery {
-                    query: "beta".into(),
-                    mode: SearchMode::Literal,
-                    provenance: None,
-                    limit: 5,
-                    cutoff: ReadCutoff::Live,
-                },
-            )
-            .unwrap();
-        assert!(p_hits.is_empty());
-
-        let m_hits = app
-            .search(
-                &k_m,
-                &p_m,
-                &SearchQuery {
-                    query: "beta".into(),
-                    mode: SearchMode::Literal,
-                    provenance: None,
-                    limit: 5,
-                    cutoff: ReadCutoff::Live,
-                },
-            )
-            .unwrap();
-        assert_eq!(m_hits.len(), 1);
-
-        let cx_hits = app
-            .search(
-                &k_cx,
-                &p_cx,
-                &SearchQuery {
-                    query: "src/client.rs".into(),
-                    mode: SearchMode::Literal,
-                    provenance: None,
-                    limit: 5,
-                    cutoff: ReadCutoff::Live,
-                },
-            )
-            .unwrap();
-        assert!(!cx_hits.is_empty());
-
-        let agy_hits = app
-            .search(
-                &k_agy,
-                &p_agy,
-                &SearchQuery {
-                    query: "panic paths".into(),
-                    mode: SearchMode::Literal,
-                    provenance: None,
-                    limit: 5,
-                    cutoff: ReadCutoff::Live,
-                },
-            )
-            .unwrap();
-        assert!(!agy_hits.is_empty());
-
-        // Missing metadata fails closed — never falls back to cwd.
-        let err = app.resolve_mcp_call(Some(&json!({}))).unwrap_err();
-        assert!(matches!(
-            err,
-            AppError::Binding(SessionBindingError::MissingMetadata(_))
-        ));
-    }
-
-    #[test]
-    fn a_codex_call_reads_only_the_rollout_of_its_own_thread() {
-        let tmp = TempDir::new().unwrap();
-        let app = make_app(&tmp, 1_700_000_000);
-        let day = tmp.path().join("codex/sessions/2026/12/16");
-        fs::create_dir_all(&day).unwrap();
-        for name in [
-            "rollout-thread-a.jsonl",
-            "rollout-thread-b.jsonl",
-            "rollout-thread-c.jsonl.zst",
-        ] {
-            fs::write(day.join(name), "").unwrap();
-        }
-        let resolve = |thread_id: &str| app.resolve_mcp_call(Some(&json!({"threadId": thread_id})));
-
-        for thread_id in ["thread-a", "thread-b"] {
-            let (_, rollout) = resolve(thread_id).unwrap();
-            assert_eq!(rollout, day.join(format!("rollout-{thread_id}.jsonl")));
-        }
-        for thread_id in ["thread-c", "thread-d"] {
-            assert!(matches!(resolve(thread_id), Err(AppError::TranscriptNotFound(_))));
         }
     }
 
@@ -594,21 +324,14 @@ mod tests {
         )
         .unwrap();
 
-        let k1 = SessionKey::Claude {
-            session_id: "s1".into(),
-            agent_id: None,
-        };
-        let k2 = SessionKey::Claude {
-            session_id: "s2".into(),
-            agent_id: None,
-        };
-        app.ingest(&k1, &t1).unwrap();
-        app.ingest(&k2, &t2).unwrap();
-        let snap = app.capture_workspace_snapshot(&k1, &repo).unwrap();
+        let [s1, s2] = [("s1", &t1), ("s2", &t2)].map(|(id, transcript)| claude_session(id, transcript));
+        app.ingest(&s1).unwrap();
+        app.ingest(&s2).unwrap();
+        let snap = app.capture_workspace_snapshot(&s1, &repo).unwrap();
         assert!(matches!(snap, WorkspaceSnapshot::Dirty { .. }));
 
-        let trail1 = app.artifact_trail(&k1, ReadCutoff::Live).unwrap();
-        let trail2 = app.artifact_trail(&k2, ReadCutoff::Live).unwrap();
+        let trail1 = app.artifact_trail(&s1).unwrap();
+        let trail2 = app.artifact_trail(&s2).unwrap();
         assert_eq!(
             trail1.entries,
             vec![ToolEffect::Edit {
@@ -631,16 +354,13 @@ mod tests {
         let app = make_app(&tmp, 1_700_000_120);
         let transcript = tmp.path().join("claude.jsonl");
         fs::write(&transcript, include_str!("../../../tests/fixtures/claude_sample.jsonl")).unwrap();
-        let key = SessionKey::Claude {
-            session_id: "s-meter".into(),
-            agent_id: None,
-        };
+        let session = claude_session("s-meter", &transcript);
 
-        let first = app.meter_for_new_turn(&key, &transcript).unwrap();
+        let first = app.meter_for_new_turn(&session).unwrap();
         assert_eq!(first.map(|meter| meter.turn), Some(1));
 
         // Second call on the same turn (e.g. concurrent hook) is suppressed.
-        let second = app.meter_for_new_turn(&key, &transcript).unwrap();
+        let second = app.meter_for_new_turn(&session).unwrap();
         assert!(second.is_none());
     }
 }

@@ -113,7 +113,7 @@ fn probe_driver(harness: Harness) -> &'static dyn ProbeDriver {
     }
 }
 
-fn eval_mcp_args(window: &ReplayWindow) -> [String; 7] {
+fn eval_mcp_args(window: &ReplayWindow, reader: Harness) -> [String; 9] {
     [
         "mcp".to_string(),
         "--eval-session".to_string(),
@@ -122,6 +122,8 @@ fn eval_mcp_args(window: &ReplayWindow) -> [String; 7] {
         window.transcript_path.to_string_lossy().into_owned(),
         "--eval-cutoff".to_string(),
         window.cutoff_seq.0.to_string(),
+        "--eval-reader".to_string(),
+        reader.as_str().to_string(),
     ]
 }
 
@@ -209,7 +211,7 @@ impl ProbeDriver for ClaudeDriver {
                 "mcpServers": {
                     "ctxctl": {
                         "command": input.ctxctl_bin,
-                        "args": eval_mcp_args(input.window),
+                        "args": eval_mcp_args(input.window, Harness::Claude),
                         "alwaysLoad": true,
                         "env": {
                             "CTXCTL_STATE_DIR": input.eval_state_dir
@@ -295,7 +297,8 @@ impl ProbeDriver for CodexDriver {
 
         if input.arm.uses_lookup() {
             let bin_toml = serde_json::to_string(&input.ctxctl_bin.to_string_lossy()).map_err(|e| e.to_string())?;
-            let args_toml = serde_json::to_string(&eval_mcp_args(input.window)).map_err(|e| e.to_string())?;
+            let args_toml =
+                serde_json::to_string(&eval_mcp_args(input.window, Harness::Codex)).map_err(|e| e.to_string())?;
             let state_toml =
                 serde_json::to_string(&input.eval_state_dir.to_string_lossy()).map_err(|e| e.to_string())?;
             cmd.args([
@@ -342,7 +345,7 @@ impl ProbeDriver for AgyDriver {
                 "mcpServers": {
                     "archive": {
                         "command": input.ctxctl_bin,
-                        "args": eval_mcp_args(input.window),
+                        "args": eval_mcp_args(input.window, Harness::Agy),
                         "env": {
                             "CTXCTL_STATE_DIR": input.eval_state_dir
                         }

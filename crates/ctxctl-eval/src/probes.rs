@@ -420,7 +420,7 @@ fn extract_distinctive_terms(text: &str, max_terms: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ctxctl_app::{AppConfig, ContextLimits, CtxApp};
+    use ctxctl_app::{AppConfig, ContextLimits, CtxApp, PinnedSession};
     use std::fs;
     use std::sync::Arc;
     use tempfile::TempDir;
@@ -498,9 +498,13 @@ mod tests {
             limits: PolicyLimits::default(),
         };
         let app = CtxApp::open(config, Arc::new(ZeroClock)).unwrap();
-        let context = app
-            .post_compact_context(&candidate.session_key, &before_cutoff, None)
-            .unwrap();
+        let pinned = PinnedSession {
+            key: candidate.session_key.clone(),
+            transcript_path: before_cutoff,
+            cutoff: ReadCutoff::Live,
+            reader: None,
+        };
+        let context = app.post_compact_context(&pinned.bind(), None).unwrap();
         assert!(!context.trail.entries.is_empty());
         assert_eq!(
             window.stage1_injection,

@@ -8,7 +8,7 @@ use std::process::{self, ExitCode};
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
-use ctxctl_app::{AppConfig, CtxApp, SystemClock};
+use ctxctl_app::{AppConfig, CtxApp, PinnedSession, SystemClock};
 use ctxctl_domain::{EventSeq, Harness, ReadCutoff, SessionKey};
 
 #[derive(Parser)]
@@ -22,15 +22,8 @@ struct Cli {
 enum Command {
     /// Run the stdio MCP server (boots without ingesting so alwaysLoad never blocks startup).
     Mcp {
-        /// Lock this MCP instance to one frozen session for Tier 1 replay evaluation.
-        #[arg(long, requires_all = ["eval_transcript", "eval_cutoff"])]
-        eval_session: Option<String>,
-        /// Transcript path paired with --eval-session.
-        #[arg(long, requires_all = ["eval_session", "eval_cutoff"])]
-        eval_transcript: Option<PathBuf>,
-        /// Strict upper-bound EventSeq cutoff enforced on every retrieval call.
-        #[arg(long, requires_all = ["eval_session", "eval_transcript"])]
-        eval_cutoff: Option<u64>,
+        #[command(flatten)]
+        pin: Option<PinArgs>,
     },
     /// Lifecycle hook entrypoints for Claude Code, Codex, and Antigravity.
     Hook {
@@ -57,6 +50,37 @@ enum Command {
         #[arg(value_enum)]
         harness: HarnessArg,
     },
+}
+
+/// Pins the server to one session, so that `ctxctl-eval` and `xtask compare` can replay it. `compare`
+/// passes the first three to released binaries, so their names and meaning can't change.
+#[derive(clap::Args)]
+struct PinArgs {
+    /// The session's canonical ID. Clap would require it of a server that isn't pinned too, but once any
+    /// of these flags is given it reports the ones that are missing.
+    #[arg(long, hide = true, required = false)]
+    eval_session: SessionKey,
+    #[arg(long, hide = true, required = false)]
+    eval_transcript: PathBuf,
+    /// The last event that any call may see. Without it, all of them.
+    #[arg(long, hide = true)]
+    eval_cutoff: Option<u64>,
+    /// The harness that reads the results, when it isn't the session's own.
+    #[arg(long, hide = true)]
+    eval_reader: Option<HarnessArg>,
+}
+
+impl From<PinArgs> for PinnedSession {
+    fn from(args: PinArgs) -> Self {
+        Self {
+            key: args.eval_session,
+            transcript_path: args.eval_transcript,
+            cutoff: args
+                .eval_cutoff
+                .map_or(ReadCutoff::Live, |seq| ReadCutoff::At(EventSeq(seq))),
+            reader: args.eval_reader.map(Harness::from),
+        }
+    }
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -100,20 +124,11 @@ fn run(command: Command) -> Result<(), String> {
     let app = CtxApp::open(AppConfig::from_env(), Arc::new(SystemClock))
         .map_err(|e| format!("could not open the archive: {e}"));
     match command {
-        Command::Mcp {
-            eval_session,
-            eval_transcript,
-            eval_cutoff,
-        } => {
-            let lock = match (eval_session, eval_transcript, eval_cutoff) {
-                (Some(cid), Some(tpath), Some(seq)) => Some(mcp::EvalLock {
-                    session_key: parse_canonical_session_key(&cid)?,
-                    transcript_path: tpath,
-                    cutoff: ReadCutoff::At(EventSeq(seq)),
-                }),
-                _ => None,
-            };
-            mcp::run_stdio(&app?, lock.as_ref()).map_err(|e| e.to_string())
+        Command::Mcp { pin } => {
+            let binding = pin.map_or(mcp::Binding::PerCall, |args| {
+                mcp::Binding::Pinned(PinnedSession::from(args).bind())
+            });
+            mcp::run_stdio(&app?, &binding).map_err(|e| e.to_string())
         }
         Command::Hook { harness } => {
             hooks::run_hook(app, harness);
@@ -191,44 +206,4 @@ fn run_purge(app: &CtxApp, session: Option<String>, older_than: Option<u32>, all
         return Ok(());
     }
     Err("specify --session <id>, --older-than <days>, or --all".into())
-}
-
-fn parse_canonical_session_key(cid: &str) -> Result<SessionKey, String> {
-    let mut parts = cid.splitn(3, ':');
-    match (parts.next(), parts.next(), parts.next()) {
-        (Some("claude"), Some(sid), agent) => Ok(SessionKey::Claude {
-            session_id: sid.to_string(),
-            agent_id: agent.filter(|a| !a.is_empty()).map(str::to_string),
-        }),
-        (Some("codex"), Some(tid), None) => Ok(SessionKey::Codex {
-            thread_id: tid.to_string(),
-        }),
-        (Some("agy"), Some(cid), None) => Ok(SessionKey::Agy {
-            conversation_id: cid.to_string(),
-        }),
-        _ => Err(format!("invalid canonical session key `{cid}`")),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_canonical_id_names_the_session_it_came_from() {
-        let claude = |agent_id: Option<&str>| SessionKey::Claude {
-            session_id: "s1".into(),
-            agent_id: agent_id.map(str::to_string),
-        };
-        for key in [
-            claude(None),
-            claude(Some("agent-2")),
-            SessionKey::Codex { thread_id: "t1".into() },
-            SessionKey::Agy {
-                conversation_id: "c1".into(),
-            },
-        ] {
-            assert_eq!(parse_canonical_session_key(&key.canonical_id()), Ok(key));
-        }
-    }
 }

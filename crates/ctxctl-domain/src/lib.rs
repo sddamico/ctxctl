@@ -8,6 +8,9 @@ pub mod archive;
 pub mod redaction;
 pub mod usage;
 
+use std::path::PathBuf;
+use std::str::FromStr;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -72,6 +75,32 @@ impl SessionKey {
             },
             SessionKey::Codex { thread_id } => format!("codex:{thread_id}"),
             SessionKey::Agy { conversation_id } => format!("agy:{conversation_id}"),
+        }
+    }
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("invalid canonical session key `{0}`")]
+pub struct InvalidSessionKey(String);
+
+/// Reads a `canonical_id` back.
+impl FromStr for SessionKey {
+    type Err = InvalidSessionKey;
+
+    fn from_str(canonical_id: &str) -> Result<Self, Self::Err> {
+        let mut parts = canonical_id.splitn(3, ':');
+        match (parts.next(), parts.next(), parts.next()) {
+            (Some("claude"), Some(session_id), agent_id) => Ok(Self::Claude {
+                session_id: session_id.into(),
+                agent_id: agent_id.filter(|id| !id.is_empty()).map(str::to_string),
+            }),
+            (Some("codex"), Some(thread_id), None) => Ok(Self::Codex {
+                thread_id: thread_id.into(),
+            }),
+            (Some("agy"), Some(conversation_id), None) => Ok(Self::Agy {
+                conversation_id: conversation_id.into(),
+            }),
+            _ => Err(InvalidSessionKey(canonical_id.into())),
         }
     }
 }
@@ -432,12 +461,12 @@ pub trait Clock: Send + Sync {
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SessionBindingError {
-    #[error("missing session binding metadata for harness {0:?}")]
-    MissingMetadata(Harness),
+    #[error("missing session binding metadata")]
+    MissingMetadata,
     #[error("unregistered tool_use_id `{0}` in call binding registry")]
     UnregisteredToolCall(String),
-    #[error("ambiguous session binding")]
-    Ambiguous,
+    #[error("no thread ID in the rollout's name `{}`", .0.display())]
+    UnnamedRollout(PathBuf),
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -455,6 +484,24 @@ pub enum ReadError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_canonical_id_names_the_session_it_came_from() {
+        let claude = |agent_id: Option<&str>| SessionKey::Claude {
+            session_id: "s1".into(),
+            agent_id: agent_id.map(str::to_string),
+        };
+        for key in [
+            claude(None),
+            claude(Some("agent-2")),
+            SessionKey::Codex { thread_id: "t1".into() },
+            SessionKey::Agy {
+                conversation_id: "c1".into(),
+            },
+        ] {
+            assert_eq!(key.canonical_id().parse(), Ok(key));
+        }
+    }
 
     #[test]
     fn artifact_trail_fold_preserves_session_effects_only() {

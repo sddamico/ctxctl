@@ -6,6 +6,10 @@
 
 **Session**: one live conversation stream in a harness, identified by a `SessionKey` (`(session_id, optional agent_id)` on Claude Code, `thread_id` on Codex, `conversation_id` on Antigravity `agy`). Subagents are distinct sessions, each with its own transcript and archive database.
 
+**Bound Session**: a `SessionKey` with the transcript that is that session's own, a `ReadCutoff`, and the harness that reads the results. `ctxctl-app` makes one from what a harness says about a tool call (`CallIdentity`) or a hook (`HookIdentity`), and an archive is read only through one.
+
+**Pinned Session**: a session named when `ctxctl mcp` starts, which then answers every call from it. Only `ctxctl-eval` and `xtask compare` pin one.
+
 **Source Event**: an immutable, ordered record (`EventSeq(u64)`) parsed from a harness transcript carrying `Provenance`, `EventPayload`, and optional normalized `ToolEffect`s.
 
 **Provenance**: where a `SourceEvent` came from — `Human`, `Assistant`, `ToolResult`, `System`, `Reminder`, `HookInjected`, `CompactSummary`, `Checkpoint`, `Peer`, or `Unattributed`. Only an explicit human origin (`origin.kind: "human"` on Claude Code, or `promptSource: "sdk"` or `"typed"` on a row with no origin; `user.text` in `content_item_kinds` on Codex) becomes `Human`, and only `Human` is quoted as a user instruction. `Peer` is a message from another agent, and `Unattributed` is a row that doesn't say where it came from.

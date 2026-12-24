@@ -56,7 +56,8 @@ Review has to catch the rest: wording or untyped JSON in the backend, and a rule
 
 - **Keep `ctxctl-domain` pure**: no SQLite, filesystem, env var, system clock, HTTP or harness dependencies. Pass `Clock`, `ModelCatalog` and `PolicyLimits` in
 - **No dependency cycles**: harness tool schemas stop in `ctxctl-transcript`; hook I/O lives in `ctxctl`
-- **Bind per call, never per process**: one MCP process can serve several sessions. Every `tools/call` resolves its `SessionKey` from the harness's `_meta` and returns `SessionBindingError` on a miss. Never fall back to `cwd`, recency or inherited env
+- **Bind per call, never per process**: one MCP process can serve several sessions. Every `tools/call` resolves its session from the harness's `_meta` and returns `SessionBindingError` on a miss. Never fall back to `cwd`, recency or inherited env
+- **One place pairs a session with its transcript**: `ctxctl-app`'s `session.rs` turns what a harness says about a call or hook into a `BoundSession`, and every use case that reads an archive takes one. Indexing another session's transcript replaces the archive, so nothing else may make the pair
 - **One redacted text path**: raw transcript text never leaves `ctxctl-store`. Indexing, literal matching, previews, reads and quotes all use `RedactedText`, and the trail stores `ToolEffect::redacted`
 - **No second copy of transcripts**: the FTS5 indexes are contentless. Reads go back to the source transcript and redact again
 - **Never merge `ArtifactTrail` with `WorkspaceSnapshot`**: several sessions can share a checkout, so git state can't be attributed to one of them
@@ -75,6 +76,7 @@ What fails when a rule is broken:
 | Rule | Check |
 |---|---|
 | `ctxctl-domain` is pure, no cycles | `layers`; the crate's `clippy.toml` |
+| One place pairs a session with its transcript | `BoundSession`'s fields are private to `session.rs` |
 | Bind per call | clippy denies env vars and the working directory to code without an `#[expect]`; `interleaved_mcp_calls_across_harnesses_and_teammates_stay_strictly_isolated` |
 | One redacted text path | only a `Redactor` can make a `RedactedText`; clippy denies `parse_line` in `ctxctl-app` and `ctxctl`; the planted-secret property tests |
 | No second copy | `the_archive_keeps_no_copy_of_what_was_said` |
@@ -118,12 +120,12 @@ Schemas and `_meta` keys come from live captures in [docs/phase0-verification.md
 
 - No harness reports the compaction limit in force. `ContextLimits` reads the settings files, and a flag such as `--autocompact` or `-c` can override them unseen, so always show where a limit was read
 - Claude Code writes an empty `tool_result` when an `Edit` or `Write` succeeds. It still confirms the effect
-- Claude Code's hooks in a subagent carry its `agent_id` but the main session's `transcript_path`. `claude_hook_session` finds the subagent's own transcript, `<session>/subagents/agent-<agent_id>.jsonl` beside the main one. The first hooks can run before that file exists, so report nothing rather than read the main session's
+- Claude Code's hooks in a subagent carry its `agent_id` but the main session's `transcript_path`. `HookIdentity::bind` finds the subagent's own transcript, `<session>/subagents/agent-<agent_id>.jsonl` beside the main one. The first hooks can run before that file exists, so report nothing rather than read the main session's
 - Codex starts MCP servers with an empty env; forward variables through `env_vars` in its plugin manifest
 - Codex runs its tools from inside a script, so a tool call doesn't say what ran. Take effects from the `CommandExecution` and `FileChange` items in `item_completed` events
 - Codex gives the text it injects (AGENTS.md, skills, goals, notices of an aborted turn) the `user` role. Only `content_item_kinds` on the row tells it from a prompt: `user.text` and `user.image` are the prompt, and `user.goal` isn't. A prompt that a program sends through `codex exec` has the same kinds as a typed one
 - Codex encrypts most messages between agents and most compaction summaries, so the archive holds only a message's header or the fact that it compacted
-- Codex hooks report the root session's `session_id`, so take the thread ID from the rollout filename
+- Codex hooks report the root session's `session_id`, so take the thread ID from the rollout filename. In a session that Codex doesn't save (`codex exec --ephemeral`), `transcript_path` is `null`
 - Claude Code writes one row per content block, and each repeats the whole message's ID and usage. Count a reply once, by its ID
 - Claude Code records a prompt sent while the model works only as a `queued_command` attachment, and one that waits for the turn to end only as a `user` row
 - `claude -p` gives its prompt no `origin`; `promptSource: "sdk"` marks it. As with `codex exec`, a prompt that a program sends this way is `Human` too

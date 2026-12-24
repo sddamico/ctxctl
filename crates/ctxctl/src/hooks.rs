@@ -4,10 +4,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
-use ctxctl_app::{CtxApp, claude_hook_session};
-use ctxctl_domain::SessionKey;
+use ctxctl_app::{BoundSession, CtxApp, HookIdentity};
 use ctxctl_render::{meter_line, post_compaction_message};
-use ctxctl_transcript::codex_thread_id;
 use serde_json::{Value, json};
 
 #[derive(Subcommand)]
@@ -72,38 +70,39 @@ fn handle_claude(app: &CtxApp, event: ClaudeHookEvent, input: &Value) -> Value {
         return json!({});
     };
     let agent_id = input.get("agent_id").and_then(Value::as_str);
-    let (key, transcript) = claude_hook_session(session_id, agent_id, Path::new(main_transcript));
+    let identity = HookIdentity::Claude {
+        session_id: session_id.to_string(),
+        agent_id: agent_id.map(str::to_string),
+        main_transcript: PathBuf::from(main_transcript),
+    };
+    let Some(session) = bound(identity) else {
+        return json!({});
+    };
     let cwd = input.get("cwd").and_then(Value::as_str).map(Path::new);
 
     match event {
         ClaudeHookEvent::PreToolUse => {
             if let Some(tool_use_id) = required(input, "tool_use_id", Value::as_str) {
-                succeeded(
-                    "bind the tool call",
-                    app.bind_claude_tool_call(tool_use_id, &key, &transcript),
-                );
+                succeeded("bind the tool call", app.bind_claude_tool_call(tool_use_id, &session));
             }
             json!({})
         }
-        ClaudeHookEvent::PostToolBatch => emit_claude_meter(app, "PostToolBatch", &key, &transcript),
-        ClaudeHookEvent::UserPromptSubmit => emit_claude_meter(app, "UserPromptSubmit", &key, &transcript),
+        ClaudeHookEvent::PostToolBatch => emit_claude_meter(app, "PostToolBatch", &session),
+        ClaudeHookEvent::UserPromptSubmit => emit_claude_meter(app, "UserPromptSubmit", &session),
         ClaudeHookEvent::PreCompact => {
-            succeeded("index the session", app.ingest(&key, &transcript));
+            succeeded("index the session", app.ingest(&session));
             if let Some(dir) = cwd {
-                succeeded("capture the workspace", app.capture_workspace_snapshot(&key, dir));
+                succeeded("capture the workspace", app.capture_workspace_snapshot(&session, dir));
             }
             json!({})
         }
         ClaudeHookEvent::SessionStart => {
             if let Some(dir) = cwd {
-                succeeded("capture the workspace", app.capture_workspace_snapshot(&key, dir));
+                succeeded("capture the workspace", app.capture_workspace_snapshot(&session, dir));
             }
             let source = input.get("source").and_then(Value::as_str).unwrap_or("");
             if (source == "compact" || source == "clear")
-                && let Some(context) = succeeded(
-                    "list the session's files",
-                    app.post_compact_context(&key, &transcript, cwd),
-                )
+                && let Some(context) = succeeded("list the session's files", app.post_compact_context(&session, cwd))
             {
                 return json!({
                     "hookSpecificOutput": {
@@ -117,8 +116,8 @@ fn handle_claude(app: &CtxApp, event: ClaudeHookEvent, input: &Value) -> Value {
     }
 }
 
-fn emit_claude_meter(app: &CtxApp, event_name: &str, key: &SessionKey, transcript_path: &Path) -> Value {
-    if let Some(Some(meter)) = succeeded("read the meter", app.meter_for_new_turn(key, transcript_path)) {
+fn emit_claude_meter(app: &CtxApp, event_name: &str, session: &BoundSession) -> Value {
+    if let Some(Some(meter)) = succeeded("read the meter", app.meter_for_new_turn(session)) {
         return json!({
             "hookSpecificOutput": {
                 "hookEventName": event_name,
@@ -130,24 +129,23 @@ fn emit_claude_meter(app: &CtxApp, event_name: &str, key: &SessionKey, transcrip
 }
 
 fn handle_codex(app: &CtxApp, event: CodexHookEvent, input: &Value) -> Value {
-    let transcript_path = input.get("transcript_path").and_then(Value::as_str).map(PathBuf::from);
-    let thread_id = transcript_path
-        .as_deref()
-        .and_then(codex_thread_id)
-        .or_else(|| input.get("thread_id").and_then(Value::as_str).map(str::to_string))
-        .or_else(|| required(input, "session_id", Value::as_str).map(str::to_string));
-    let cwd = input.get("cwd").and_then(Value::as_str).map(PathBuf::from);
-
-    let Some(tid) = thread_id else {
+    // Codex keeps no transcript of an ephemeral session.
+    if input.get("transcript_path").is_some_and(Value::is_null) {
+        return json!({});
+    }
+    let Some(session) = required(input, "transcript_path", Value::as_str)
+        .map(|rollout| HookIdentity::Codex {
+            rollout: PathBuf::from(rollout),
+        })
+        .and_then(bound)
+    else {
         return json!({});
     };
-    let key = SessionKey::Codex { thread_id: tid };
+    let cwd = input.get("cwd").and_then(Value::as_str).map(Path::new);
 
     match event {
         CodexHookEvent::UserPromptSubmit => {
-            if let Some(tpath) = transcript_path.as_deref()
-                && let Some(Some(meter)) = succeeded("read the meter", app.meter_for_new_turn(&key, tpath))
-            {
+            if let Some(Some(meter)) = succeeded("read the meter", app.meter_for_new_turn(&session)) {
                 return json!({
                     "hookSpecificOutput": {
                         "hookEventName": "UserPromptSubmit",
@@ -158,16 +156,12 @@ fn handle_codex(app: &CtxApp, event: CodexHookEvent, input: &Value) -> Value {
             json!({})
         }
         CodexHookEvent::SessionStart => {
-            if let Some(dir) = cwd.as_deref() {
-                succeeded("capture the workspace", app.capture_workspace_snapshot(&key, dir));
+            if let Some(dir) = cwd {
+                succeeded("capture the workspace", app.capture_workspace_snapshot(&session, dir));
             }
             let source = input.get("source").and_then(Value::as_str).unwrap_or("");
             if source == "compact"
-                && let Some(tpath) = transcript_path.as_deref()
-                && let Some(context) = succeeded(
-                    "list the session's files",
-                    app.post_compact_context(&key, tpath, cwd.as_deref()),
-                )
+                && let Some(context) = succeeded("list the session's files", app.post_compact_context(&session, cwd))
             {
                 return json!({
                     "hookSpecificOutput": {
@@ -195,24 +189,16 @@ fn handle_agy(app: &CtxApp, event: AgyHookEvent, input: &Value) -> Value {
             let Some(conv_id) = required(input, "conversationId", Value::as_str) else {
                 return json!({});
             };
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "`ctxctl-app` has no use case that finds a hook's transcript"
-            )]
-            let full_from_artifacts = input
-                .get("artifactDirectoryPath")
-                .and_then(Value::as_str)
-                .map(|dir| PathBuf::from(dir).join(".system_generated/logs/transcript_full.jsonl"))
-                .filter(|p| p.exists());
-            let Some(tpath) =
-                full_from_artifacts.or_else(|| required(input, "transcriptPath", Value::as_str).map(PathBuf::from))
-            else {
+            let Some(artifacts_dir) = required(input, "artifactDirectoryPath", Value::as_str) else {
                 return json!({});
             };
-            let key = SessionKey::Agy {
+            let identity = HookIdentity::Agy {
                 conversation_id: conv_id.to_string(),
+                artifacts_dir: PathBuf::from(artifacts_dir),
             };
-            if let Some(Some(meter)) = succeeded("read the meter", app.meter_for_new_turn(&key, &tpath)) {
+            if let Some(session) = bound(identity)
+                && let Some(Some(meter)) = succeeded("read the meter", app.meter_for_new_turn(&session))
+            {
                 return json!({
                     "injectSteps": [{
                         "systemMessage": { "systemMessage": meter_line(&meter) }
@@ -223,6 +209,10 @@ fn handle_agy(app: &CtxApp, event: AgyHookEvent, input: &Value) -> Value {
             json!({})
         }
     }
+}
+
+fn bound(identity: HookIdentity) -> Option<BoundSession> {
+    succeeded("tell which session this is", identity.bind())
 }
 
 /// A field that the harness always sends with this event.
@@ -248,8 +238,8 @@ fn succeeded<T>(action: &str, result: Result<T, impl Display>) -> Option<T> {
 )]
 mod tests {
     use super::*;
-    use ctxctl_app::AppConfig;
-    use ctxctl_domain::{Clock, PolicyLimits, ReadCutoff, SearchMode, SearchQuery};
+    use ctxctl_app::{AppConfig, CallIdentity, SearchRequest};
+    use ctxctl_domain::{Clock, PolicyLimits, SearchMode};
     use std::fs;
     use std::sync::Arc;
     use tempfile::TempDir;
@@ -271,38 +261,6 @@ mod tests {
             limits: PolicyLimits::default(),
         };
         CtxApp::open(cfg, Arc::new(FixedClock(1_700_000_000))).unwrap()
-    }
-
-    #[test]
-    fn a_claude_tool_call_binds_to_the_agent_that_made_it() {
-        let tmp = TempDir::new().unwrap();
-        let app = open_app(&tmp);
-        let main = tmp.path().join("s1.jsonl");
-        let sub = tmp.path().join("s1/subagents/agent-2.jsonl");
-        for (tool_use_id, agent_id, bound_agent, transcript) in [
-            ("toolu_main", None, None, &main),
-            ("toolu_blank", Some(""), None, &main),
-            ("toolu_sub", Some("2"), Some("2"), &sub),
-        ] {
-            handle_claude(
-                &app,
-                ClaudeHookEvent::PreToolUse,
-                &json!({
-                    "session_id": "s1",
-                    "agent_id": agent_id,
-                    "tool_use_id": tool_use_id,
-                    "transcript_path": main
-                }),
-            );
-            let bound = app
-                .resolve_mcp_call(Some(&json!({"claudecode/toolUseId": tool_use_id})))
-                .unwrap();
-            let key = SessionKey::Claude {
-                session_id: "s1".into(),
-                agent_id: bound_agent.map(str::to_string),
-            };
-            assert_eq!(bound, (key, transcript.clone()));
-        }
     }
 
     /// A prompt and a reply that reports `input_tokens`, as Claude Code records them.
@@ -333,15 +291,16 @@ mod tests {
         };
         let search = || {
             hook(ClaudeHookEvent::PreToolUse);
-            let (key, transcript) = app.resolve_mcp_call(Some(&json!({"claudecode/toolUseId": "toolu_1"})))?;
-            let query = SearchQuery {
+            let session = app.bind_call(CallIdentity::ClaudeToolUse {
+                tool_use_id: "toolu_1".into(),
+            })?;
+            let request = SearchRequest {
                 query: "the port is".into(),
                 mode: SearchMode::Literal,
                 provenance: None,
-                limit: 10,
-                cutoff: ReadCutoff::Live,
+                limit: None,
             };
-            app.search(&key, &transcript, &query)
+            app.search(&session, request)
         };
 
         // Claude Code can run a subagent's first hooks before it has written the subagent's transcript.
@@ -361,7 +320,10 @@ mod tests {
     fn only_a_session_that_lost_its_context_gets_its_files_back() {
         let tmp = TempDir::new().unwrap();
         let app = open_app(&tmp);
-        let transcript = tmp.path().join("session.jsonl");
+        // Codex takes the thread's ID from the end of the name.
+        let transcript = tmp
+            .path()
+            .join("rollout-2026-12-16T10-00-00-01a2a64c-1165-72c3-bb37-9a739ee1177b.jsonl");
         fs::write(&transcript, include_str!("../../../tests/fixtures/claude_sample.jsonl")).unwrap();
         let input = |source| json!({"session_id": "s1", "source": source, "transcript_path": transcript});
 

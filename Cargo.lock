@@ -182,7 +182,6 @@ dependencies = [
  "ctxctl-app",
  "ctxctl-domain",
  "ctxctl-render",
- "ctxctl-transcript",
  "serde",
  "serde_json",
  "tempfile",
@@ -195,6 +194,7 @@ version = "0.1.14"
 dependencies = [
  "ctxctl-domain",
  "ctxctl-store",
+ "ctxctl-transcript",
  "serde_json",
  "tempfile",
  "thiserror",

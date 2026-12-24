@@ -35,6 +35,7 @@ No fallback to `cwd`, recency, or process-level env is needed on any of the thre
 - **Messages between agents**: `agent_message` with `author`, `recipient` and `content`, which has an `input_text` header and often an `encrypted_content` payload. In all 242 local rows the author is another agent
 - **Compaction boundary**: `type: "compacted"` with `payload` carrying `window_number`, `window_id`, `previous_window_id`, `message`, `replacement_history`, `latest_token_usage_record`. `message` is empty when the summary is encrypted, as in 40 of 45 local rows
 - **Token accounting**: `type: "event_msg"`, `payload.type: "token_count"` with `payload.info.{last_token_usage, total_token_usage, model_context_window, last_usage_includes_reasoning}`; `input_tokens` already includes cached tokens
+- **No rollout**: `codex exec --ephemeral` saves none, and its hooks get `transcript_path: null`. Captured on 2026-12-23 with `codex` `0.179.0`
 
 ### Antigravity `agy` (`<artifacts_dir>/.system_generated/logs/transcript_full.jsonl`)
 - **Record types**: `USER_INPUT` (`source: "USER_EXPLICIT"`), `PLANNER_RESPONSE` (`source: "MODEL"`), `GENERIC` (`source: "MODEL"`), `SYSTEM_MESSAGE` (`source: "SYSTEM"`), keyed by monotonic `step_index`

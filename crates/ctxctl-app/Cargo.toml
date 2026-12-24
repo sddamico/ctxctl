@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 ctxctl-domain.workspace = true
 ctxctl-store.workspace = true
+ctxctl-transcript.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 toml.workspace = true

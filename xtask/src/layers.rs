@@ -132,7 +132,7 @@ const LAYERS: &[Layer] = &[
             "serde_json",
         ],
         tests_use: &["tempfile", "tiny_http"],
-        known_crossings: &["ctxctl-transcript"],
+        known_crossings: &[],
         denies: &[
             (Effect::Files, NO_IO),
             (Effect::Env, NO_IO),

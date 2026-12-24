@@ -151,37 +151,47 @@ const SOL_6_1: ModelSpec = spec(500_000, 2.0, 0.10, 2.50, 10.0);
 const TERRA_6_1: ModelSpec = spec(500_000, 1.0, 0.05, 1.25, 5.0);
 const LUNA_6: ModelSpec = spec(272_000, 0.10, 0.01, 0.125, 0.50);
 
-/// The first entry with a name the model ID contains wins, so a version precedes any prefix of it.
-/// A bare family name prices a version that isn't listed as the family's latest.
+/// The first entry that names the model wins. `*` stands for any version, which prices one that isn't
+/// listed as the family's latest. A name of one word is an alias that a harness takes in place of an ID.
 const HOSTED_MODELS: &[(&[&str], ModelSpec)] = &[
-    (&["fable-5-2", "mythos-5-2"], FABLE_5_2),
-    (&["fable-5-1", "mythos-5-1"], spec(1_000_000, 10.0, 0.25, 20.0, 50.0)),
-    (&["fable-5", "mythos-5"], spec(1_000_000, 10.0, 1.0, 20.0, 50.0)),
-    (&["fable"], FABLE_5_2),
-    (&["opus-5-5", "opus-5-6"], OPUS_5_5),
+    (&["claude-fable-5-2", "claude-mythos-5-2"], FABLE_5_2),
     (
-        &["opus-5", "opus-4-6", "opus-4-7", "opus-4-8"],
+        &["claude-fable-5-1", "claude-mythos-5-1"],
+        spec(1_000_000, 10.0, 0.25, 20.0, 50.0),
+    ),
+    (
+        &["claude-fable-5", "claude-mythos-5"],
+        spec(1_000_000, 10.0, 1.0, 20.0, 50.0),
+    ),
+    (&["claude-fable-*", "fable"], FABLE_5_2),
+    (
+        &["claude-opus-5", "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8"],
         spec(1_000_000, 5.0, 0.50, 10.0, 25.0),
     ),
-    (&["opus-4-5"], spec(200_000, 5.0, 0.50, 10.0, 25.0)),
-    (&["opus-4"], spec(200_000, 15.0, 1.50, 30.0, 75.0)),
-    (&["opus"], OPUS_5_5),
-    (&["sonnet-5-5", "sonnet-5-6"], SONNET_5_5),
-    (&["sonnet-5"], spec(1_000_000, 2.0, 0.20, 4.0, 10.0)),
-    (&["sonnet-4-6"], spec(1_000_000, 3.0, 0.30, 6.0, 15.0)),
-    (&["sonnet-4"], spec(200_000, 3.0, 0.30, 6.0, 15.0)),
-    (&["sonnet"], SONNET_5_5),
-    (&["haiku-4-5"], spec(200_000, 1.0, 0.10, 2.0, 5.0)),
-    (&["haiku"], HAIKU_5_5),
+    (&["claude-opus-4-5"], spec(200_000, 5.0, 0.50, 10.0, 25.0)),
+    (
+        &["claude-opus-4", "claude-opus-4-0", "claude-opus-4-1"],
+        spec(200_000, 15.0, 1.50, 30.0, 75.0),
+    ),
+    (&["claude-opus-*", "opus"], OPUS_5_5),
+    (&["claude-sonnet-5"], spec(1_000_000, 2.0, 0.20, 4.0, 10.0)),
+    (&["claude-sonnet-4-6"], spec(1_000_000, 3.0, 0.30, 6.0, 15.0)),
+    (
+        &["claude-sonnet-4", "claude-sonnet-4-0", "claude-sonnet-4-5"],
+        spec(200_000, 3.0, 0.30, 6.0, 15.0),
+    ),
+    (&["claude-sonnet-*", "sonnet"], SONNET_5_5),
+    (&["claude-haiku-4-5"], spec(200_000, 1.0, 0.10, 2.0, 5.0)),
+    (&["claude-haiku-*", "haiku"], HAIKU_5_5),
     (&["gpt-6-astra"], spec(272_000, 10.0, 1.0, 12.50, 50.0)),
-    (&["astra"], ASTRA_6_2),
+    (&["gpt-*-astra"], ASTRA_6_2),
     (&["gpt-6-sol"], spec(272_000, 2.0, 0.20, 2.50, 10.0)),
     (&["gpt-5.6-sol"], spec(272_000, 5.0, 0.50, 6.25, 30.0)),
-    (&["sol"], SOL_6_1),
+    (&["gpt-*-sol"], SOL_6_1),
     (&["gpt-5.6-terra"], spec(272_000, 2.0, 0.20, 2.50, 12.0)),
-    (&["terra"], TERRA_6_1),
+    (&["gpt-*-terra"], TERRA_6_1),
     (&["gpt-5.6-luna"], spec(272_000, 0.20, 0.02, 0.25, 1.20)),
-    (&["luna"], LUNA_6),
+    (&["gpt-*-luna"], LUNA_6),
     (&["gemini-4-carbon"], spec(1_048_576, 4.0, 0.20, 4.0, 20.0)),
     (&["gemini-4-neon"], spec(1_048_576, 3.0, 0.15, 3.0, 15.0)),
     (
@@ -196,13 +206,42 @@ const HOSTED_MODELS: &[(&[&str], ModelSpec)] = &[
 pub struct ModelCatalog;
 
 impl ModelCatalog {
+    /// `None` for a model that isn't hosted, such as a local one, even if its name contains a hosted one's.
     pub fn lookup(&self, model: &str) -> Option<ModelSpec> {
-        let m = model.to_ascii_lowercase();
+        let id = model.to_ascii_lowercase();
+        // A gateway puts the provider first: `anthropic/<id>`, `us.anthropic.<id>`.
+        let id = id.rsplit('/').next().unwrap_or_default();
+        let id = id.rsplit_once("anthropic.").map_or(id, |(_, id)| id);
+        // Claude Code adds `[1m]`.
+        let id = id.split('[').next().unwrap_or_default();
         let (_, spec) = HOSTED_MODELS
             .iter()
-            .find(|(names, _)| names.iter().any(|name| m.contains(name)))?;
+            .find(|(names, _)| names.iter().any(|name| is_named(id, name)))?;
         Some(*spec)
     }
+}
+
+/// Whether the ID is this name, or this name and more that isn't part of its version, such as a date or
+/// an effort level.
+fn is_named(id: &str, name: &str) -> bool {
+    if !name.contains('-') {
+        return id == name;
+    }
+    let mut id = id.split(['-', '.', '@']).peekable();
+    let has_name = name.split(['-', '.']).all(|part| match part {
+        "*" => {
+            let has_version = id.peek().is_some_and(|part| is_version(part));
+            while id.next_if(|part| is_version(part)).is_some() {}
+            has_version
+        }
+        _ => id.next() == Some(part),
+    });
+    has_name && !id.peek().is_some_and(|part| is_version(part))
+}
+
+/// A date has more digits.
+fn is_version(part: &str) -> bool {
+    matches!(part.len(), 1 | 2) && part.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// How full a session may get before its harness compacts it, as the user set it.
@@ -297,6 +336,15 @@ mod tests {
             ("claude-fable-5-2", 8.0, 1_000_000),
             ("gpt-6-astra", 10.0, 272_000),
             ("gpt-6.1-sol", 2.0, 500_000),
+            ("claude-opus-4-1-20250805", 15.0, 200_000),
+            ("claude-opus-5-6[1m]", 4.0, 1_000_000),
+            ("us.anthropic.claude-opus-4-5-20251101-v1:0", 5.0, 200_000),
+            ("anthropic/claude-sonnet-4.6", 3.0, 1_000_000),
+            ("claude-haiku-4-5@20251001", 1.0, 200_000),
+            ("opus", 4.0, 1_000_000),
+            // Not listed, so they take the price of the family's latest.
+            ("claude-opus-5-7", 4.0, 1_000_000),
+            ("gpt-7.2-sol", 2.0, 500_000),
         ] {
             let spec = ModelCatalog.lookup(model).unwrap();
             assert_eq!(
@@ -305,7 +353,24 @@ mod tests {
                 "{model}"
             );
         }
-        assert_eq!(ModelCatalog.lookup("gemini-pro-orchestrator"), None);
+    }
+
+    #[test]
+    fn a_model_that_only_resembles_a_hosted_one_is_unknown() {
+        for model in [
+            "gemini-pro-orchestrator",
+            "solar-10.7b",
+            "consolidated-8b",
+            "terrapin-7b",
+            "qwen-opus-distill",
+            "opus-distill-7b",
+            "claude-opus-distill-7b",
+            "claude-3-5-sonnet-20241022",
+            "local",
+            "",
+        ] {
+            assert_eq!(ModelCatalog.lookup(model), None, "{model}");
+        }
     }
 
     #[test]

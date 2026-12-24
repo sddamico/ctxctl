@@ -630,17 +630,25 @@ mod tests {
         };
         store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
 
+        use EffectStatus::{Attempted, Confirmed};
+        let exec = |summary: &str, status| ToolEffect::Exec {
+            summary: summary.into(),
+            status,
+        };
+        let edit = |path: &str, status| ToolEffect::Edit {
+            path: path.into(),
+            status,
+        };
         let trail = store.artifact_trail(&key, ReadCutoff::Live).unwrap();
-        let lines: Vec<String> = trail.entries.iter().map(ToolEffect::render_line).collect();
         assert_eq!(
-            lines,
+            trail.entries,
             [
-                "exec (Confirmed) cd /repo && echo x > a1.rs && echo x > a2.rs",
-                "edit (Confirmed) /repo/a1.rs",
-                "edit (Confirmed) /repo/a2.rs",
-                "exec (Attempted) cd /repo && echo x > b1.rs && echo x > b2.rs",
-                "edit (Attempted) /repo/b1.rs",
-                "edit (Attempted) /repo/b2.rs",
+                exec("cd /repo && echo x > a1.rs && echo x > a2.rs", Confirmed),
+                edit("/repo/a1.rs", Confirmed),
+                edit("/repo/a2.rs", Confirmed),
+                exec("cd /repo && echo x > b1.rs && echo x > b2.rs", Attempted),
+                edit("/repo/b1.rs", Attempted),
+                edit("/repo/b2.rs", Attempted),
             ]
         );
     }

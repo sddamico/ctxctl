@@ -5,6 +5,7 @@ members = [
     "crates/ctxctl-transcript",
     "crates/ctxctl-store",
     "crates/ctxctl-app",
+    "crates/ctxctl-render",
     "crates/ctxctl",
     "crates/ctxctl-eval",
     "xtask",
@@ -20,6 +21,7 @@ ctxctl-domain = { path = "crates/ctxctl-domain" }
 ctxctl-transcript = { path = "crates/ctxctl-transcript" }
 ctxctl-store = { path = "crates/ctxctl-store" }
 ctxctl-app = { path = "crates/ctxctl-app" }
+ctxctl-render = { path = "crates/ctxctl-render" }
 clap = { version = "4.6", features = ["derive", "wrap_help"] }
 proptest = { version = "1.12", default-features = false, features = ["attr-macro", "std"] }
 rusqlite = { version = "0.34", features = ["bundled"] }

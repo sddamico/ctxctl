@@ -22,7 +22,10 @@ ctxctl-transcript   ctxctl-store
   └──┬─┘
 ctxctl-app          Use cases (ingest, inspect, search, read, bind call, meter,
      ▲              post-compaction context), config and compaction limits
-  ┌──┴──────────┐
+     │
+     │       ctxctl-render   Pure. Typed results -> meter line, post-compaction message.
+     │            ▲          Depends only on ctxctl-domain
+  ┌──┴──────────┬─┘
 ctxctl       ctxctl-eval
 (MCP, hooks, (separate binary: replay evals,
  CLI, doctor) checkpoint builder, gates)
@@ -37,6 +40,7 @@ ctxctl       ctxctl-eval
 - **The frontend parses, calls and renders**: a CLI command, MCP tool or hook turns its input (argv, JSON-RPC, `_meta`, hook stdin) into a typed request, calls one `CtxApp` use case, and turns the result or error into text, JSON, a hook envelope or an exit code. It holds no rules and computes no figures
 - **The frontend does no I/O of its own**: no files, env vars, processes, network, SQLite or transcripts. It reads argv and stdin, writes stdout and stderr, and sets the exit code
 - **The backend takes and returns types**: a use case takes a typed request and returns a typed result or a sealed error, with one case per outcome the caller handles. It knows nothing of argv, JSON-RPC, hook envelopes, stdout, stderr or wording
+- **`ctxctl-render` words what a hook tells the model**: the meter line and the post-compaction message, from the typed results. It is pure and depends only on `ctxctl-domain`. The backend may not use it, and `ctxctl-eval` replays sessions with the same text as the hooks
 - **A use case owns its sequence**: when one event needs several steps (index, capture the workspace, list the trail), the backend runs them. A handler that calls two use cases is missing one
 - **`ctxctl-eval` and `xtask` never reach below `ctxctl-app`**: the one exception is `xtask compare`, which reads the SQLite files of two builds because the old build's schema can't be linked
 
@@ -44,7 +48,7 @@ Three checks enforce this. Code that broke a rule before its check existed is ma
 
 - **Dependencies**: `LAYERS` in `xtask/src/layers.rs` lists every package that each crate and its tests may use, and the crossings still to remove. A new crate or dependency fails `cargo test` until it has an entry
 - **I/O**: the same table says what each crate may not do. `cargo run -p xtask -- layers` turns that into the crate's `clippy.toml`, with every function in std that would do it, taken from the pinned toolchain. Run it after changing the table, the root `clippy.toml` or the toolchain. Existing uses have an `#[expect(clippy::disallowed_methods)]`
-- **Printing**: the backend crates deny `clippy::print_stdout` and `clippy::print_stderr`
+- **Printing**: the backend crates and `ctxctl-render` deny `clippy::print_stdout` and `clippy::print_stderr`
 
 Review has to catch the rest: wording or untyped JSON in the backend, and a rule or a second use case in a handler.
 

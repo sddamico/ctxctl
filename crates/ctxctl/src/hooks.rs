@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use clap::Subcommand;
 use ctxctl_app::{CtxApp, claude_hook_session};
 use ctxctl_domain::SessionKey;
+use ctxctl_render::{meter_line, post_compaction_message};
 use ctxctl_transcript::codex_thread_id;
 use serde_json::{Value, json};
 
@@ -99,15 +100,15 @@ fn handle_claude(app: &CtxApp, event: ClaudeHookEvent, input: &Value) -> Value {
             }
             let source = input.get("source").and_then(Value::as_str).unwrap_or("");
             if (source == "compact" || source == "clear")
-                && let Some(text) = succeeded(
+                && let Some(context) = succeeded(
                     "list the session's files",
-                    app.format_post_compact_context(&key, &transcript, cwd),
+                    app.post_compact_context(&key, &transcript, cwd),
                 )
             {
                 return json!({
                     "hookSpecificOutput": {
                         "hookEventName": "SessionStart",
-                        "additionalContext": text
+                        "additionalContext": post_compaction_message(&context, app.config().limits)
                     }
                 });
             }
@@ -117,11 +118,11 @@ fn handle_claude(app: &CtxApp, event: ClaudeHookEvent, input: &Value) -> Value {
 }
 
 fn emit_claude_meter(app: &CtxApp, event_name: &str, key: &SessionKey, transcript_path: &Path) -> Value {
-    if let Some(Some(line)) = succeeded("read the meter", app.emit_meter_if_new_turn(key, transcript_path)) {
+    if let Some(Some(meter)) = succeeded("read the meter", app.meter_for_new_turn(key, transcript_path)) {
         return json!({
             "hookSpecificOutput": {
                 "hookEventName": event_name,
-                "additionalContext": line
+                "additionalContext": meter_line(&meter)
             }
         });
     }
@@ -145,12 +146,12 @@ fn handle_codex(app: &CtxApp, event: CodexHookEvent, input: &Value) -> Value {
     match event {
         CodexHookEvent::UserPromptSubmit => {
             if let Some(tpath) = transcript_path.as_deref()
-                && let Some(Some(line)) = succeeded("read the meter", app.emit_meter_if_new_turn(&key, tpath))
+                && let Some(Some(meter)) = succeeded("read the meter", app.meter_for_new_turn(&key, tpath))
             {
                 return json!({
                     "hookSpecificOutput": {
                         "hookEventName": "UserPromptSubmit",
-                        "additionalContext": line
+                        "additionalContext": meter_line(&meter)
                     }
                 });
             }
@@ -163,15 +164,15 @@ fn handle_codex(app: &CtxApp, event: CodexHookEvent, input: &Value) -> Value {
             let source = input.get("source").and_then(Value::as_str).unwrap_or("");
             if source == "compact"
                 && let Some(tpath) = transcript_path.as_deref()
-                && let Some(text) = succeeded(
+                && let Some(context) = succeeded(
                     "list the session's files",
-                    app.format_post_compact_context(&key, tpath, cwd.as_deref()),
+                    app.post_compact_context(&key, tpath, cwd.as_deref()),
                 )
             {
                 return json!({
                     "hookSpecificOutput": {
                         "hookEventName": "SessionStart",
-                        "additionalContext": text
+                        "additionalContext": post_compaction_message(&context, app.config().limits)
                     }
                 });
             }
@@ -211,10 +212,10 @@ fn handle_agy(app: &CtxApp, event: AgyHookEvent, input: &Value) -> Value {
             let key = SessionKey::Agy {
                 conversation_id: conv_id.to_string(),
             };
-            if let Some(Some(line)) = succeeded("read the meter", app.emit_meter_if_new_turn(&key, &tpath)) {
+            if let Some(Some(meter)) = succeeded("read the meter", app.meter_for_new_turn(&key, &tpath)) {
                 return json!({
                     "injectSteps": [{
-                        "systemMessage": { "systemMessage": line }
+                        "systemMessage": { "systemMessage": meter_line(&meter) }
                     }],
                     "terminationBehavior": ""
                 });
@@ -381,6 +382,34 @@ mod tests {
             let answer = handle_codex(&app, CodexHookEvent::SessionStart, &input(source));
             assert_eq!(answer != json!({}), lost_context, "{source}");
         }
+    }
+
+    #[test]
+    fn a_long_session_s_files_fit_in_what_a_hook_may_print() {
+        let tmp = TempDir::new().unwrap();
+        let app = open_app(&tmp);
+        let transcript = tmp.path().join("s1.jsonl");
+        let rows = ["Edit", "Read"].map(|tool| {
+            let calls = (0..400).map(|n| {
+                json!({"type": "tool_use", "id": format!("{tool}{n}"), "name": tool,
+                    "input": {"file_path": format!("/repo/crates/some-crate/src/module/{tool}_{n}.rs")}})
+            });
+            let content: Vec<_> = calls.collect();
+            format!(
+                "{}\n",
+                json!({"type": "assistant", "message": {"role": "assistant", "content": content}})
+            )
+        });
+        fs::write(&transcript, rows.concat()).unwrap();
+        let input = json!({"session_id": "s1", "source": "compact", "transcript_path": transcript, "cwd": tmp.path()});
+        let answer = handle_claude(&app, ClaudeHookEvent::SessionStart, &input);
+        let message = answer["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+        assert!(
+            message.contains("Edit_399.rs") && message.contains("Read_399.rs"),
+            "{message}"
+        );
+        // Past this, Claude Code and Codex show the agent only a preview.
+        assert!(message.len() < 10_000, "{}", message.len());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use ctxctl_domain::{EffectStatus, EventPayload, Provenance, ReplyUsage, ToolEffect, UsageSnapshot};
+use ctxctl_domain::{EffectStatus, EventPayload, METER_PREFIX, Provenance, ReplyUsage, ToolEffect, UsageSnapshot};
 use serde_json::{Map, Value};
 
 use crate::shell::command_effects;
@@ -147,7 +147,7 @@ pub fn parse_agy_line(line: &str) -> Result<Option<ParsedEvent>, ParseError> {
             if content.is_empty() {
                 return Ok(None);
             }
-            let provenance = if content.trim_start().starts_with("[ctx] ") {
+            let provenance = if content.trim_start().starts_with(METER_PREFIX) {
                 Provenance::HookInjected
             } else {
                 Provenance::System

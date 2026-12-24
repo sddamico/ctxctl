@@ -16,7 +16,9 @@ pub use archive::{
     SearchQuery,
 };
 pub use redaction::{REDACTED_MARKER, REDACTOR_VERSION, RedactedText, Redactor};
-pub use usage::{CompactionLimit, MeterSnapshot, ModelCatalog, ModelSpec, ReplyUsage, SessionUsage, UsageSnapshot};
+pub use usage::{
+    CompactionLimit, METER_PREFIX, MeterSnapshot, ModelCatalog, ModelSpec, ReplyUsage, SessionUsage, UsageSnapshot,
+};
 
 /// Harness that owns a session transcript and lifecycle hooks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -190,15 +192,6 @@ impl ToolEffect {
     pub fn is_mutation(&self) -> bool {
         matches!(self, Self::Create { .. } | Self::Edit { .. })
     }
-
-    pub fn render_line(&self) -> String {
-        match self {
-            Self::Read { path, status } => format!("read ({status:?}) {path}"),
-            Self::Edit { path, status } => format!("edit ({status:?}) {path}"),
-            Self::Create { path, status } => format!("create ({status:?}) {path}"),
-            Self::Exec { summary, status } => format!("exec ({status:?}) {summary}"),
-        }
-    }
 }
 
 /// Counts of trail entries omitted when an `ArtifactTrail` is bounded for prompt or MCP output.
@@ -287,7 +280,7 @@ impl ArtifactTrail {
 
     /// Count the latest entries of a kind that fit in `budget`, and take their cost from it. The first
     /// that doesn't fit uses up the rest, so nothing less important takes its place.
-    fn count_fitting(
+    pub fn count_fitting(
         &self,
         budget: &mut usize,
         kind: fn(&ToolEffect) -> bool,
@@ -304,57 +297,6 @@ impl ArtifactTrail {
             })
             .count()
     }
-
-    /// Render as many of the latest file changes as fit in `max_bytes` alongside the latest reads and execs.
-    pub fn render_within(&self, max_bytes: usize, max_reads: usize, max_execs: usize) -> Vec<String> {
-        let line_bytes = |line: &str| line.len().saturating_add(1);
-        let without_mutations = self.render_lines(0, max_reads, max_execs);
-        let mut left = max_bytes.saturating_sub(without_mutations.iter().map(|l| line_bytes(l)).sum());
-        let fitting = self.count_fitting(&mut left, ToolEffect::is_mutation, |eff| {
-            line_bytes(&render_bullet(eff))
-        });
-        self.render_lines(fitting, max_reads, max_execs)
-    }
-
-    /// Canonical markdown bullet rendering shared by post-compaction injection and eval checkpoints.
-    pub fn render_lines(&self, max_mutations: usize, max_reads: usize, max_execs: usize) -> Vec<String> {
-        let (bounded, omitted) = self.bounded(max_mutations, max_reads, max_execs);
-        let mut lines = Vec::new();
-        let mut emitted_mut_note = false;
-        let mut emitted_read_note = false;
-
-        for eff in &bounded.entries {
-            if !eff.is_mutation() && !emitted_mut_note && omitted.mutations > 0 {
-                lines.push(format!(
-                    "- (+{} earlier edited/created files in archive)",
-                    omitted.mutations
-                ));
-                emitted_mut_note = true;
-            }
-            if matches!(eff, ToolEffect::Exec { .. }) && !emitted_read_note && omitted.reads > 0 {
-                lines.push(format!("- (+{} earlier read files in archive)", omitted.reads));
-                emitted_read_note = true;
-            }
-            lines.push(render_bullet(eff));
-        }
-        if !emitted_mut_note && omitted.mutations > 0 {
-            lines.push(format!(
-                "- (+{} earlier edited/created files in archive)",
-                omitted.mutations
-            ));
-        }
-        if !emitted_read_note && omitted.reads > 0 {
-            lines.push(format!("- (+{} earlier read files in archive)", omitted.reads));
-        }
-        if omitted.execs > 0 {
-            lines.push(format!("- (+{} earlier exec commands in archive)", omitted.execs));
-        }
-        lines
-    }
-}
-
-fn render_bullet(eff: &ToolEffect) -> String {
-    format!("- {}", eff.render_line())
 }
 
 fn same_effect_target(a: &ToolEffect, b: &ToolEffect) -> bool {
@@ -404,6 +346,13 @@ pub enum WorkspaceSnapshot {
     Unavailable {
         reason: String,
     },
+}
+
+/// What a session gets back after its harness compacts or clears it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostCompactContext {
+    pub trail: ArtifactTrail,
+    pub workspace: Option<WorkspaceSnapshot>,
 }
 
 /// Temporal ceiling enforced on every archive query so Tier 1 replay cannot read past `t_cut`.
@@ -610,41 +559,8 @@ mod tests {
             let (bounded, omitted) = trail.bounded(mutations, reads, execs);
             let left_out = trail.entries.len() - bounded.entries.len();
             assert_eq!(omitted.is_empty(), left_out == 0);
-
-            let lines = trail.render_lines(mutations, reads, execs);
-            let notes: Vec<usize> = lines
-                .iter()
-                .filter_map(|line| line.strip_prefix("- (+")?.split(' ').next()?.parse().ok())
-                .collect();
-            assert_eq!(lines.len() - notes.len(), bounded.entries.len());
-            assert_eq!(notes.iter().sum::<usize>(), left_out, "{lines:#?}");
-            assert!(!notes.contains(&0), "{lines:#?}");
+            assert_eq!(omitted.mutations + omitted.reads + omitted.execs, left_out);
         }
-    }
-
-    #[test]
-    fn a_byte_budget_drops_the_earliest_changes_first() {
-        let edit = |i: usize| ToolEffect::Edit {
-            path: format!("src/a/much/longer/path/than/the/reads/é{i:03}.rs"),
-            status: EffectStatus::Confirmed,
-        };
-        let read = |i: usize| ToolEffect::Read {
-            path: format!("{i}.md"),
-            status: EffectStatus::Confirmed,
-        };
-        let trail = ArtifactTrail::fold((0..100).map(edit).chain((0..10).map(read)));
-        let all = trail.render_lines(usize::MAX, 10, 5);
-        let bytes = |lines: &[String]| lines.iter().map(|l| l.len() + 1).sum::<usize>();
-
-        assert_eq!(trail.render_within(bytes(&all) + 100, 10, 5), all);
-
-        let budget = 1_000;
-        let lines = trail.render_within(budget, 10, 5);
-        assert!(bytes(&lines) <= budget);
-        assert!(lines.contains(&render_bullet(&edit(99))));
-        assert!(!lines.contains(&render_bullet(&edit(0))));
-        assert!(lines.contains(&render_bullet(&read(0))));
-        assert!(lines.iter().any(|l| l.contains("earlier edited/created files")));
     }
 
     #[test]

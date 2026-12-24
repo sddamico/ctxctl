@@ -45,12 +45,17 @@ impl UsageSnapshot {
         }
     }
 
-    pub fn cache_hit_percent(&self) -> Option<u64> {
-        let denom = self
-            .input_tokens
+    /// Everything sent to the model, cached or not.
+    pub fn total_input_tokens(&self) -> u64 {
+        self.input_tokens
             .saturating_add(self.cache_write_tokens)
-            .saturating_add(self.cache_read_tokens);
-        self.cache_read_tokens.saturating_mul(100).checked_div(denom)
+            .saturating_add(self.cache_read_tokens)
+    }
+
+    pub fn cache_hit_percent(&self) -> Option<u64> {
+        self.cache_read_tokens
+            .saturating_mul(100)
+            .checked_div(self.total_input_tokens())
     }
 
     pub fn add_cumulative(&mut self, turn: UsageSnapshot) {
@@ -209,7 +214,10 @@ pub struct CompactionLimit {
     pub set_in: String,
 }
 
-/// Pure telemetry data rendered at the hook/CLI edge into the 1-line factual meter.
+/// Starts every meter line. The parsers know the meter by it when a transcript records one.
+pub const METER_PREFIX: &str = "[ctx] ";
+
+/// What the meter states about a session, once per turn.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeterSnapshot {
     pub turn: u32,
@@ -223,47 +231,16 @@ pub struct MeterSnapshot {
 }
 
 impl MeterSnapshot {
-    pub fn render_line(&self) -> String {
-        let ctx = format_compact(self.context_tokens);
-        let measured_against = match &self.compaction_limit {
-            Some(limit) => Some((limit.tokens, format!("limit in {}", limit.set_in))),
-            None => self.context_window.map(|window| (window, "window".to_string())),
-        };
-        let used_percent = |full| self.context_tokens.saturating_mul(100).checked_div(full);
-        let ctx_part = match measured_against.and_then(|(full, name)| Some((full, used_percent(full)?, name))) {
-            Some((full, pct, name)) => format!("{ctx}/{} ({pct}% of {name})", format_compact(full)),
-            None => ctx,
-        };
-        let total_in = self
-            .cumulative
-            .input_tokens
-            .saturating_add(self.cumulative.cache_write_tokens)
-            .saturating_add(self.cumulative.cache_read_tokens);
-        let cache_part = match self.cumulative.cache_hit_percent() {
-            Some(pct) => format!(" (cache {pct}%)"),
-            None => String::new(),
-        };
-        let cost_part = match self.estimated_cost_usd {
-            Some(usd) => format!(" | ~${usd:.2} eq"),
-            None => String::new(),
-        };
-        let mins = self.elapsed_secs as f64 / 60.0;
-        format!(
-            "[ctx] turn {} (last) | {ctx_part} | in {}{cache_part} out {}{cost_part} | {mins:.1}m",
-            self.turn,
-            format_compact(total_in),
-            format_compact(self.cumulative.output_tokens),
-        )
+    /// The most tokens the session may hold: its compaction limit, or the window if that comes first.
+    pub fn capacity_tokens(&self) -> Option<u64> {
+        let limit = self.compaction_limit.as_ref().map(|limit| limit.tokens);
+        limit.or(self.context_window)
     }
-}
 
-fn format_compact(n: u64) -> String {
-    if n >= 1_000_000 {
-        format!("{:.1}M", n as f64 / 1_000_000.0)
-    } else if n >= 1_000 {
-        format!("{:.1}k", n as f64 / 1_000.0)
-    } else {
-        n.to_string()
+    pub fn used_percent(&self) -> Option<u64> {
+        self.context_tokens
+            .saturating_mul(100)
+            .checked_div(self.capacity_tokens()?)
     }
 }
 
@@ -355,49 +332,5 @@ mod tests {
         let usage = UsageSnapshot::from_claude(50, 150, 800, 9_000);
         assert_eq!(usage.cache_hit_percent(), Some(80));
         assert_eq!(UsageSnapshot::default().cache_hit_percent(), None);
-    }
-
-    #[test]
-    fn unknown_model_omits_percent_and_cost() {
-        let snap = MeterSnapshot {
-            turn: 3,
-            context_tokens: 12_500,
-            context_window: None,
-            compaction_limit: None,
-            cumulative: UsageSnapshot::from_claude(12_500, 0, 0, 500),
-            estimated_cost_usd: None,
-            elapsed_secs: 90,
-        };
-        let line = snap.render_line();
-        assert!(line.starts_with("[ctx] turn 3 (last) | 12.5k |"));
-        assert!(!line.contains("12.5k/"));
-        assert!(!line.contains('$'));
-    }
-
-    #[test]
-    fn the_meter_names_what_it_measures_against() {
-        let window = MeterSnapshot {
-            turn: 1,
-            context_tokens: 50_000,
-            context_window: Some(1_000_000),
-            compaction_limit: None,
-            cumulative: UsageSnapshot::default(),
-            estimated_cost_usd: None,
-            elapsed_secs: 0,
-        };
-        assert!(window.render_line().contains("| 50.0k/1.0M (5% of window) |"));
-
-        let limit = MeterSnapshot {
-            compaction_limit: Some(CompactionLimit {
-                tokens: 200_000,
-                set_in: "user config.toml".into(),
-            }),
-            ..window
-        };
-        let line = limit.render_line();
-        assert!(
-            line.contains("| 50.0k/200.0k (25% of limit in user config.toml) |"),
-            "{line}"
-        );
     }
 }

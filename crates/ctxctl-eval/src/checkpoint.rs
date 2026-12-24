@@ -1,4 +1,5 @@
 use ctxctl_domain::{ArtifactTrail, EventSeq, HumanQuote, RedactedText};
+use ctxctl_render::trail_lines;
 
 /// Below the 50,000 characters at which Claude Code saves a tool's result to a file.
 const MAX_CHARS: usize = 40_000;
@@ -30,7 +31,7 @@ pub fn build_checkpoint(input: &CheckpointInput) -> Result<String, CheckpointErr
 
     if !input.artifact_trail.entries.is_empty() {
         core.push_str("## Session Artifact Trail\n");
-        for line in input.artifact_trail.render_lines(60, 30, 10) {
+        for line in trail_lines(&input.artifact_trail, 60, 30, 10) {
             core.push_str(&line);
             core.push('\n');
         }

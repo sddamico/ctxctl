@@ -114,8 +114,23 @@ const LAYERS: &[Layer] = &[
         except: &[],
     },
     Layer {
+        name: "ctxctl-render",
+        uses: &["ctxctl-domain"],
+        tests_use: &[],
+        known_crossings: &[],
+        denies: PURE,
+        except: &[],
+    },
+    Layer {
         name: "ctxctl",
-        uses: &["clap", "ctxctl-app", "ctxctl-domain", "serde", "serde_json"],
+        uses: &[
+            "clap",
+            "ctxctl-app",
+            "ctxctl-domain",
+            "ctxctl-render",
+            "serde",
+            "serde_json",
+        ],
         tests_use: &["tempfile", "tiny_http"],
         known_crossings: &["ctxctl-transcript"],
         denies: &[
@@ -129,7 +144,15 @@ const LAYERS: &[Layer] = &[
     },
     Layer {
         name: "ctxctl-eval",
-        uses: &["clap", "ctxctl-app", "ctxctl-domain", "serde", "serde_json", "tempfile"],
+        uses: &[
+            "clap",
+            "ctxctl-app",
+            "ctxctl-domain",
+            "ctxctl-render",
+            "serde",
+            "serde_json",
+            "tempfile",
+        ],
         tests_use: &[],
         known_crossings: &["ctxctl-store", "ctxctl-transcript"],
         denies: &[],

@@ -16,8 +16,9 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ctxctl_domain::{
-    ArtifactTrail, Clock, EventSeq, Harness, InspectDetail, InspectReport, MeterSnapshot, ModelCatalog, ReadCutoff,
-    ReadPage, SearchHit, SearchQuery, SessionBindingError, SessionKey, WorkspaceSnapshot,
+    ArtifactTrail, Clock, EventSeq, Harness, InspectDetail, InspectReport, MeterSnapshot, ModelCatalog,
+    PostCompactContext, ReadCutoff, ReadPage, SearchHit, SearchQuery, SessionBindingError, SessionKey,
+    WorkspaceSnapshot,
 };
 use ctxctl_store::{ArchiveStore, IngestOutcome, SessionRecord, StoreError};
 use serde_json::Value;
@@ -222,8 +223,12 @@ impl CtxApp {
         Ok(snap)
     }
 
-    /// Render the factual meter line at most once per turn (guards against duplicate hook fires).
-    pub fn emit_meter_if_new_turn(&self, key: &SessionKey, transcript_path: &Path) -> Result<Option<String>, AppError> {
+    /// The session's meter, at most once per turn: two hooks can fire for the same one.
+    pub fn meter_for_new_turn(
+        &self,
+        key: &SessionKey,
+        transcript_path: &Path,
+    ) -> Result<Option<MeterSnapshot>, AppError> {
         // A harness can run a session's first hooks before it writes the transcript.
         if !transcript_path.exists() {
             return Ok(None);
@@ -245,7 +250,7 @@ impl CtxApp {
         let compaction_limit = limits.compaction(key.harness(), inputs.model.as_deref(), context_window);
         let estimated_cost_usd = spec.map(|s| s.estimate_cost_usd(inputs.usage.cumulative));
         let elapsed_secs = self.clock.now_unix_secs().saturating_sub(inputs.started_at);
-        let snap = MeterSnapshot {
+        Ok(Some(MeterSnapshot {
             turn: inputs.usage.turns,
             context_tokens: last.context_tokens,
             context_window,
@@ -253,18 +258,16 @@ impl CtxApp {
             cumulative: inputs.usage.cumulative,
             estimated_cost_usd,
             elapsed_secs,
-        };
-        Ok(Some(snap.render_line()))
+        }))
     }
 
-    /// Build post-compaction injection text carrying the pure session `ArtifactTrail`,
-    /// latest shared `WorkspaceSnapshot`, and a 1-line archive lookup pointer.
-    pub fn format_post_compact_context(
+    /// What the session did, and the state of the checkout it worked in.
+    pub fn post_compact_context(
         &self,
         key: &SessionKey,
         transcript_path: &Path,
         cwd: Option<&Path>,
-    ) -> Result<String, AppError> {
+    ) -> Result<PostCompactContext, AppError> {
         if transcript_path.exists() {
             #[expect(
                 clippy::let_underscore_must_use,
@@ -273,36 +276,11 @@ impl CtxApp {
             let _ = self.store.ingest_session(key, transcript_path, self.clock.as_ref());
         }
         let trail = self.store.artifact_trail(key, ReadCutoff::Live)?;
-        let ws = match cwd {
+        let workspace = match cwd {
             Some(dir) => Some(self.capture_workspace_snapshot(key, dir)?),
             None => self.store.latest_workspace_snapshot(key)?,
         };
-
-        let mut footer = Vec::new();
-        if let Some(snap) = ws {
-            footer.push(format!(
-                "Workspace Snapshot (shared checkout, not attributed to this session): {}",
-                format_workspace(&snap)
-            ));
-        }
-        footer.push(
-            "Earlier turns remain searchable in your session archive — use context_search and context_read instead of guessing."
-                .to_string(),
-        );
-
-        let mut lines = vec!["[ctxctl post-compaction state]".to_string()];
-        if !trail.entries.is_empty() {
-            lines.push("Session Artifact Trail (tool effects from this session only):".to_string());
-            let limits = self.config.limits;
-            let used: usize = lines.iter().chain(&footer).map(|l| l.len().saturating_add(1)).sum();
-            lines.extend(trail.render_within(
-                limits.post_compact_max_bytes.saturating_sub(used),
-                limits.post_compact_max_reads,
-                limits.post_compact_max_execs,
-            ));
-        }
-        lines.extend(footer);
-        Ok(lines.join("\n"))
+        Ok(PostCompactContext { trail, workspace })
     }
 
     pub fn list_sessions(&self) -> Result<Vec<SessionRecord>, AppError> {
@@ -323,30 +301,6 @@ impl CtxApp {
 
     pub fn artifact_trail(&self, key: &SessionKey, cutoff: ReadCutoff) -> Result<ArtifactTrail, AppError> {
         Ok(self.store.artifact_trail(key, cutoff)?)
-    }
-}
-
-fn format_workspace(snap: &WorkspaceSnapshot) -> String {
-    match snap {
-        WorkspaceSnapshot::Clean { branch, head } => {
-            format!("clean ({} @ {head})", branch.as_deref().unwrap_or("unknown"))
-        }
-        WorkspaceSnapshot::Dirty {
-            branch,
-            head,
-            changed_paths,
-        } => format!(
-            "dirty ({} @ {head}, {} changed: {})",
-            branch.as_deref().unwrap_or("unknown"),
-            changed_paths.len(),
-            changed_paths.iter().take(8).cloned().collect::<Vec<_>>().join(", ")
-        ),
-        WorkspaceSnapshot::Detached { head, dirty } => {
-            format!("detached @ {head} (dirty={dirty})")
-        }
-        WorkspaceSnapshot::OperationInProgress { operation } => format!("git {operation} in progress"),
-        WorkspaceSnapshot::NotARepo => "not a git repository".into(),
-        WorkspaceSnapshot::Unavailable { reason } => format!("unavailable: {reason}"),
     }
 }
 
@@ -427,13 +381,12 @@ mod tests {
                 session_id: model.into(),
                 agent_id: None,
             };
-            let line = app.emit_meter_if_new_turn(&key, &path).unwrap().unwrap();
+            let meter = app.meter_for_new_turn(&key, &path).unwrap().unwrap();
             let report = app
                 .inspect(&key, &path, InspectDetail::Summary, None, ReadCutoff::Live)
                 .unwrap();
             assert_eq!(report.context_window, Some(window));
-            let percent = 26_214 * 100 / window;
-            assert!(line.contains(&format!("({percent}% of window)")), "{line}");
+            assert_eq!(meter.context_window, Some(window));
         }
     }
 
@@ -673,39 +626,6 @@ mod tests {
     }
 
     #[test]
-    fn a_long_session_s_files_fit_in_what_a_hook_may_print() {
-        let tmp = TempDir::new().unwrap();
-        let app = make_app(&tmp, 1_700_000_000);
-        let transcript = tmp.path().join("s1.jsonl");
-        let rows = ["Edit", "Read"].map(|tool| {
-            let calls = (0..400).map(|n| {
-                json!({"type": "tool_use", "id": format!("{tool}{n}"), "name": tool,
-                    "input": {"file_path": format!("/repo/crates/some-crate/src/module/{tool}_{n}.rs")}})
-            });
-            let content: Vec<_> = calls.collect();
-            format!(
-                "{}\n",
-                json!({"type": "assistant", "message": {"role": "assistant", "content": content}})
-            )
-        });
-        fs::write(&transcript, rows.concat()).unwrap();
-        let key = SessionKey::Claude {
-            session_id: "s1".into(),
-            agent_id: None,
-        };
-
-        let message = app
-            .format_post_compact_context(&key, &transcript, Some(tmp.path()))
-            .unwrap();
-        assert!(
-            message.contains("Edit_399.rs") && message.contains("Read_399.rs"),
-            "{message}"
-        );
-        // Past this, Claude Code and Codex show the agent only a preview.
-        assert!(message.len() < 10_000, "{}", message.len());
-    }
-
-    #[test]
     fn meter_emits_at_most_once_per_turn() {
         let tmp = TempDir::new().unwrap();
         let app = make_app(&tmp, 1_700_000_120);
@@ -716,12 +636,11 @@ mod tests {
             agent_id: None,
         };
 
-        let first = app.emit_meter_if_new_turn(&key, &transcript).unwrap();
-        assert!(first.is_some());
-        assert!(first.unwrap().starts_with("[ctx] turn 1 (last) |"));
+        let first = app.meter_for_new_turn(&key, &transcript).unwrap();
+        assert_eq!(first.map(|meter| meter.turn), Some(1));
 
         // Second call on the same turn (e.g. concurrent hook) is suppressed.
-        let second = app.emit_meter_if_new_turn(&key, &transcript).unwrap();
+        let second = app.meter_for_new_turn(&key, &transcript).unwrap();
         assert!(second.is_none());
     }
 }

@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use ctxctl_domain::{EffectStatus, EventPayload, Provenance, ReplyUsage, ToolEffect, UsageSnapshot};
+use ctxctl_domain::{EffectStatus, EventPayload, METER_PREFIX, Provenance, ReplyUsage, ToolEffect, UsageSnapshot};
 use serde_json::Value;
 
 use crate::shell::command_effects;
@@ -68,7 +68,7 @@ fn parse_system(obj: &serde_json::Map<String, Value>) -> Result<Option<ParsedEve
     if content.is_empty() {
         return Ok(None);
     }
-    let provenance = if content.starts_with("[ctx] ") {
+    let provenance = if content.starts_with(METER_PREFIX) {
         Provenance::HookInjected
     } else {
         Provenance::System
@@ -183,7 +183,7 @@ fn parse_message(
         Provenance::CompactSummary
     } else if saw_tool_result {
         Provenance::ToolResult
-    } else if joined.trim_start().starts_with("[ctx] ") {
+    } else if joined.trim_start().starts_with(METER_PREFIX) {
         Provenance::HookInjected
     } else if joined.trim_start().starts_with("<system-reminder>") {
         Provenance::Reminder

@@ -181,6 +181,7 @@ dependencies = [
  "clap",
  "ctxctl-app",
  "ctxctl-domain",
+ "ctxctl-render",
  "ctxctl-transcript",
  "serde",
  "serde_json",
@@ -217,11 +218,19 @@ dependencies = [
  "clap",
  "ctxctl-app",
  "ctxctl-domain",
+ "ctxctl-render",
  "ctxctl-store",
  "ctxctl-transcript",
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "ctxctl-render"
+version = "0.1.14"
+dependencies = [
+ "ctxctl-domain",
 ]
 
 [[package]]

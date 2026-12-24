@@ -194,8 +194,11 @@ mod tests {
         // Claude Code and Codex record the directory, so a relative path lands on the same entry.
         for (harness, line) in [(Harness::Claude, claude), (Harness::Codex, codex)] {
             let line = line.replace("> /repo/a.rs", "> a.rs");
-            let edit = effects(harness, &line).pop().map(|(_, effect)| effect.render_line());
-            assert!(edit.is_some_and(|edit| edit.ends_with(" /repo/a.rs")), "{line}");
+            let edit = effects(harness, &line).pop().map(|(_, effect)| effect);
+            assert!(
+                matches!(edit, Some(ToolEffect::Edit { path, .. }) if path == "/repo/a.rs"),
+                "{line}"
+            );
         }
     }
 

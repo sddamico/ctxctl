@@ -8,6 +8,7 @@ license.workspace = true
 clap.workspace = true
 ctxctl-app.workspace = true
 ctxctl-domain.workspace = true
+ctxctl-render.workspace = true
 ctxctl-store.workspace = true
 ctxctl-transcript.workspace = true
 serde.workspace = true

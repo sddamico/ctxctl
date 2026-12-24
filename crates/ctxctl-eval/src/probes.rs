@@ -2,8 +2,10 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use ctxctl_domain::{
-    ArtifactTrail, Clock, EventSeq, Harness, PolicyLimits, Provenance, ReadCutoff, SessionKey, ToolEffect,
+    ArtifactTrail, Clock, EventSeq, Harness, PolicyLimits, PostCompactContext, Provenance, ReadCutoff, SessionKey,
+    ToolEffect,
 };
+use ctxctl_render::post_compaction_message;
 use ctxctl_store::{ArchiveStore, StoredRedactedEvent};
 use serde::{Deserialize, Serialize};
 
@@ -49,7 +51,7 @@ pub struct ReplayWindow {
     pub native_summary: String,
     /// The checkpoint, with the native summary as its handoff.
     pub domain_checkpoint: String,
-    /// Compacted post-compaction injection from Stage 1 (`ArtifactTrail` + lookup pointer).
+    /// What the hook tells the model after compaction.
     pub stage1_injection: String,
     pub probes: Vec<EvalProbe>,
 }
@@ -121,7 +123,12 @@ pub fn extract_windows(
             build_checkpoint(&trimmed).unwrap_or_else(|_| native_summary.clone())
         });
 
-        let stage1_injection = build_stage1_injection(&trail, cutoff_seq);
+        let context = PostCompactContext {
+            trail,
+            // The transcript doesn't record the checkout as it was at the cutoff.
+            workspace: None,
+        };
+        let stage1_injection = post_compaction_message(&context, PolicyLimits::default());
 
         // Extract deterministic probes strictly from `all_events[..event_pos]` (events <= t_cut!).
         let pre_events = all_events.get(..event_pos).unwrap_or_default();
@@ -131,7 +138,7 @@ pub fn extract_windows(
             k,
             pre_events,
             first_boundary_pos,
-            &trail,
+            &context.trail,
             native_summary,
             max_probes_per_window,
         );
@@ -157,27 +164,6 @@ pub fn extract_windows(
     }
 
     Ok(windows)
-}
-
-fn build_stage1_injection(trail: &ArtifactTrail, cutoff_seq: EventSeq) -> String {
-    let mut out = String::from("[ctxctl post-compaction state]\n");
-    if !trail.entries.is_empty() {
-        out.push_str("Session Artifact Trail (tool effects from this session only):\n");
-        let limits = PolicyLimits::default();
-        for line in trail.render_within(
-            limits.post_compact_max_bytes,
-            limits.post_compact_max_reads,
-            limits.post_compact_max_execs,
-        ) {
-            out.push_str(&line);
-            out.push('\n');
-        }
-    }
-    out.push_str(&format!(
-        "Earlier turns (evt_0001..evt_{:04}) remain searchable via context_search and context_read — look up exact details instead of guessing.",
-        cutoff_seq.0
-    ));
-    out
 }
 
 fn generate_deterministic_probes(
@@ -434,8 +420,27 @@ fn extract_distinctive_terms(text: &str, max_terms: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ctxctl_app::{AppConfig, ContextLimits, CtxApp};
     use std::fs;
+    use std::sync::Arc;
     use tempfile::TempDir;
+
+    fn candidate(transcript_path: PathBuf) -> CandidateSession {
+        CandidateSession {
+            canonical_id: "claude:sess-demo-1".into(),
+            session_key: SessionKey::Claude {
+                session_id: "sess-demo-1".into(),
+                agent_id: None,
+            },
+            harness: Harness::Claude,
+            project_lineage: "repo:demo".into(),
+            transcript_path,
+            compaction_count: 1,
+            total_events: 7,
+            bytes: 1000,
+            split: Split::Dev,
+        }
+    }
 
     #[test]
     fn extracted_probes_never_include_post_cutoff_events() {
@@ -449,20 +454,7 @@ mod tests {
         fs::write(&transcript, body).unwrap();
 
         let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
-        let cand = CandidateSession {
-            canonical_id: "claude:sess-demo-1".into(),
-            session_key: SessionKey::Claude {
-                session_id: "sess-demo-1".into(),
-                agent_id: None,
-            },
-            harness: Harness::Claude,
-            project_lineage: "repo:demo".into(),
-            transcript_path: transcript,
-            compaction_count: 1,
-            total_events: 7,
-            bytes: 1000,
-            split: Split::Dev,
-        };
+        let cand = candidate(transcript);
 
         let windows = extract_windows(&store, &cand, 10).unwrap();
         assert_eq!(windows.len(), 1);
@@ -475,6 +467,45 @@ mod tests {
                 assert!(!tok.contains("secret_future.rs"));
             }
         }
+    }
+
+    #[test]
+    fn a_replay_gives_the_model_what_the_hook_gave_it_at_the_cutoff() {
+        let tmp = TempDir::new().unwrap();
+        let rows = include_str!("../../../tests/fixtures/claude_sample.jsonl");
+        let candidate = candidate(tmp.path().join("whole.jsonl"));
+        fs::write(&candidate.transcript_path, rows).unwrap();
+        let store = ArchiveStore::open(tmp.path().join("eval")).unwrap();
+        let windows = extract_windows(&store, &candidate, 10).unwrap();
+        let [window] = windows.as_slice() else {
+            panic!("the fixture compacts once: {windows:?}")
+        };
+
+        // The session as it was when the hook ran.
+        let before_cutoff = tmp.path().join("before.jsonl");
+        let kept = usize::try_from(window.cutoff_seq.0).unwrap();
+        fs::write(
+            &before_cutoff,
+            rows.split_inclusive('\n').take(kept).collect::<String>(),
+        )
+        .unwrap();
+        let config = AppConfig {
+            state_dir: tmp.path().join("live"),
+            claude_config_dir: tmp.path().join("claude"),
+            codex_home: tmp.path().join("codex"),
+            agy_data_dir: tmp.path().join("agy"),
+            context_limits: ContextLimits::default(),
+            limits: PolicyLimits::default(),
+        };
+        let app = CtxApp::open(config, Arc::new(ZeroClock)).unwrap();
+        let context = app
+            .post_compact_context(&candidate.session_key, &before_cutoff, None)
+            .unwrap();
+        assert!(!context.trail.entries.is_empty());
+        assert_eq!(
+            window.stage1_injection,
+            post_compaction_message(&context, app.config().limits)
+        );
     }
 
     #[test]

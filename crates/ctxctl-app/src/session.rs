@@ -322,7 +322,7 @@ mod tests {
         fs::create_dir_all(&day).unwrap();
         fs::write(
             day.join(format!("rollout-2026-12-16T10-00-00-{thread}.jsonl")),
-            include_str!("../../../tests/fixtures/codex_sample.jsonl"),
+            include_str!("../../../tests/fixtures/transcripts/codex_sample.jsonl"),
         )
         .unwrap();
 
@@ -331,7 +331,7 @@ mod tests {
         fs::create_dir_all(&logs).unwrap();
         fs::write(
             logs.join("transcript_full.jsonl"),
-            include_str!("../../../tests/fixtures/agy_sample.jsonl"),
+            include_str!("../../../tests/fixtures/transcripts/agy_sample.jsonl"),
         )
         .unwrap();
         let agy_call = |artifacts_dir| CallIdentity::AgyConversation {

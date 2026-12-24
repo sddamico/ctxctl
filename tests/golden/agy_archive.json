@@ -1,0 +1,1045 @@
+{
+  "versions": {
+    "REDACTOR_VERSION": 7,
+    "parser_version(agy)": 3
+  },
+  "cases": [
+    {
+      "input": [
+        "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"content\":\"a prompt\"}\n",
+        "{\"step_index\":1,\"source\":\"SYSTEM\",\"type\":\"USER_INPUT\",\"content\":\"from the host\"}\n",
+        "{\"step_index\":2,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"truncated_fields\":[\"content\"],\"content\":\"cut sho\"}\n",
+        "{\"step_index\":3,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"truncated_fields\":[],\"content\":\"whole\"}\n",
+        "{\"step_index\":4,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"content\":\"cut byte � here\"}\n",
+        "{\"step_index\":5,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"content\":\"ok\"}\n",
+        "{\"step_index\":6,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\"}\n",
+        "{\"type\":\"USER_INPUT\",\"content\":\"no source\"}\n",
+        "{\"step_index\":7,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"model\":\"gemini-4-neon-high\",\"input_tokens\":100,\"cache_read_tokens\":2000,\"output_tokens\":30,\"content\":\"an answer\"}\n",
+        "{\"step_index\":8,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"cache_read_tokens\":500,\"content\":\"only a cache\"}\n",
+        "{\"step_index\":9,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":600,\"content\":\"only input\"}\n",
+        "{\"step_index\":10,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"output_tokens\":7,\"content\":\"only output\"}\n",
+        "{\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":1,\"content\":\"no step\"}\n",
+        "{\"step_index\":11,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"truncated_fields\":[\"content\"],\"content\":\"cut sho\"}\n",
+        "{\"step_index\":12,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\"}\n",
+        "{\"step_index\":13,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"read_file\",\"args\":{\"Path\":\"/repo/a.rs\"}},{\"name\":\"view_file\",\"args\":{\"AbsolutePath\":\"/repo/ghp_fakefakefakefake\"}}],\"content\":\"reading\"}\n",
+        "{\"step_index\":14,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"DONE\",\"content\":\"fn a() {}\"}\n",
+        "{\"step_index\":15,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"DONE\",\"exit_code\":0,\"content\":\"\"}\n",
+        "{\"step_index\":16,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"edit_file\",\"args\":{\"Path\":\"/repo/a.rs\",\"TargetFile\":\"/ignored\"}},{\"name\":\"replace_file_content\",\"args\":{\"TargetFile\":\"/repo/b.rs\",\"AbsolutePath\":\"/ignored\"}},{\"name\":\"multi_replace_file_content\",\"args\":{\"TargetFile\":\"/repo/ghp_fakefakefakefake\"}}]}\n",
+        "{\"step_index\":17,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"DONE\",\"content\":\"ok\"}\n",
+        "{\"step_index\":18,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"ERROR\",\"content\":\"refused\"}\n",
+        "{\"step_index\":19,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"INVALID\",\"content\":\"no such tool\"}\n",
+        "{\"step_index\":20,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"write_file\",\"args\":{\"Path\":\"/repo/new.rs\"}},{\"name\":\"write_to_file\",\"args\":{\"TargetFile\":\"/repo/ghp_fakefakefakefake\"}}]}\n",
+        "{\"step_index\":21,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"DONE\",\"content\":\"\"}\n",
+        "{\"step_index\":22,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"CANCELED\",\"content\":\"\"}\n",
+        "{\"step_index\":23,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"cd /repo && echo x > a.rs; echo x > b.rs\"}}]}\n",
+        "{\"step_index\":24,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"DONE\",\"exit_code\":0,\"content\":\"\"}\n",
+        "{\"step_index\":25,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"cd /repo && echo x > c.rs\"}}]}\n",
+        "{\"step_index\":26,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"DONE\",\"exit_code\":1,\"content\":\"exit 1\"}\n",
+        "{\"step_index\":27,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"cd /repo && echo x > d.rs\"}}]}\n",
+        "{\"step_index\":28,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"RUNNING\",\"content\":\"in the background\"}\n",
+        "{\"step_index\":29,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"echo x > /repo/e.rs; echo x > relative.rs\"}}]}\n",
+        "{\"step_index\":30,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"PAUSED\",\"content\":\"later status\"}\n",
+        "{\"step_index\":31,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"cargo test --workspace --all-targets --no-fail-fast -- --test-threads=4 --skip slow_one --skip slow_two && deploy --token=ghp_fakefakefakefake\"}}]}\n",
+        "{\"step_index\":32,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"content\":\"no status\"}\n",
+        "{\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"DONE\",\"content\":\"no step\"}\n",
+        "{\"step_index\":33,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"DONE\",\"truncated_fields\":[\"content\"],\"content\":\"cut sho\"}\n",
+        "{\"step_index\":34,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"run_command\",\"args\":{\"Cwd\":\"/repo\"}},{\"name\":\"edit_file\",\"args\":{\"Instruction\":\"no path\"}},{\"name\":\"search_web\",\"args\":{\"query\":\"x\"}},{\"name\":\"read_file\"},{\"args\":{\"x\":1}}]}\n",
+        "{\"step_index\":35,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"\",\"args\":{\"x\":1}},{\"name\":\"named\",\"args\":{\"Path\":\"/repo/a.rs\"}}]}\n",
+        "{\"step_index\":36,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[]}\n",
+        "{\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"read_file\",\"args\":{\"Path\":\"/repo/no-step.rs\"}}]}\n",
+        "{\"step_index\":18446744073709551615,\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"read_file\",\"args\":{\"Path\":\"/repo/last-step.rs\"}}]}\n",
+        "{\"step_index\":37,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":{},\"content\":\"calls aren't a list\"}\n",
+        "{\"step_index\":38,\"source\":\"SYSTEM\",\"type\":\"SYSTEM_MESSAGE\",\"content\":\"a notice\"}\n",
+        "{\"step_index\":39,\"source\":\"SYSTEM\",\"type\":\"SYSTEM_MESSAGE\",\"content\":\"\\n[ctx] turn 1\"}\n",
+        "{\"step_index\":40,\"source\":\"SYSTEM\",\"type\":\"SYSTEM_MESSAGE\",\"content\":\"\"}\n",
+        "{\"step_index\":41,\"source\":\"SYSTEM\",\"type\":\"SYSTEM_MESSAGE\",\"truncated_fields\":[\"content\"],\"content\":\"cut sho\"}\n",
+        "{\"step_index\":42,\"source\":\"SYSTEM\",\"type\":\"CHECKPOINT\",\"content\":\"# Resuming from a compaction\\nSummary\"}\n",
+        "{\"step_index\":43,\"source\":\"SYSTEM\",\"type\":\"CHECKPOINT\",\"content\":\"\"}\n",
+        "{\"step_index\":44,\"source\":\"SYSTEM\",\"type\":\"CHECKPOINT\",\"truncated_fields\":[\"content\"],\"content\":\"cut sho\"}\n",
+        "{\"step_index\":45,\"source\":\"SYSTEM\",\"type\":\"EPHEMERAL_MESSAGE\",\"content\":\"unknown\"}\n",
+        "{\"content\":\"no type\"}\n"
+      ],
+      "output": {
+        "events": [
+          {
+            "effect_json": [],
+            "est_tokens": 2,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "human",
+            "redacted_char_len": 8,
+            "seq": 1,
+            "source_len": 82,
+            "source_offset": 0,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 4,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "unattributed",
+            "redacted_char_len": 13,
+            "seq": 2,
+            "source_len": 80,
+            "source_offset": 83,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 2,
+            "is_compaction_boundary": 0,
+            "payload_kind": "truncated",
+            "provenance": "human",
+            "redacted_char_len": 7,
+            "seq": 3,
+            "source_len": 112,
+            "source_offset": 164,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 2,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "human",
+            "redacted_char_len": 5,
+            "seq": 4,
+            "source_len": 101,
+            "source_offset": 277,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 1,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "human",
+            "redacted_char_len": 2,
+            "seq": 5,
+            "source_len": 76,
+            "source_offset": 469,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 3,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "unattributed",
+            "redacted_char_len": 9,
+            "seq": 6,
+            "source_len": 43,
+            "source_offset": 608,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 3,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "assistant",
+            "redacted_char_len": 9,
+            "seq": 7,
+            "source_len": 173,
+            "source_offset": 652,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 3,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "assistant",
+            "redacted_char_len": 12,
+            "seq": 8,
+            "source_len": 108,
+            "source_offset": 826,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 3,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "assistant",
+            "redacted_char_len": 10,
+            "seq": 9,
+            "source_len": 101,
+            "source_offset": 935,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 3,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "assistant",
+            "redacted_char_len": 11,
+            "seq": 10,
+            "source_len": 102,
+            "source_offset": 1037,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 2,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "assistant",
+            "redacted_char_len": 7,
+            "seq": 11,
+            "source_len": 81,
+            "source_offset": 1140,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 2,
+            "is_compaction_boundary": 0,
+            "payload_kind": "truncated",
+            "provenance": "assistant",
+            "redacted_char_len": 7,
+            "seq": 12,
+            "source_len": 111,
+            "source_offset": 1222,
+            "tool_name": null
+          },
+          {
+            "effect_json": [
+              {
+                "kind": "read",
+                "path": "/repo/a.rs",
+                "status": "confirmed"
+              },
+              {
+                "kind": "read",
+                "path": "/repo/[REDACTED]",
+                "status": "confirmed"
+              }
+            ],
+            "est_tokens": 28,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "assistant",
+            "redacted_char_len": 109,
+            "seq": 13,
+            "source_len": 219,
+            "source_offset": 1395,
+            "tool_name": "read_file"
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 3,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "tool_result",
+            "redacted_char_len": 9,
+            "seq": 14,
+            "source_len": 89,
+            "source_offset": 1615,
+            "tool_name": null
+          },
+          {
+            "effect_json": [
+              {
+                "kind": "edit",
+                "path": "/repo/a.rs",
+                "status": "confirmed"
+              },
+              {
+                "kind": "edit",
+                "path": "/repo/b.rs",
+                "status": "attempted"
+              },
+              {
+                "kind": "edit",
+                "path": "/repo/[REDACTED]",
+                "status": "attempted"
+              }
+            ],
+            "est_tokens": 57,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "assistant",
+            "redacted_char_len": 227,
+            "seq": 15,
+            "source_len": 331,
+            "source_offset": 1800,
+            "tool_name": "edit_file"
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 1,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "tool_result",
+            "redacted_char_len": 2,
+            "seq": 16,
+            "source_len": 82,
+            "source_offset": 2132,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 2,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "tool_result",
+            "redacted_char_len": 7,
+            "seq": 17,
+            "source_len": 88,
+            "source_offset": 2215,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 3,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "tool_result",
+            "redacted_char_len": 12,
+            "seq": 18,
+            "source_len": 95,
+            "source_offset": 2304,
+            "tool_name": null
+          },
+          {
+            "effect_json": [
+              {
+                "kind": "create",
+                "path": "/repo/new.rs",
+                "status": "confirmed"
+              },
+              {
+                "kind": "create",
+                "path": "/repo/[REDACTED]",
+                "status": "attempted"
+              }
+            ],
+            "est_tokens": 27,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "assistant",
+            "redacted_char_len": 106,
+            "seq": 19,
+            "source_len": 204,
+            "source_offset": 2400,
+            "tool_name": "write_file"
+          },
+          {
+            "effect_json": [
+              {
+                "kind": "exec",
+                "status": "confirmed",
+                "summary": "cd /repo && echo x > a.rs; echo x > b.rs"
+              },
+              {
+                "kind": "edit",
+                "path": "/repo/a.rs",
+                "status": "confirmed"
+              },
+              {
+                "kind": "edit",
+                "path": "/repo/b.rs",
+                "status": "confirmed"
+              }
+            ],
+            "est_tokens": 21,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "assistant",
+            "redacted_char_len": 82,
+            "seq": 20,
+            "source_len": 164,
+            "source_offset": 2771,
+            "tool_name": "run_command"
+          },
+          {
+            "effect_json": [
+              {
+                "kind": "exec",
+                "status": "attempted",
+                "summary": "cd /repo && echo x > c.rs"
+              },
+              {
+                "kind": "edit",
+                "path": "/repo/c.rs",
+                "status": "attempted"
+              }
+            ],
+            "est_tokens": 17,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "assistant",
+            "redacted_char_len": 67,
+            "seq": 21,
+            "source_len": 149,
+            "source_offset": 3031,
+            "tool_name": "run_command"
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 2,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "tool_result",
+            "redacted_char_len": 6,
+            "seq": 22,
+            "source_len": 100,
+            "source_offset": 3181,
+            "tool_name": null
+          },
+          {
+            "effect_json": [
+              {
+                "kind": "exec",
+                "status": "attempted",
+                "summary": "cd /repo && echo x > d.rs"
+              },
+              {
+                "kind": "edit",
+                "path": "/repo/d.rs",
+                "status": "attempted"
+              }
+            ],
+            "est_tokens": 17,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "assistant",
+            "redacted_char_len": 67,
+            "seq": 23,
+            "source_len": 149,
+            "source_offset": 3282,
+            "tool_name": "run_command"
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 5,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "tool_result",
+            "redacted_char_len": 17,
+            "seq": 24,
+            "source_len": 100,
+            "source_offset": 3432,
+            "tool_name": null
+          },
+          {
+            "effect_json": [
+              {
+                "kind": "exec",
+                "status": "attempted",
+                "summary": "echo x > /repo/e.rs; echo x > relative.rs"
+              },
+              {
+                "kind": "edit",
+                "path": "/repo/e.rs",
+                "status": "attempted"
+              }
+            ],
+            "est_tokens": 21,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "assistant",
+            "redacted_char_len": 83,
+            "seq": 25,
+            "source_len": 165,
+            "source_offset": 3533,
+            "tool_name": "run_command"
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 3,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "tool_result",
+            "redacted_char_len": 12,
+            "seq": 26,
+            "source_len": 94,
+            "source_offset": 3699,
+            "tool_name": null
+          },
+          {
+            "effect_json": [
+              {
+                "kind": "exec",
+                "status": "attempted",
+                "summary": "cargo test --workspace --all-targets --no-fail-fast -- --test-threads=4 --skip slow_one --skip slow_two && deploy --toke"
+              }
+            ],
+            "est_tokens": 44,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "assistant",
+            "redacted_char_len": 174,
+            "seq": 27,
+            "source_len": 266,
+            "source_offset": 3794,
+            "tool_name": "run_command"
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 3,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "tool_result",
+            "redacted_char_len": 9,
+            "seq": 28,
+            "source_len": 73,
+            "source_offset": 4061,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 2,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "tool_result",
+            "redacted_char_len": 7,
+            "seq": 29,
+            "source_len": 71,
+            "source_offset": 4135,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 2,
+            "is_compaction_boundary": 0,
+            "payload_kind": "truncated",
+            "provenance": "tool_result",
+            "redacted_char_len": 7,
+            "seq": 30,
+            "source_len": 118,
+            "source_offset": 4207,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 37,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "assistant",
+            "redacted_char_len": 145,
+            "seq": 31,
+            "source_len": 256,
+            "source_offset": 4326,
+            "tool_name": "run_command"
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 15,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "assistant",
+            "redacted_char_len": 60,
+            "seq": 32,
+            "source_len": 148,
+            "source_offset": 4583,
+            "tool_name": "named"
+          },
+          {
+            "effect_json": [
+              {
+                "kind": "read",
+                "path": "/repo/no-step.rs",
+                "status": "attempted"
+              }
+            ],
+            "est_tokens": 13,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "assistant",
+            "redacted_char_len": 49,
+            "seq": 33,
+            "source_len": 115,
+            "source_offset": 4809,
+            "tool_name": "read_file"
+          },
+          {
+            "effect_json": [
+              {
+                "kind": "read",
+                "path": "/repo/last-step.rs",
+                "status": "attempted"
+              }
+            ],
+            "est_tokens": 13,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "assistant",
+            "redacted_char_len": 51,
+            "seq": 34,
+            "source_len": 134,
+            "source_offset": 4925,
+            "tool_name": "read_file"
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 5,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "assistant",
+            "redacted_char_len": 19,
+            "seq": 35,
+            "source_len": 108,
+            "source_offset": 5060,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 2,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "system",
+            "redacted_char_len": 8,
+            "seq": 36,
+            "source_len": 80,
+            "source_offset": 5169,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 4,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "hook_injected",
+            "redacted_char_len": 13,
+            "seq": 37,
+            "source_len": 86,
+            "source_offset": 5250,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 2,
+            "is_compaction_boundary": 0,
+            "payload_kind": "truncated",
+            "provenance": "system",
+            "redacted_char_len": 7,
+            "seq": 38,
+            "source_len": 110,
+            "source_offset": 5410,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 9,
+            "is_compaction_boundary": 1,
+            "payload_kind": "text",
+            "provenance": "compact_summary",
+            "redacted_char_len": 36,
+            "seq": 39,
+            "source_len": 105,
+            "source_offset": 5521,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 2,
+            "is_compaction_boundary": 1,
+            "payload_kind": "truncated",
+            "provenance": "compact_summary",
+            "redacted_char_len": 7,
+            "seq": 40,
+            "source_len": 106,
+            "source_offset": 5696,
+            "tool_name": null
+          }
+        ],
+        "schema": [
+          "CREATE TABLE events ( seq INTEGER PRIMARY KEY, source_offset INTEGER NOT NULL, source_len INTEGER NOT NULL, provenance TEXT NOT NULL, tool_name TEXT, est_tokens INTEGER NOT NULL, redacted_char_len INTEGER NOT NULL, is_compaction_boundary INTEGER NOT NULL DEFAULT 0, payload_kind TEXT NOT NULL, effect_json TEXT NOT NULL )",
+          "CREATE VIRTUAL TABLE events_fts USING fts5(content, tokenize='unicode61', content='')",
+          "CREATE VIRTUAL TABLE events_trigram USING fts5(content, tokenize='trigram', content='')",
+          "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL, redactor_version INTEGER NOT NULL, ingest_state TEXT NOT NULL, model TEXT, context_window INTEGER, usage_json TEXT NOT NULL, compaction_gen INTEGER NOT NULL DEFAULT 0 )",
+          "CREATE TABLE tool_calls ( call_id TEXT NOT NULL, event_seq INTEGER NOT NULL, effect_idx INTEGER NOT NULL, PRIMARY KEY (call_id, event_seq, effect_idx) ) WITHOUT ROWID"
+        ],
+        "session": [
+          {
+            "byte_offset": 5908,
+            "compaction_gen": 2,
+            "context_window": null,
+            "id": 1,
+            "ingest_state": "synced",
+            "last_seq": 40,
+            "model": "gemini-4-neon-high",
+            "pre_offset_hash": "11208b2dc84a59e4",
+            "usage_json": {
+              "cumulative": {
+                "cache_read_tokens": 2500,
+                "cache_write_tokens": 0,
+                "context_tokens": 600,
+                "input_tokens": 700,
+                "output_tokens": 30
+              },
+              "last": {
+                "reply_id": "9",
+                "usage": {
+                  "cache_read_tokens": 0,
+                  "cache_write_tokens": 0,
+                  "context_tokens": 600,
+                  "input_tokens": 600,
+                  "output_tokens": 0
+                }
+              },
+              "turns": 3
+            }
+          }
+        ],
+        "tool_calls": [
+          {
+            "call_id": "14",
+            "effect_idx": 0,
+            "event_seq": 13
+          },
+          {
+            "call_id": "15",
+            "effect_idx": 1,
+            "event_seq": 13
+          },
+          {
+            "call_id": "17",
+            "effect_idx": 0,
+            "event_seq": 15
+          },
+          {
+            "call_id": "18",
+            "effect_idx": 1,
+            "event_seq": 15
+          },
+          {
+            "call_id": "19",
+            "effect_idx": 2,
+            "event_seq": 15
+          },
+          {
+            "call_id": "21",
+            "effect_idx": 0,
+            "event_seq": 19
+          },
+          {
+            "call_id": "22",
+            "effect_idx": 1,
+            "event_seq": 19
+          },
+          {
+            "call_id": "24",
+            "effect_idx": 0,
+            "event_seq": 20
+          },
+          {
+            "call_id": "24",
+            "effect_idx": 1,
+            "event_seq": 20
+          },
+          {
+            "call_id": "24",
+            "effect_idx": 2,
+            "event_seq": 20
+          },
+          {
+            "call_id": "26",
+            "effect_idx": 0,
+            "event_seq": 21
+          },
+          {
+            "call_id": "26",
+            "effect_idx": 1,
+            "event_seq": 21
+          },
+          {
+            "call_id": "28",
+            "effect_idx": 0,
+            "event_seq": 23
+          },
+          {
+            "call_id": "28",
+            "effect_idx": 1,
+            "event_seq": 23
+          },
+          {
+            "call_id": "30",
+            "effect_idx": 0,
+            "event_seq": 25
+          },
+          {
+            "call_id": "30",
+            "effect_idx": 1,
+            "event_seq": 25
+          },
+          {
+            "call_id": "32",
+            "effect_idx": 0,
+            "event_seq": 27
+          }
+        ],
+        "trigrams": {
+          "1": "a prompt",
+          "10": "only output",
+          "11": "no step",
+          "12": "cut sho",
+          "13": "reading\n[tool_call:read_file] {\"path\":\"/repo/a.rs\"}\n[tool_call:view_file] {\"absolutepath\":\"/repo/[redacted]\"}",
+          "14": "fn a() {}",
+          "15": "[tool_call:edit_file] {\"path\":\"/repo/a.rs\",\"targetfile\":\"/ignored\"}\n[tool_call:replace_file_content] {\"absolutepath\":\"/ignored\",\"targetfile\":\"/repo/b.rs\"}\n[tool_call:multi_replace_file_content] {\"targetfile\":\"/repo/[redacted]\"}",
+          "17": "refused",
+          "18": "no such tool",
+          "19": "[tool_call:write_file] {\"path\":\"/repo/new.rs\"}\n[tool_call:write_to_file] {\"targetfile\":\"/repo/[redacted]\"}",
+          "2": "from the host",
+          "20": "[tool_call:run_command] {\"commandline\":\"cd /repo && echo x > a.rs; echo x > b.rs\"}",
+          "21": "[tool_call:run_command] {\"commandline\":\"cd /repo && echo x > c.rs\"}",
+          "22": "exit 1",
+          "23": "[tool_call:run_command] {\"commandline\":\"cd /repo && echo x > d.rs\"}",
+          "24": "in the background",
+          "25": "[tool_call:run_command] {\"commandline\":\"echo x > /repo/e.rs; echo x > relative.rs\"}",
+          "26": "later status",
+          "27": "[tool_call:run_command] {\"commandline\":\"cargo test --workspace --all-targets --no-fail-fast -- --test-threads=4 --skip slow_one --skip slow_two && deploy --token=[redacted]\"}",
+          "28": "no status",
+          "29": "no step",
+          "3": "cut sho",
+          "30": "cut sho",
+          "31": "[tool_call:run_command] {\"cwd\":\"/repo\"}\n[tool_call:edit_file] {\"instruction\":\"no path\"}\n[tool_call:search_web] {\"query\":\"x\"}\n[tool_call:] {\"x\":1}",
+          "32": "[tool_call:] {\"x\":1}\n[tool_call:named] {\"path\":\"/repo/a.rs\"}",
+          "33": "[tool_call:read_file] {\"path\":\"/repo/no-step.rs\"}",
+          "34": "[tool_call:read_file] {\"path\":\"/repo/last-step.rs\"}",
+          "35": "calls aren't a list",
+          "36": "a notice",
+          "37": "\n[ctx] turn 1",
+          "38": "cut sho",
+          "39": "# resuming from a compaction\nsummary",
+          "4": "whole",
+          "40": "cut sho",
+          "6": "no source",
+          "7": "an answer",
+          "8": "only a cache",
+          "9": "only input"
+        },
+        "words": {
+          "1": "a prompt",
+          "10": "only output",
+          "11": "no step",
+          "12": "cut sho",
+          "13": "reading tool call read file path repo a rs tool call view file absolutepath repo redacted",
+          "14": "fn a",
+          "15": "tool call edit file path repo a rs targetfile ignored tool call replace file content absolutepath ignored targetfile repo b rs tool call multi replace file content targetfile repo redacted",
+          "16": "ok",
+          "17": "refused",
+          "18": "no such tool",
+          "19": "tool call write file path repo new rs tool call write to file targetfile repo redacted",
+          "2": "from the host",
+          "20": "tool call run command commandline cd repo echo x a rs echo x b rs",
+          "21": "tool call run command commandline cd repo echo x c rs",
+          "22": "exit 1",
+          "23": "tool call run command commandline cd repo echo x d rs",
+          "24": "in the background",
+          "25": "tool call run command commandline echo x repo e rs echo x relative rs",
+          "26": "later status",
+          "27": "tool call run command commandline cargo test workspace all targets no fail fast test threads 4 skip slow one skip slow two deploy token redacted",
+          "28": "no status",
+          "29": "no step",
+          "3": "cut sho",
+          "30": "cut sho",
+          "31": "tool call run command cwd repo tool call edit file instruction no path tool call search web query x tool call x 1",
+          "32": "tool call x 1 tool call named path repo a rs",
+          "33": "tool call read file path repo no step rs",
+          "34": "tool call read file path repo last step rs",
+          "35": "calls aren t a list",
+          "36": "a notice",
+          "37": "ctx turn 1",
+          "38": "cut sho",
+          "39": "resuming from a compaction summary",
+          "4": "whole",
+          "40": "cut sho",
+          "5": "ok",
+          "6": "no source",
+          "7": "an answer",
+          "8": "only a cache",
+          "9": "only input"
+        }
+      }
+    },
+    {
+      "input": [
+        "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"2026-12-16T01:00:00Z\",\"content\":\"Inspect src/main.rs for panic paths\"}\n",
+        "{\"step_index\":1,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2026-12-16T01:00:02Z\",\"model\":\"gemini-4-neon-high\",\"input_tokens\":17156,\"cache_read_tokens\":26950,\"output_tokens\":128,\"tool_calls\":[{\"name\":\"read_file\",\"args\":{\"Path\":\"/repo/src/main.rs\"}}]}\n",
+        "{\"step_index\":2,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"DONE\",\"created_at\":\"2026-12-16T01:00:03Z\",\"content\":\"fn main() { /* api_key=AIzaDemoFakeKey00000000000 */ }\"}\n",
+        "{\"step_index\":3,\"source\":\"SYSTEM\",\"type\":\"SYSTEM_MESSAGE\",\"status\":\"DONE\",\"created_at\":\"2026-12-16T01:00:04Z\",\"content\":\"System notice\"}\n",
+        "{\"step_index\":4,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2026-12-16T01:00:06Z\",\"model\":\"gemini-4-neon-high\",\"input_tokens\":2208,\"cache_read_tokens\":42057,\"output_tokens\":310,\"content\":\"No panic paths found.\"}\n"
+      ],
+      "output": {
+        "events": [
+          {
+            "effect_json": [],
+            "est_tokens": 9,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "human",
+            "redacted_char_len": 35,
+            "seq": 1,
+            "source_len": 161,
+            "source_offset": 0,
+            "tool_name": null
+          },
+          {
+            "effect_json": [
+              {
+                "kind": "read",
+                "path": "/repo/src/main.rs",
+                "status": "confirmed"
+              }
+            ],
+            "est_tokens": 13,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "assistant",
+            "redacted_char_len": 50,
+            "seq": 2,
+            "source_len": 279,
+            "source_offset": 162,
+            "tool_name": "read_file"
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 10,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "tool_result",
+            "redacted_char_len": 38,
+            "seq": 3,
+            "source_len": 169,
+            "source_offset": 442,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 4,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "system",
+            "redacted_char_len": 13,
+            "seq": 4,
+            "source_len": 136,
+            "source_offset": 612,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 6,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "assistant",
+            "redacted_char_len": 21,
+            "seq": 5,
+            "source_len": 240,
+            "source_offset": 749,
+            "tool_name": null
+          }
+        ],
+        "schema": [
+          "CREATE TABLE events ( seq INTEGER PRIMARY KEY, source_offset INTEGER NOT NULL, source_len INTEGER NOT NULL, provenance TEXT NOT NULL, tool_name TEXT, est_tokens INTEGER NOT NULL, redacted_char_len INTEGER NOT NULL, is_compaction_boundary INTEGER NOT NULL DEFAULT 0, payload_kind TEXT NOT NULL, effect_json TEXT NOT NULL )",
+          "CREATE VIRTUAL TABLE events_fts USING fts5(content, tokenize='unicode61', content='')",
+          "CREATE VIRTUAL TABLE events_trigram USING fts5(content, tokenize='trigram', content='')",
+          "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL, redactor_version INTEGER NOT NULL, ingest_state TEXT NOT NULL, model TEXT, context_window INTEGER, usage_json TEXT NOT NULL, compaction_gen INTEGER NOT NULL DEFAULT 0 )",
+          "CREATE TABLE tool_calls ( call_id TEXT NOT NULL, event_seq INTEGER NOT NULL, effect_idx INTEGER NOT NULL, PRIMARY KEY (call_id, event_seq, effect_idx) ) WITHOUT ROWID"
+        ],
+        "session": [
+          {
+            "byte_offset": 990,
+            "compaction_gen": 0,
+            "context_window": null,
+            "id": 1,
+            "ingest_state": "synced",
+            "last_seq": 5,
+            "model": "gemini-4-neon-high",
+            "pre_offset_hash": "a5c8479178ee2344",
+            "usage_json": {
+              "cumulative": {
+                "cache_read_tokens": 69007,
+                "cache_write_tokens": 0,
+                "context_tokens": 44265,
+                "input_tokens": 19364,
+                "output_tokens": 438
+              },
+              "last": {
+                "reply_id": "4",
+                "usage": {
+                  "cache_read_tokens": 42057,
+                  "cache_write_tokens": 0,
+                  "context_tokens": 44265,
+                  "input_tokens": 2208,
+                  "output_tokens": 310
+                }
+              },
+              "turns": 2
+            }
+          }
+        ],
+        "tool_calls": [
+          {
+            "call_id": "2",
+            "effect_idx": 0,
+            "event_seq": 2
+          }
+        ],
+        "trigrams": {
+          "1": "inspect src/main.rs for panic paths",
+          "2": "[tool_call:read_file] {\"path\":\"/repo/src/main.rs\"}",
+          "3": "fn main() { /* api_key=[redacted] */ }",
+          "4": "system notice",
+          "5": "no panic paths found."
+        },
+        "words": {
+          "1": "inspect src main rs for panic paths",
+          "2": "tool call read file path repo src main rs",
+          "3": "fn main api key redacted",
+          "4": "system notice",
+          "5": "no panic paths found"
+        }
+      }
+    },
+    {
+      "input": [
+        "\n",
+        "{\n",
+        "[1]\n",
+        "null\n",
+        "{\"type\":"
+      ],
+      "output": {
+        "events": [],
+        "schema": [
+          "CREATE TABLE events ( seq INTEGER PRIMARY KEY, source_offset INTEGER NOT NULL, source_len INTEGER NOT NULL, provenance TEXT NOT NULL, tool_name TEXT, est_tokens INTEGER NOT NULL, redacted_char_len INTEGER NOT NULL, is_compaction_boundary INTEGER NOT NULL DEFAULT 0, payload_kind TEXT NOT NULL, effect_json TEXT NOT NULL )",
+          "CREATE VIRTUAL TABLE events_fts USING fts5(content, tokenize='unicode61', content='')",
+          "CREATE VIRTUAL TABLE events_trigram USING fts5(content, tokenize='trigram', content='')",
+          "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL, redactor_version INTEGER NOT NULL, ingest_state TEXT NOT NULL, model TEXT, context_window INTEGER, usage_json TEXT NOT NULL, compaction_gen INTEGER NOT NULL DEFAULT 0 )",
+          "CREATE TABLE tool_calls ( call_id TEXT NOT NULL, event_seq INTEGER NOT NULL, effect_idx INTEGER NOT NULL, PRIMARY KEY (call_id, event_seq, effect_idx) ) WITHOUT ROWID"
+        ],
+        "session": [
+          {
+            "byte_offset": 12,
+            "compaction_gen": 0,
+            "context_window": null,
+            "id": 1,
+            "ingest_state": "partial_line",
+            "last_seq": 0,
+            "model": null,
+            "pre_offset_hash": "d92bdddbdf4f3d48",
+            "usage_json": {
+              "cumulative": {
+                "cache_read_tokens": 0,
+                "cache_write_tokens": 0,
+                "context_tokens": 0,
+                "input_tokens": 0,
+                "output_tokens": 0
+              },
+              "last": null,
+              "turns": 0
+            }
+          }
+        ],
+        "tool_calls": [],
+        "trigrams": {},
+        "words": {}
+      }
+    }
+  ]
+}

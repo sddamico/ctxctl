@@ -359,7 +359,7 @@ mod tests {
         fs::create_dir_all(&logs).unwrap();
         fs::write(
             logs.join("transcript_full.jsonl"),
-            include_str!("../../../tests/fixtures/agy_sample.jsonl"),
+            include_str!("../../../tests/fixtures/transcripts/agy_sample.jsonl"),
         )
         .unwrap();
 

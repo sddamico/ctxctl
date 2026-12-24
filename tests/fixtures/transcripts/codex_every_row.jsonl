@@ -1,0 +1,80 @@
+{"type":"session_meta","payload":{"cwd":"/repo"}}
+{"type":"turn_context","payload":{"model":"gpt-6.2-sol","cwd":"/repo"}}
+{"type":"turn_context","payload":{"cwd":"/repo"}}
+{"type":"turn_context"}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"a prompt"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"a prompt"},{"type":"input_image","image_url":"data:"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text","user.image"]}}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"a prompt"},{"type":"input_text","text":"and context"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text","environments.environment_context"]}}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"reach the goal"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.goal"]}}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"from an old version"}]}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"no kinds"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":[]}}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"other metadata"}],"internal_chat_message_metadata_passthrough":{"turn_id":"t"}}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"cut byte � here"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"ok"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"an answer"}]}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":"an answer in a string"}}
+{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"permissions"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["permissions.instructions"]}}}
+{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"[ctx] turn 1"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["hooks.additional_context"]}}}
+{"type":"response_item","payload":{"type":"message","role":"system","content":[{"type":"input_text","text":"a rule"}]}}
+{"type":"response_item","payload":{"type":"message","role":"system","content":[{"type":"input_text","text":"[ctx] turn 2"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["other","hooks.additional_context"]}}}
+{"type":"response_item","payload":{"type":"message","role":"tool","content":[{"type":"input_text","text":"an unknown role"}]}}
+{"type":"response_item","payload":{"type":"message","content":[{"type":"input_text","text":"no role"}]}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[]}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_image"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.image"]}}}
+{"type":"response_item","payload":{"type":"message","role":"user"}}
+{"type":"response_item","payload":{"type":"agent_message","content":[{"type":"input_text","text":"from another agent"},{"type":"encrypted"}]}}
+{"type":"response_item","payload":{"type":"agent_message","content":[{"type":"encrypted"}]}}
+{"type":"response_item","payload":{"type":"function_call","name":"exec","call_id":"c1","arguments":"{\"cmd\":\"ls\"}"}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"script","call_id":"c2","input":"await tools.exec()"}}
+{"type":"response_item","payload":{"type":"function_call","name":"exec","arguments":{"cmd":"ls"}}}
+{"type":"response_item","payload":{"type":"function_call"}}
+{"type":"response_item","payload":{"type":"function_call_output","call_id":"c1","output":"token=ghp_fakefakefakefake"}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c2","output":[{"type":"input_text","text":"parts"}]}}
+{"type":"response_item","payload":{"type":"function_call_output","output":""}}
+{"type":"response_item","payload":{"type":"function_call_output"}}
+{"type":"response_item","payload":{"type":"reasoning","summary":[]}}
+{"type":"response_item","payload":{}}
+{"type":"response_item"}
+{"type":"event_msg","payload":{"type":"token_count","info":{"model_context_window":200000,"last_token_usage":{"input_tokens":1000,"cached_input_tokens":400,"output_tokens":30},"total_token_usage":{"input_tokens":1000,"cached_input_tokens":400,"output_tokens":30}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"model_context_window":200000,"last_token_usage":{"input_tokens":1000,"cached_input_tokens":400,"output_tokens":30},"total_token_usage":{"input_tokens":1000,"cached_input_tokens":400,"output_tokens":30}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":2000,"cached_input_tokens":900,"output_tokens":60},"total_token_usage":{"input_tokens":3000,"cached_input_tokens":1300,"output_tokens":90}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{},"total_token_usage":{}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"model_context_window":258400}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1,"cached_input_tokens":1,"output_tokens":1}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1,"cached_input_tokens":1,"output_tokens":1}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{}}}
+{"type":"event_msg","payload":{"type":"token_count","info":null}}
+{"type":"event_msg","payload":{"type":"agent_reasoning"}}
+{"type":"event_msg","payload":{}}
+{"type":"event_msg"}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","status":"completed","changes":{"/repo/new.rs":{"type":"add"},"/repo/old.rs":{"type":"update"},"/repo/from.rs":{"type":"update","move_path":"/repo/to.rs"},"/repo/gone.rs":{"type":"delete"},"/repo/ghp_fakefakefakefake":{"type":"add"}}}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","status":"failed","changes":{"/repo/refused.rs":{"type":"add"},"/repo/ghp_fakefakefakefake":{"type":"update"}}}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","status":"completed","changes":{}}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","status":"completed"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","changes":{"/repo/no-status.rs":{"type":"update"}}}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","status":"completed","command":["/bin/zsh","-lc","cat a.rs /b.rs"],"cwd":"file:///repo","parsed_cmd":[{"type":"read","path":"a.rs"},{"type":"read","path":"/b.rs"},{"type":"read","path":"ghp_fakefakefakefake"}]}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","status":"completed","command":["/bin/zsh","-lc","cat a.rs | wc"],"cwd":"/repo","parsed_cmd":[{"type":"read","path":"a.rs"},{"type":"unknown"}]}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","status":"completed","command":["/bin/zsh","-lc","cat"],"cwd":"/repo","parsed_cmd":[{"type":"read"}]}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","status":"completed","command":["/bin/zsh","-lc","rg x a.rs"],"cwd":"/repo","parsed_cmd":[{"type":"search","path":"a.rs"}]}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","status":"completed","command":["/bin/zsh","-lc","echo x > a.rs"],"cwd":"file:///repo","parsed_cmd":[]}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","status":"failed","command":["/bin/zsh","-lc","echo x > a.rs"],"cwd":"/repo"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","status":"completed","command":["/bin/zsh","-lc","echo x > relative.rs; echo x > /srv/absolute.rs"]}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","status":"failed","parsed_cmd":[{"type":"read","path":"missing.rs"}],"cwd":"/repo"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","status":"completed","command":["/bin/zsh","-lc","echo x > ~/a.rs; echo x > b.rs"],"cwd":"/root"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","status":"completed","command":["/bin/zsh","-lc","echo x > ~/a.rs; echo x > b.rs"],"cwd":"/root/repo"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","status":"completed","command":["/bin/zsh","-lc","echo x > ~/a.rs; echo x > b.rs"],"cwd":"/Users/me/repo"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","status":"completed","command":["/bin/zsh","-lc","echo x > ~/a.rs; echo x > b.rs"],"cwd":"/home"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","status":"completed","command":["/bin/zsh","-lc","echo x > ~/a.rs; echo x > b.rs"],"cwd":"/srv/repo"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","status":"completed","command":["/bin/zsh","-lc","echo x > ~/a.rs; echo x > b.rs"],"cwd":"repo"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","status":"completed","command":["/bin/zsh","-lc","cargo test --workspace --all-targets --no-fail-fast -- --test-threads=4 --skip slow_one --skip slow_two && deploy --token=ghp_fakefakefakefake"],"cwd":"/repo"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","status":"completed","command":["ls"],"cwd":"/repo"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","status":"completed","cwd":"/repo"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"WebSearch"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{}}}
+{"type":"event_msg","payload":{"type":"item_completed"}}
+{"type":"compacted","payload":{"message":"a summary"}}
+{"type":"compacted","payload":{"message":" "}}
+{"type":"compacted","payload":{}}
+{"type":"compacted"}
+{"type":"world_state","payload":{}}
+{"payload":{}}

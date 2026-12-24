@@ -80,7 +80,7 @@ mod tests {
 
     #[test]
     fn claude_fixture_distinguishes_human_peer_compact_and_skips_bookkeeping() {
-        let body = include_str!("../../../tests/fixtures/claude_sample.jsonl");
+        let body = include_str!("../../../tests/fixtures/transcripts/claude_sample.jsonl");
         let events: Vec<ParsedEvent> = body
             .lines()
             .filter_map(|l| parse_line(Harness::Claude, l).unwrap())
@@ -105,7 +105,7 @@ mod tests {
 
     #[test]
     fn codex_fixture_normalizes_usage_and_compaction() {
-        let body = include_str!("../../../tests/fixtures/codex_sample.jsonl");
+        let body = include_str!("../../../tests/fixtures/transcripts/codex_sample.jsonl");
         let events: Vec<ParsedEvent> = body
             .lines()
             .filter_map(|l| parse_line(Harness::Codex, l).unwrap())
@@ -125,7 +125,7 @@ mod tests {
 
     #[test]
     fn codex_effects_come_from_what_its_scripts_ran() {
-        let effects: Vec<ToolEffect> = include_str!("../../../tests/fixtures/codex_script_tools.jsonl")
+        let effects: Vec<ToolEffect> = include_str!("../../../tests/fixtures/transcripts/codex_script_tools.jsonl")
             .lines()
             .filter_map(|l| parse_line(Harness::Codex, l).unwrap())
             .flat_map(|e| e.tool_effects.into_iter().map(|(_, effect)| effect))
@@ -204,7 +204,7 @@ mod tests {
 
     #[test]
     fn agy_fixture_uses_additive_token_accounting() {
-        let body = include_str!("../../../tests/fixtures/agy_sample.jsonl");
+        let body = include_str!("../../../tests/fixtures/transcripts/agy_sample.jsonl");
         let events: Vec<ParsedEvent> = body
             .lines()
             .filter_map(|l| parse_line(Harness::Agy, l).unwrap())

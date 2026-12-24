@@ -24,12 +24,13 @@ enum Command {
         #[arg(long)]
         check: bool,
     },
-    /// Check what each crate depends on, and generate or verify the crates' `clippy.toml` files.
+    /// Check what each crate depends on, and generate or verify the list of std's functions and the crates' `clippy.toml` files.
     Layers {
         #[arg(long)]
         check: bool,
     },
-    /// Index every local transcript with two ctxctl builds and report what differs, with transcript text masked.
+    /// Index every local transcript and every input in `tests/golden/` with two ctxctl builds and report what
+    /// differs, with transcript text masked.
     Compare {
         /// The ctxctl binary to compare against, such as the last release.
         old: PathBuf,

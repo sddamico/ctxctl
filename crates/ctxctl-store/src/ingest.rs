@@ -9,9 +9,9 @@ use ctxctl_domain::{
     SessionUsage, ToolEffect, estimate_tokens,
 };
 use ctxctl_transcript::{parse_line, parser_version};
-use rusqlite::{Transaction, TransactionBehavior, params};
+use rusqlite::{Transaction, params};
 
-use crate::connection::open_conn;
+use crate::connection::{begin_write, open_conn};
 use crate::session_archive::{init_session_db, load_ingest_meta, reset_session_db};
 use crate::source::{file_identity, hash_prefix_before_offset};
 use crate::{ArchiveStore, StoreError};
@@ -40,7 +40,7 @@ impl ArchiveStore {
         let mut conn = open_conn(&db_path)?;
         // Lock before reading the checkpoint or the transcript's length: an ingest that waits here
         // must continue from what the one before it wrote.
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = begin_write(&mut conn)?;
         init_session_db(&tx)?;
 
         let mut file = File::open(transcript_path)?;
@@ -288,10 +288,6 @@ fn ingest_state_str(state: IngestState) -> &'static str {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the tests change an archive behind the store's back"
-)]
 mod tests {
     use super::*;
     use std::fs::{self, OpenOptions};
@@ -307,6 +303,14 @@ mod tests {
     use tempfile::TempDir;
 
     use crate::testing::{FixedClock, ingested, prompt_row, query, search};
+
+    /// Opens a session's archive as another program would.
+    fn open_behind_the_store(store: &ArchiveStore, key: &SessionKey) -> Connection {
+        let record = store.get_session(key).unwrap().unwrap();
+        #[expect(clippy::disallowed_methods, reason = "it changes an archive behind the store's back")]
+        let conn = Connection::open(store.session_db_path(&record.db_file));
+        conn.unwrap()
+    }
 
     #[test]
     fn the_archive_keeps_no_copy_of_what_was_said() {
@@ -328,7 +332,11 @@ mod tests {
     fn tools_claude_runs_from_its_repl_reach_the_trail_but_not_the_meter() {
         let tmp = TempDir::new().unwrap();
         let transcript = tmp.path().join("repl.jsonl");
-        fs::write(&transcript, include_str!("../../../tests/fixtures/claude_repl.jsonl")).unwrap();
+        fs::write(
+            &transcript,
+            include_str!("../../../tests/fixtures/transcripts/claude_repl.jsonl"),
+        )
+        .unwrap();
         let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
         let key = SessionKey::Claude {
             session_id: "sess-repl".into(),
@@ -356,7 +364,7 @@ mod tests {
         let transcript = tmp.path().join("rollout.jsonl");
         fs::write(
             &transcript,
-            include_str!("../../../tests/fixtures/codex_script_tools.jsonl"),
+            include_str!("../../../tests/fixtures/transcripts/codex_script_tools.jsonl"),
         )
         .unwrap();
         let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
@@ -372,8 +380,7 @@ mod tests {
 
         assert!(store.claim_meter_turn(&key, 500).unwrap());
 
-        let rec = store.get_session(&key).unwrap().unwrap();
-        let conn = Connection::open(store.session_db_path(&rec.db_file)).unwrap();
+        let conn = open_behind_the_store(&store, &key);
         conn.execute("UPDATE events SET effect_json = '[]'", []).unwrap();
         conn.execute(
             "ALTER TABLE ingest_meta RENAME COLUMN usage_json TO cumulative_usage_json",
@@ -476,8 +483,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let (store, key) = ingested(&tmp, "session", &prompt_row("hello"));
         let record = store.get_session(&key).unwrap().unwrap();
-        Connection::open(store.session_db_path(&record.db_file))
-            .unwrap()
+        open_behind_the_store(&store, &key)
             .execute("UPDATE ingest_meta SET redactor_version = redactor_version - 1", [])
             .unwrap();
 
@@ -528,9 +534,7 @@ mod tests {
         assert!(archive_mentions("/old/path"));
 
         // Leave text in free pages too, as SQLite does when it merges index segments.
-        let record = store.get_session(&key).unwrap().unwrap();
-        Connection::open(store.session_db_path(&record.db_file))
-            .unwrap()
+        open_behind_the_store(&store, &key)
             .execute_batch(
                 "CREATE TABLE merged AS SELECT replace(effect_json, '/old/path', '/freed/path') AS text FROM events;
                  DROP TABLE merged;",
@@ -551,8 +555,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let (store, key) = ingested(&tmp, "session", &prompt_row("hello"));
         let record = store.get_session(&key).unwrap().unwrap();
-        Connection::open(store.session_db_path(&record.db_file))
-            .unwrap()
+        open_behind_the_store(&store, &key)
             .execute("UPDATE ingest_meta SET redactor_version = redactor_version - 1", [])
             .unwrap();
 

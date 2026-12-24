@@ -40,12 +40,10 @@ pub enum AppError {
 pub struct SystemClock;
 
 impl Clock for SystemClock {
-    #[expect(clippy::disallowed_methods, reason = "this is the system's `Clock`")]
     fn now_unix_secs(&self) -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0)
+        #[expect(clippy::disallowed_methods, reason = "this is the system's `Clock`")]
+        let now = SystemTime::now();
+        now.duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
     }
 }
 

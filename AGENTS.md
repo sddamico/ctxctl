@@ -47,7 +47,7 @@ ctxctl       ctxctl-eval
 Three checks enforce this. Code that broke a rule before its check existed is marked, and the mark fails once it isn't needed, so the checks only tighten. A change that needs an exception changes the check in the same commit and says why.
 
 - **Dependencies**: `LAYERS` in `xtask/src/layers.rs` lists every package that each crate and its tests may use, and the crossings still to remove. A new crate or dependency fails `cargo test` until it has an entry
-- **I/O**: the same table says what each crate may not do. `cargo run -p xtask -- layers` turns that into the crate's `clippy.toml`, with every function in std that would do it, taken from the pinned toolchain. Run it after changing the table, the root `clippy.toml` or the toolchain. Existing uses have an `#[expect(clippy::disallowed_methods)]`
+- **I/O**: the same table says what each crate may not do. `cargo run -p xtask -- layers` turns that into the crate's `clippy.toml`, with every function in std that would do it. It takes those from the pinned toolchain's std for every release target, and records them in `xtask/std-functions.json`. Run it after changing the table, the root `clippy.toml`, or the version or targets in `rust-toolchain.toml`; `cargo test` fails until you do. A use that is right as written has an `#[expect(clippy::disallowed_methods)]`
 - **Printing**: the backend crates and `ctxctl-render` deny `clippy::print_stdout` and `clippy::print_stderr`
 
 Review has to catch the rest: wording or untyped JSON in the backend, and a rule or a second use case in a handler.
@@ -66,7 +66,8 @@ Review has to catch the rest: wording or untyped JSON in the backend, and a rule
 - **One SQLite file per session**: `registry.db` holds metadata and bindings; each session gets `sessions/<key>.db` (`0600`, in a `0700` state dir), so queries can't cross sessions and `purge` deletes the file
 - **Ingest in one write transaction**: hooks and MCP calls can ingest the same session at once. `ingest_session` takes the write lock before it reads the checkpoint, and a rebuild erases the old archive's text inside that transaction, so one that stops partway leaves the old archive to rebuild again
 - **Fast MCP startup**: `ctxctl mcp` never ingests on startup, because Claude Code's `alwaysLoad: true` puts it on the session startup path
-- **Raise `parser_version` when a parser changes, and `REDACTOR_VERSION` when a redaction rule does**: archives indexed by the old one are then rebuilt on their next use. `crates/ctxctl-store/tests/versions.rs` fails until you do. Then record the new results with `UPDATE_GOLDEN=1 cargo test -p ctxctl-store --test versions`
+- **Raise `parser_version` when a parser changes, `REDACTOR_VERSION` when a redaction rule does, and every `parser_version` when `ingest_session` stores something else**: archives made by the old code are then rebuilt on their next use. The `versions` test in `ctxctl-store` fails until you do. Then record the new results with `UPDATE_GOLDEN=1 cargo test -p ctxctl-store --test versions`
+- **Give the `versions` test an input for each new branch**: add a row to `tests/fixtures/transcripts/<harness>_every_row.jsonl`, or a command or text to `crates/ctxctl-store/tests/versions/inputs.rs`. Record it before you change the parser, because the test can't tell what the old code made of an input it never saw. Only `xtask compare` can, at the next release
 - **Bound tool output**: a long session's trail ran to 386 KB before it was capped. Keep edits and creates ahead of reads and execs, drop the earliest first, and report what was omitted. `PolicyLimits::tool_result_max_bytes` is what each harness shows inline, and `InspectReport::fit_trail` keeps the trail's whole result within it
 - **Keep hook output under 10,000 bytes**: past that, Claude Code and Codex save it to a file and show the agent only a preview. `PolicyLimits::post_compact_max_bytes` covers the whole post-compaction message
 - **MCP tools stay read-only**: keep their `readOnlyHint` annotations, or Codex asks for approval on every call
@@ -83,10 +84,10 @@ What fails when a rule is broken:
 | Trail and workspace stay apart | review |
 | Only `Human` is quoted | `everything_said_in_a_session_is_archived_under_who_said_it`, `only_what_the_human_said_is_quoted` |
 | Archived text is framed | `mcp_wraps_all_retrieved_text_and_previews_as_untrusted` |
-| One SQLite file per session | clippy denies `Connection::open` outside `open_conn`; `only_its_owner_can_open_the_archive` |
-| One write transaction | clippy denies `transaction` and `unchecked_transaction`; `overlapping_ingests_index_every_row_once` |
+| One SQLite file per session | clippy denies every way to open a file outside `open_conn`; `only_its_owner_can_open_the_archive` |
+| One write transaction | clippy denies every way to start a transaction outside `begin_write`, which locks at once; `overlapping_ingests_index_every_row_once` |
 | Fast MCP startup | `an_mcp_server_indexes_nothing_until_a_tool_is_called` |
-| Raise the versions | `versions.rs` |
+| Raise the versions | the `versions` test; `xtask compare` before a release |
 | Bounded tool output | `a_trail_cut_to_a_byte_budget_keeps_the_latest_changes_and_counts_the_rest`; for anything but the trail, review |
 | Hook output under 10,000 bytes | `a_long_session_s_files_fit_in_what_a_hook_may_print` |
 | MCP tools are read-only | `all_mcp_tools_declare_read_only_annotations` |
@@ -95,7 +96,7 @@ What fails when a rule is broken:
 
 The root `Cargo.toml` denies the clippy lints that catch bugs: panics, lossy casts, overflow, dropped errors, `_` arms that hide a new enum variant, and hash-order output. Style lints aren't the point, so don't add them.
 
-- Fix what a lint flags. If the code is right as written, put `#[expect(clippy::..., reason = "...")]` on the smallest scope; `#[allow]` is denied
+- Fix what a lint flags. If the code is right as written, put `#[expect(clippy::..., reason = "...")]` on the statement, or on a small function that does nothing else, because it also hides whatever is added beside it. `#[allow]` is denied
 - Let rusqlite convert integers (`r.get::<_, u64>(0)`) instead of casting. It reports a value that doesn't fit
 - Take the time from `Clock`. `SystemTime::now` and `SystemTime::elapsed` are denied outside `SystemClock`
 - Never print in the library crates, or to stdout in `mcp.rs`. Stdout carries the MCP protocol and the hooks' answers
@@ -116,7 +117,7 @@ Don't reopen these without new evidence. The numbers are in [docs/phase2-eval-re
 
 ## Harness facts
 
-Schemas and `_meta` keys come from live captures in [docs/phase0-verification.md](docs/phase0-verification.md). Harnesses change between versions, so capture real output before relying on a new field, and add a scrubbed fixture under `tests/fixtures/`.
+Schemas and `_meta` keys come from live captures in [docs/phase0-verification.md](docs/phase0-verification.md). Harnesses change between versions, so capture real output before relying on a new field, and add a scrubbed fixture: transcripts in `tests/fixtures/transcripts/`, where the `versions` test reads every file, and hook payloads in `tests/fixtures/`.
 
 - No harness reports the compaction limit in force. `ContextLimits` reads the settings files, and a flag such as `--autocompact` or `-c` can override them unseen, so always show where a limit was read
 - Claude Code writes an empty `tool_result` when an `Edit` or `Write` succeeds. It still confirms the effect
@@ -171,13 +172,13 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p ctxctl --test harness -- --ignored   # needs claude, codex and agy installed
 cargo run -p xtask -- plugins --check
-cargo run -p xtask -- layers           # writes each crate's clippy.toml; cargo test checks them
+cargo run -p xtask -- layers           # writes xtask/std-functions.json and each crate's clippy.toml; cargo test checks them
 cargo run --release -p xtask -- compare <old ctxctl>   # needs local transcripts
 ```
 
 ## Releasing
 
-1. Compare the last release with this checkout: `cargo run --release -p xtask -- compare <old ctxctl>`. It indexes every local transcript with both, prints each kind of difference with the private text masked, and fails when an archive would change but no version was raised. Every difference needs a reason
+1. Compare the last release with this checkout: `cargo run --release -p xtask -- compare <old ctxctl>`. It indexes every local transcript and every input in `tests/golden/` with both, prints each kind of difference with the private text masked, and fails when an archive would change but no version was raised. Every difference needs a reason
 2. Bump `version` in the workspace `Cargo.toml` and the pin in `README.md`, then run `cargo run -p xtask -- plugins`
 3. Commit as `Release vX.Y.Z`, tag it, and push both
 4. Once the `CI` and `Harness tests` workflows pass on that commit, run `scripts/release-binaries`

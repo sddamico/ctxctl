@@ -1,153 +1,339 @@
 {
-  "version": 7,
+  "versions": {
+    "REDACTOR_VERSION": 7
+  },
   "cases": [
     {
-      "input": "use sk-ant-fakefakefakefake.",
-      "output": "use [REDACTED]"
+      "input": "use sk-ant-fakefakefakefake, not sk-ant-akefakefakefake",
+      "output": "use [REDACTED], not [REDACTED]"
     },
     {
-      "input": "use sk-proj-fakefakefakefake.",
-      "output": "use [REDACTED]"
+      "input": "use sk-proj-fakefakefakefake, not sk-proj-akefakefakefake",
+      "output": "use [REDACTED], not [REDACTED]"
     },
     {
-      "input": "use sk-fakefakefakefake.",
-      "output": "use [REDACTED]"
+      "input": "use sk-fakefakefakefake, not sk-akefakefakefake",
+      "output": "use [REDACTED], not sk-akefakefakefake"
     },
     {
-      "input": "use ghp_fakefakefakefake.",
-      "output": "use [REDACTED]"
+      "input": "use ghp_fakefakefakefake, not ghp_akefakefakefake",
+      "output": "use [REDACTED], not ghp_akefakefakefake"
     },
     {
-      "input": "use gho_fakefakefakefake.",
-      "output": "use [REDACTED]"
+      "input": "use gho_fakefakefakefake, not gho_akefakefakefake",
+      "output": "use [REDACTED], not gho_akefakefakefake"
     },
     {
-      "input": "use ghr_fakefakefakefake.",
-      "output": "use [REDACTED]"
+      "input": "use ghr_fakefakefakefake, not ghr_akefakefakefake",
+      "output": "use [REDACTED], not ghr_akefakefakefake"
     },
     {
-      "input": "use ghs_fakefakefakefake.",
-      "output": "use [REDACTED]"
+      "input": "use ghs_fakefakefakefake, not ghs_akefakefakefake",
+      "output": "use [REDACTED], not ghs_akefakefakefake"
     },
     {
-      "input": "use ghu_fakefakefakefake.",
-      "output": "use [REDACTED]"
+      "input": "use ghu_fakefakefakefake, not ghu_akefakefakefake",
+      "output": "use [REDACTED], not ghu_akefakefakefake"
     },
     {
-      "input": "use github_pat_fakefakefakefake.",
-      "output": "use [REDACTED]"
+      "input": "use github_pat_fakefakefakefake, not github_pat_akefakefakefake",
+      "output": "use [REDACTED], not github_pat_akefakefakefake"
     },
     {
-      "input": "use glpat-fakefakefakefake.",
-      "output": "use [REDACTED]"
+      "input": "use glpat-fakefakefakefake, not glpat-akefakefakefake",
+      "output": "use [REDACTED], not glpat-akefakefakefake"
     },
     {
-      "input": "use AKIAfakefakefakefake.",
-      "output": "use [REDACTED]"
+      "input": "use AKIAfakefakefakefake, not AKIAakefakefakefake",
+      "output": "use [REDACTED], not AKIAakefakefakefake"
     },
     {
-      "input": "use ASIAfakefakefakefake.",
-      "output": "use [REDACTED]"
+      "input": "use ASIAfakefakefakefake, not ASIAakefakefakefake",
+      "output": "use [REDACTED], not ASIAakefakefakefake"
     },
     {
-      "input": "use AIzafakefakefakefake.",
-      "output": "use [REDACTED]"
+      "input": "use AIzafakefakefakefake, not AIzaakefakefakefake",
+      "output": "use [REDACTED], not AIzaakefakefakefake"
     },
     {
-      "input": "use xapp-fakefakefakefake.",
-      "output": "use [REDACTED]"
+      "input": "use xapp-fakefakefake, not xapp-akefakefake",
+      "output": "use [REDACTED], not xapp-akefakefake"
     },
     {
-      "input": "use xoxb-fakefakefakefake.",
-      "output": "use [REDACTED]"
+      "input": "use xoxb-fakefakefake, not xoxb-akefakefake",
+      "output": "use [REDACTED], not xoxb-akefakefake"
     },
     {
-      "input": "use xoxp-fakefakefakefake.",
-      "output": "use [REDACTED]"
+      "input": "use xoxp-fakefakefake, not xoxp-akefakefake",
+      "output": "use [REDACTED], not xoxp-akefakefake"
     },
     {
-      "input": "use xoxa-fakefakefakefake.",
-      "output": "use [REDACTED]"
+      "input": "use xoxa-fakefakefake, not xoxa-akefakefake",
+      "output": "use [REDACTED], not xoxa-akefakefake"
     },
     {
-      "input": "use xoxr-fakefakefakefake.",
-      "output": "use [REDACTED]"
+      "input": "use xoxr-fakefakefake, not xoxr-akefakefake",
+      "output": "use [REDACTED], not xoxr-akefakefake"
     },
     {
-      "input": "use xoxs-fakefakefakefake.",
-      "output": "use [REDACTED]"
+      "input": "use xoxs-fakefakefake, not xoxs-akefakefake",
+      "output": "use [REDACTED], not xoxs-akefakefake"
     },
     {
-      "input": "use BEARER_fakefakefakefake.",
-      "output": "use [REDACTED]"
+      "input": "use BEARER_fakefakefake, not BEARER_akefakefake",
+      "output": "use [REDACTED], not BEARER_akefakefake"
     },
     {
       "input": "a\n-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----\nb",
       "output": "a\n[REDACTED]\nb"
     },
     {
+      "input": "a\n-----BEGIN PRIVATE KEY-----\nMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEA\n-----END PRIVATE KEY-----\nb",
+      "output": "a\n[REDACTED]\nb"
+    },
+    {
+      "input": "a\n-----BEGIN OPENSSH PRIVATE KEY-----\nMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEA\n-----END OPENSSH PRIVATE KEY-----\nb",
+      "output": "a\n[REDACTED]\nb"
+    },
+    {
+      "input": "a\n-----BEGIN OPENSSH PRIVATE-----\nMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEA\n-----END OPENSSH PRIVATE-----\nb",
+      "output": "a\n[REDACTED]\nb"
+    },
+    {
+      "input": "a\n-----BEGIN CERTIFICATE-----\nMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEA\n-----END CERTIFICATE-----\nb",
+      "output": "a\n-----BEGIN CERTIFICATE-----\nMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEA\n-----END CERTIFICATE-----\nb"
+    },
+    {
+      "input": "a\n-----BEGIN PUBLIC KEY-----\nMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEA\n-----END PUBLIC KEY-----\nb",
+      "output": "a\n-----BEGIN PUBLIC KEY-----\nMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEA\n-----END PUBLIC KEY-----\nb"
+    },
+    {
+      "input": "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEA\nMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEA\n... (cut)",
+      "output": "[REDACTED]\n... (cut)"
+    },
+    {
       "input": "1\t-----BEGIN PRIVATE KEY-----\n2\tMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEA\n3\tcut",
       "output": "1\t[REDACTED]\n3\tcut"
+    },
+    {
+      "input": "1\t-----BEGIN PRIVATE KEY-----\n2\tMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEA\n3\tMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEA",
+      "output": "1\t[REDACTED]"
+    },
+    {
+      "input": "-----BEGIN PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\nMIIEpAIBAAKCAQE\n+/=+/=+/=+/=+/=+",
+      "output": "[REDACTED]\nMIIEpAIBAAKCAQE\n+/=+/=+/=+/=+/=+"
+    },
+    {
+      "input": "look for -----BEGIN PRIVATE KEY----- in the file",
+      "output": "look for -----BEGIN PRIVATE KEY----- in the file"
+    },
+    {
+      "input": "-----BEGIN PRIVATE KEY",
+      "output": "-----BEGIN PRIVATE KEY"
+    },
+    {
+      "input": "-----BEGIN CERTIFICATE-----\n-----BEGIN PRIVATE KEY-----\nMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEAMIIEpAIBAAKCAQEA\n-----END PRIVATE KEY-----",
+      "output": "-----BEGIN CERTIFICATE-----\n[REDACTED]"
     },
     {
       "input": "Authorization: Bearer hunter2hunter2",
       "output": "Authorization: Bearer [REDACTED]"
     },
     {
-      "input": "Bearer of bad news",
-      "output": "Bearer of bad news"
+      "input": "BEARER hunter2hunt, bearer hunter2hunte. Bearer of bad news",
+      "output": "BEARER hunter2hunt, bearer [REDACTED] Bearer of bad news"
     },
     {
       "input": "Authorization: Basic c2FtOmh1bnRlcjJodW50ZXIy",
       "output": "Authorization: Basic [REDACTED]"
     },
     {
+      "input": "curl -H 'proxy-authorization:basic  c2FtOmh1bnRlcjJodW50ZXIy' https://host",
+      "output": "curl -H 'proxy-authorization:basic  [REDACTED]' https://host"
+    },
+    {
+      "input": "{\"content\":\"{\\\"Authorization\\\": \\\"Basic c2FtOmh1bnRlcjJodW50ZXIy\\\"}\"}",
+      "output": "{\"content\":\"{\\\"Authorization\\\": \\\"Basic [REDACTED]\\\"}\"}"
+    },
+    {
       "input": "AUTH='Basic c2FtOnBhc3M='",
       "output": "AUTH='Basic [REDACTED]'"
+    },
+    {
+      "input": "AUTH='Basic Omh1bnRlcjJodW50ZXIy' or 'Basic\tOmh1bnRlcjJodW50ZXIy' or 'BasicOmh1bnRlcjJodW50ZXIy'",
+      "output": "AUTH='Basic [REDACTED]' or 'Basic\t[REDACTED]' or 'BasicOmh1bnRlcjJodW50ZXIy'"
+    },
+    {
+      "input": "AUTH='Basic c2FtOj4+Pj8/P2h1bnRlcjI=' or 'Basic c2FtOj4-Pj8_P2h1bnRlcjI'",
+      "output": "AUTH='Basic [REDACTED]' or 'Basic [REDACTED]'"
+    },
+    {
+      "input": "AUTH='Basic c2FtOnBhc3MK' or 'Basic c2FtOnBhc3MNCg==' or 'Basic YTpiY2QA' or 'Basic YTo='",
+      "output": "AUTH='Basic [REDACTED]' or 'Basic [REDACTED]' or 'Basic YTpiY2QA' or 'Basic YTo='"
+    },
+    {
+      "input": "OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic%20c2FtOj4%2BPj8%2fP2h1bnRlcjI%3D,x-team=a",
+      "output": "OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic%20[REDACTED],x-team=a"
+    },
+    {
+      "input": "Basic YTpi. Basic YTpiYw== Basic YTpiYw=.. Basic YWJjZGVm",
+      "output": "Basic YTpi. Basic [REDACTED] Basic [REDACTED] Basic YWJjZGVm"
+    },
+    {
+      "input": "Basic //////////8= Basic c2FtOnBhc3Nz.x Basic YTpKYmNk",
+      "output": "Basic //////////8= Basic [REDACTED] Basic [REDACTED]"
+    },
+    {
+      "input": "Authorization: Basic os_v2_app_hunter2 Basic os_v2_app_hunter2",
+      "output": "Authorization: Basic [REDACTED] Basic os_v2_app_hunter2"
+    },
+    {
+      "input": "Authorization: Basic os_v2_app_hunt2 Authorization: Basic os_v2_app_hunt12",
+      "output": "Authorization: Basic os_v2_app_hunt2 Authorization: Basic [REDACTED]"
     },
     {
       "input": "Authorization: Basic authentication is off",
       "output": "Authorization: Basic authentication is off"
     },
     {
-      "input": "postgres://sam:pw@db:5432/app",
-      "output": "postgres://sam:[REDACTED]@db:5432/app"
+      "input": "Authorization: Basic authenticationisnowoff",
+      "output": "Authorization: Basic authenticationisnowoff"
     },
     {
-      "input": "http://localhost:3000/@me",
-      "output": "http://localhost:3000/@me"
+      "input": "request.set(\"Authorization\", \"Basic os_v2_app_hunter2hunter2\")",
+      "output": "request.set(\"Authorization\", \"Basic [REDACTED]\")"
+    },
+    {
+      "input": "headers[\"Authorization\"] = \"Basic os_v2_app_hunter2hunter2\"",
+      "output": "headers[\"Authorization\"] = \"Basic [REDACTED]\""
+    },
+    {
+      "input": "auth => `Authorization` => `Basic os_v2_app_hunter2hunter2`",
+      "output": "auth => `Authorization` => `Basic [REDACTED]`"
+    },
+    {
+      "input": "request.set(\r\n\t\"Authorization\",\n  \"Basic os_v2_app_hunter2hunter2\"\n)",
+      "output": "request.set(\r\n\t\"Authorization\",\n  \"Basic [REDACTED]\"\n)"
+    },
+    {
+      "input": "{\"code\":\"set(\\n\\t\\\"Authorization\\\",\\r\\n\\t\\\"Basic os_v2_app_hunter2hunter2\\\")\"}",
+      "output": "{\"code\":\"set(\\n\\t\\\"Authorization\\\",\\r\\n\\t\\\"Basic [REDACTED]\\\")\"}"
+    },
+    {
+      "input": "Authorization: Basic $CREDENTIALS or Basic ${btoa(`${user}:${pass}`)}",
+      "output": "Authorization: Basic $CREDENTIALS or Basic ${btoa(`${user}:${pass}`)}"
+    },
+    {
+      "input": "basic src/auth/login2.rs and basic 550e8400-e29b-41d4-a716-446655440000",
+      "output": "basic src/auth/login2.rs and basic 550e8400-e29b-41d4-a716-446655440000"
+    },
+    {
+      "input": "password= Authorization: Basic c2FtOmh1bnRlcjJodW50ZXIy",
+      "output": "password= [REDACTED] Basic [REDACTED]"
+    },
+    {
+      "input": "postgres://sam:pw@db:5432/app redis://:p@ss=word@cache",
+      "output": "postgres://sam:[REDACTED]@db:5432/app redis://:[REDACTED]@cache"
+    },
+    {
+      "input": "DATABASE_URL=\"mysql://a:b@c/d\" https://sam:pw@host/",
+      "output": "DATABASE_URL=\"mysql://a:[REDACTED]@c/d\" https://sam:[REDACTED]@host/"
+    },
+    {
+      "input": "http://localhost:3000/@me ssh://git@host:22/repo https://sam:@host",
+      "output": "http://localhost:3000/@me ssh://git@host:22/repo https://sam:@host"
+    },
+    {
+      "input": "postgres://$USER:$PASS@db postgres://a:{pass}@db postgres://a:[pass]@db",
+      "output": "postgres://$USER:$PASS@db postgres://a:{pass}@db postgres://a:[pass]@db"
+    },
+    {
+      "input": "'x://a:b'@c \"x://a:b\"@c `x://a:b`@c x://a:b\\@c x://a:b<@c x://a:b>@c x://a:b?@c x://a:b#@c x://a:b @c",
+      "output": "'x://a:b'@c \"x://a:b\"@c `x://a:b`@c x://a:b\\@c x://a:b<@c x://a:b>@c x://a:b?@c x://a:b#@c x://a:b @c"
+    },
+    {
+      "input": "password=hunter2h passwd=hunter2h MYSQL_PWD=hunter2h secret=hunter2h token=hunter2h PWD=hunter2h",
+      "output": "password=[REDACTED] passwd=[REDACTED] MYSQL_PWD=[REDACTED] secret=[REDACTED] token=[REDACTED] PWD=hunter2h"
+    },
+    {
+      "input": "access_key=hunter2h api-key=hunter2h privatekey=hunter2h SECRET_KEY=hunter2h key=hunter2h public_key=hunter2h",
+      "output": "access_key=[REDACTED] api-key=[REDACTED] privatekey=[REDACTED] SECRET_KEY=[REDACTED] key=hunter2h public_key=hunter2h"
+    },
+    {
+      "input": "password=hunter2 password=hunter2h",
+      "output": "password=hunter2 password=[REDACTED]"
     },
     {
       "input": "password='correct horse' api_key: hunter2hunter2, x-api-key=short",
       "output": "password='[REDACTED]' api_key: [REDACTED], x-api-key=short"
     },
     {
-      "input": "AWS_SECRET_ACCESS_KEY=hunter2hunter2 PGPASSWORD=hunter2hunter2 MYSQL_PWD=hunter2hunter2",
-      "output": "AWS_SECRET_ACCESS_KEY=[REDACTED] PGPASSWORD=[REDACTED] MYSQL_PWD=[REDACTED]"
+      "input": "password=\"correct horse\"; token = \t hunter2hunter2; secret : 'never closed",
+      "output": "password=\"[REDACTED]\"; token = \t [REDACTED]; secret : '[REDACTED]"
+    },
+    {
+      "input": "AWS_SECRET_ACCESS_KEY=hunter2hunter2 PGPASSWORD=hunter2hunter2",
+      "output": "AWS_SECRET_ACCESS_KEY=[REDACTED] PGPASSWORD=[REDACTED]"
     },
     {
       "input": "token: \"client_secret\": \"hunter2hunter2\"",
       "output": "token: \"client_secret\": \"[REDACTED]\""
     },
     {
-      "input": "password=x&token: hunter2hunter2",
-      "output": "password=x&token: [REDACTED]"
+      "input": "token: client_secret hunter2hunter2; token: api_token = hunter2hunter2",
+      "output": "token: [REDACTED] hunter2hunter2; token: api_token = [REDACTED]"
     },
     {
-      "input": "TOKEN=$TOKEN PWD=/home/sam/project secret=[a]",
-      "output": "TOKEN=$TOKEN PWD=/home/sam/project secret=[a]"
+      "input": "password=x&token: hunter2hunter2 password=&api_key: hunter2hunter2",
+      "output": "password=x&token: [REDACTED] password=&api_key: [REDACTED]"
+    },
+    {
+      "input": "TOKEN=$TOKEN_FROM_ENV PWD=/home/sam/project secret=[a list of them] token=${TOKEN}",
+      "output": "TOKEN=$TOKEN_FROM_ENV PWD=/home/sam/project secret=[a list of them] token=${TOKEN}"
+    },
+    {
+      "input": "token=hunter2hunter2) token=hunter2hunter2} token=hunter2hunter2] token=hunter2hunter2; token=hunter2hunter2\"",
+      "output": "token=[REDACTED]) token=[REDACTED]} token=[REDACTED]] token=[REDACTED]; token=[REDACTED]\""
+    },
+    {
+      "input": "TOKEN_FILE=/run/secrets/t token=hunter2hunter2\npassword\n=hunter2hunter2 password\"\\' =hunter2hunter2",
+      "output": "TOKEN_FILE=/run/secrets/t token=[REDACTED]\npassword\n=hunter2hunter2 password\"\\' =[REDACTED]"
     },
     {
       "input": "{\"content\":\"USER=sam\\npassword=hunter2hunter2\\nPORT=80\"}",
       "output": "{\"content\":\"USER=sam\\npassword=[REDACTED]\\nPORT=80\"}"
     },
     {
+      "input": "{\"content\":\"a: 1\\r\\ntoken=hunter2hunter2\\r\\ntoken=hunter2hunter2\\tb\"}",
+      "output": "{\"content\":\"a: 1\\r\\ntoken=[REDACTED]\\r\\ntoken=[REDACTED]\\tb\"}"
+    },
+    {
       "input": "{\"content\":\"{\\\"password\\\": \\\"hunter2\\\\\\\"hunter2\\\", \\\"user\\\": \\\"sam\\\"}\"}",
       "output": "{\"content\":\"{\\\"password\\\": \\\"[REDACTED]\\\", \\\"user\\\": \\\"sam\\\"}\"}"
     },
     {
+      "input": "{\"password\": \"hunter2\\\"hunter2\", \"token=hunter2hunter2\\\"}",
+      "output": "{\"password\": \"[REDACTED]\", \"token=[REDACTED]\\\"}"
+    },
+    {
+      "input": "{\"content\":\"keys:\\nghp_fakefakefakefake\\rghp_fakefakefakefake\\tghp_fakefakefakefake\\xghp_fakefakefakefake\"}",
+      "output": "{\"content\":\"keys:\\n[REDACTED]\\r[REDACTED]\\t[REDACTED]\\xghp_fakefakefakefake\"}"
+    },
+    {
+      "input": "nghp_fakefakefakefake _ghp_fakefakefakefake é ghp_fakefakefakefake ghp_fake.fa+ke/fa=ke-fa_ke!",
+      "output": "nghp_fakefakefakefake _[REDACTED] é [REDACTED] [REDACTED]!"
+    },
+    {
+      "input": "Bearer access_token='hunter2hunter2'",
+      "output": "Bearer [REDACTED]'[REDACTED]'"
+    },
+    {
       "input": "src/auth/token.rs:88 reads the token from the keychain",
       "output": "src/auth/token.rs:88 reads the token from the keychain"
+    },
+    {
+      "input": "",
+      "output": ""
     }
   ]
 }

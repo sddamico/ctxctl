@@ -3,12 +3,16 @@
 //! The dependency rules are read from Cargo. The rest become each crate's `clippy.toml`, which clippy
 //! reads in place of the root's.
 
+mod std_functions;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
 use serde_json::Value;
+
+use std_functions::{StdFunctions, Toolchain};
 
 struct Layer {
     name: &'static str,
@@ -168,6 +172,7 @@ const LAYERS: &[Layer] = &[
             "rusqlite",
             "serde_json",
             "tempfile",
+            "toml",
         ],
         tests_use: &[],
         known_crossings: &[],
@@ -176,7 +181,8 @@ const LAYERS: &[Layer] = &[
     },
 ];
 
-/// Checks what the crates depend on, and writes or checks their `clippy.toml` files.
+/// Checks what the crates depend on, and writes or checks the list of std's functions and the crates'
+/// `clippy.toml` files that are made from it.
 pub fn run(root: &Path, check: bool) -> Result<(), String> {
     let packages = workspace_packages(root)?;
     let mut problems = Vec::new();
@@ -191,7 +197,21 @@ pub fn run(root: &Path, check: bool) -> Result<(), String> {
             problems.push(format!("LAYERS names {}, which is not in the workspace", layer.name));
         }
     }
-    let files = clippy_files(root, &packages)?;
+    let pinned = Toolchain::pinned(root)?;
+    let std = if check {
+        StdFunctions::read(root)?
+    } else {
+        StdFunctions::document(&pinned)?
+    };
+    if std.toolchain != pinned {
+        return Err(format!(
+            "std's functions come from {:?}, but rust-toolchain.toml pins {pinned:?}: run `cargo run -p xtask -- \
+             layers` with the pinned toolchain",
+            std.toolchain
+        ));
+    }
+    let mut files = clippy_files(root, &packages, &std)?;
+    files.insert(std_functions::FILE.to_string(), std.to_json());
     problems.extend(crate::write_or_check(root, &files, check, "layers").err());
     if problems.is_empty() {
         println!("xtask layers: {} crates keep to their layers", packages.len());
@@ -205,7 +225,7 @@ struct Package {
     name: String,
     /// Relative to the root.
     dir: String,
-    manifest: String,
+    manifest: toml::Table,
     has_clippy_file: bool,
     dependencies: Vec<Dependency>,
 }
@@ -234,7 +254,8 @@ impl Package {
                 ));
             }
         }
-        if !self.manifest.contains("\n[lints]\nworkspace = true\n") {
+        let lints = self.manifest.get("lints").and_then(|lints| lints.get("workspace"));
+        if lints.and_then(toml::Value::as_bool) != Some(true) {
             problems.push(format!("{name} doesn't take the workspace's lints"));
         }
         if self.has_clippy_file && layer.denies.is_empty() {
@@ -263,11 +284,14 @@ fn workspace_packages(root: &Path) -> Result<Vec<Package>, String> {
 fn read_package(root: &Path, package: &Value) -> Result<Package, String> {
     let manifest_path = Path::new(field(package, "manifest_path")?);
     let dir = manifest_path.parent().unwrap_or(root);
+    let manifest = fs::read_to_string(manifest_path).map_err(|e| format!("{}: {e}", manifest_path.display()))?;
     let dependencies = package.get("dependencies").and_then(Value::as_array);
     Ok(Package {
         name: field(package, "name")?.to_string(),
         dir: dir.strip_prefix(root).unwrap_or(dir).to_string_lossy().into_owned(),
-        manifest: fs::read_to_string(manifest_path).map_err(|e| format!("{}: {e}", manifest_path.display()))?,
+        manifest: manifest
+            .parse()
+            .map_err(|e| format!("{}: {e}", manifest_path.display()))?,
         has_clippy_file: ["clippy.toml", ".clippy.toml"]
             .iter()
             .any(|file| dir.join(file).exists()),
@@ -286,18 +310,16 @@ fn read_package(root: &Path, package: &Value) -> Result<Package, String> {
 
 fn field<'a>(value: &'a Value, name: &str) -> Result<&'a str, String> {
     let text = value.get(name).and_then(Value::as_str);
-    text.ok_or_else(|| format!("cargo metadata has no `{name}`"))
+    text.ok_or_else(|| format!("no `{name}` in the JSON"))
 }
 
 /// The `clippy.toml` of each crate that has a layer's limits: the root's settings, then what the layer denies.
-fn clippy_files(root: &Path, packages: &[Package]) -> Result<BTreeMap<String, String>, String> {
+fn clippy_files(root: &Path, packages: &[Package], std: &StdFunctions) -> Result<BTreeMap<String, String>, String> {
     let settings = fs::read_to_string(root.join("clippy.toml")).map_err(|e| format!("clippy.toml: {e}"))?;
     let settings = settings
         .trim_end()
         .strip_suffix(']')
         .ok_or("the root clippy.toml must end with its disallowed-methods list")?;
-    let docs = tempfile::tempdir().map_err(|e| e.to_string())?;
-    document_std(docs.path())?;
 
     let mut files = BTreeMap::new();
     for layer in LAYERS {
@@ -313,7 +335,7 @@ fn clippy_files(root: &Path, packages: &[Package]) -> Result<BTreeMap<String, St
              {settings}"
         );
         for (effect, reason) in layer.denies {
-            for path in effect.functions(docs.path())? {
+            for path in effect.functions(std) {
                 if !layer.except.contains(&path.as_str()) {
                     text.push_str(&format!("    {{ path = \"{path}\", reason = \"{reason}\" }},\n"));
                 }
@@ -328,9 +350,9 @@ fn clippy_files(root: &Path, packages: &[Package]) -> Result<BTreeMap<String, St
 impl Effect {
     /// The functions that a program needs to have this effect. A file, a process or a socket comes
     /// from one of these, so what can be done with it afterwards isn't listed.
-    fn functions(&self, docs: &Path) -> Result<BTreeSet<String>, String> {
+    fn functions(&self, std: &StdFunctions) -> BTreeSet<String> {
         let (modules, others): (&[&str], &[&str]) = match self {
-            Self::Files => (&["fs", "path", "os/unix/fs"], &[]),
+            Self::Files => (&["fs", "path", "os/unix/fs"], YES_OR_NO_ABOUT_A_FILE),
             Self::Env => (&["env"], &[]),
             Self::Processes => (&["process", "os/unix/process"], &[]),
             Self::Network => (&["net", "os/unix/net"], &["std::net::ToSocketAddrs::to_socket_addrs"]),
@@ -338,17 +360,27 @@ impl Effect {
             Self::Time => (&[], &["std::time::Instant::now"]),
             Self::RawText => (&[], &["ctxctl_transcript::parse_line"]),
         };
-        let mut functions: BTreeSet<String> = others.iter().map(ToString::to_string).collect();
-        for module in modules {
-            let found = entry_points(docs, module)?;
-            if found.is_empty() {
-                return Err(format!("found no functions in rustdoc's pages for std's {module}"));
-            }
-            functions.extend(found);
-        }
-        Ok(functions)
+        let is_harmless = |path: &str| {
+            let ty = path.rsplit_once("::").map_or("", |(ty, _)| ty);
+            HARMLESS.contains(&path) || HARMLESS.contains(&ty)
+        };
+        let from_std = modules.iter().flat_map(|module| std.in_module(module));
+        from_std
+            .filter(|path| !is_harmless(path))
+            .cloned()
+            .chain(others.iter().map(ToString::to_string))
+            .collect()
     }
 }
+
+/// The methods of `Path` that ask the operating system and hide its error in a `bool`. The list of std's
+/// functions leaves them out, because their signatures are those of `is_absolute` and `has_root`.
+const YES_OR_NO_ABOUT_A_FILE: &[&str] = &[
+    "std::path::Path::exists",
+    "std::path::Path::is_dir",
+    "std::path::Path::is_file",
+    "std::path::Path::is_symlink",
+];
 
 /// Functions and types in the modules above that touch nothing outside the program.
 const HARMLESS: &[&str] = &[
@@ -362,116 +394,11 @@ const HARMLESS: &[&str] = &[
     "std::net::SocketAddrV4",
     "std::net::SocketAddrV6",
     "std::os::unix::net::SocketAddr",
-    "std::path::Path::ends_with",
-    "std::path::Path::has_root",
-    "std::path::Path::is_absolute",
-    "std::path::Path::is_empty",
-    "std::path::Path::is_relative",
     "std::path::Path::new",
-    "std::path::Path::starts_with",
     "std::path::PathBuf",
     "std::path::is_separator",
     "std::process::Stdio",
 ];
-
-/// Has rustdoc describe the std that this toolchain links, so the lists follow a toolchain upgrade. It
-/// reads the compiled std, so it needs neither its source nor its documentation installed.
-fn document_std(dir: &Path) -> Result<(), String> {
-    let source = dir.join("lib.rs");
-    fs::write(
-        &source,
-        "#[doc(inline)] pub use std::{env, fs, net, os, path, process};",
-    )
-    .map_err(|e| e.to_string())?;
-    let out = Command::new(Path::new(env!("CARGO")).with_file_name("rustdoc"))
-        .args(["--edition=2024", "--crate-name=std_io", "--out-dir"])
-        .arg(dir)
-        .arg(source)
-        .output()
-        .map_err(|e| format!("rustdoc: {e}"))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(format!("rustdoc: {}", String::from_utf8_lossy(&out.stderr)))
-    }
-}
-
-/// The stable functions in a module of std that can be called without a value from that module.
-fn entry_points(docs: &Path, module: &str) -> Result<Vec<String>, String> {
-    let pages = docs.join("std_io").join(module);
-    let std_path = format!("std::{}", module.replace('/', "::"));
-    let mut found = Vec::new();
-    for page in fs::read_dir(&pages).map_err(|e| format!("{}: {e}", pages.display()))? {
-        let page = page.map_err(|e| e.to_string())?.path();
-        let name = page.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let html = || fs::read_to_string(&page).map_err(|e| format!("{}: {e}", page.display()));
-        match name.split('.').collect::<Vec<_>>().as_slice() {
-            ["fn", function, "html"] if !is_unstable(&html()?) => found.push(format!("{std_path}::{function}")),
-            ["struct" | "enum", ty, "html"] => {
-                let ty = format!("{std_path}::{ty}");
-                let starts =
-                    |method: &Method| method.takes_no_self() || (ty == "std::path::Path" && method.asks_the_os());
-                found.extend(
-                    methods(&html()?)
-                        .filter(starts)
-                        .map(|method| format!("{ty}::{}", method.name)),
-                );
-            }
-            _ => {}
-        }
-    }
-    found.retain(|path| {
-        let ty = path.rsplit_once("::").map_or("", |(ty, _)| ty);
-        !HARMLESS.contains(&path.as_str()) && !HARMLESS.contains(&ty)
-    });
-    Ok(found)
-}
-
-struct Method {
-    name: String,
-    /// The rest of the declaration without its spaces, such as `<P>(path:P)->Result<File,Error>whereP:AsRef<Path>,`.
-    signature: String,
-}
-
-impl Method {
-    fn takes_no_self(&self) -> bool {
-        let first = self.signature.split_once('(').map_or("", |(_, arguments)| arguments);
-        let first = first.split([',', ')']).next().unwrap_or_default();
-        !first.ends_with("self") && !first.starts_with("self:")
-    }
-
-    /// Only the operating system fails with an `io::Error`. A yes or no can hide one.
-    fn asks_the_os(&self) -> bool {
-        let returned = self.signature.split_once("->").map_or("", |(_, returned)| returned);
-        returned.starts_with("bool") || (returned.starts_with("Result<") && returned.contains(",Error>"))
-    }
-}
-
-/// The stable public methods on a type's page.
-fn methods(page: &str) -> impl Iterator<Item = Method> {
-    page.split("<h4 class=\"code-header\">").skip(1).filter_map(|section| {
-        let (declaration, after) = section.split_once("</h4>")?;
-        let declaration = without_tags(declaration);
-        let (_, declaration) = declaration.strip_prefix("pub ")?.split_once("fn ")?;
-        let (name, signature) = declaration.split_at(declaration.find(['<', '('])?);
-        (!is_unstable(after)).then(|| Method {
-            name: name.to_string(),
-            signature: signature.split_whitespace().collect(),
-        })
-    })
-}
-
-fn is_unstable(html: &str) -> bool {
-    html.contains("class=\"stab unstable\"")
-}
-
-fn without_tags(html: &str) -> String {
-    let text: String = html
-        .split('<')
-        .map(|piece| piece.split_once('>').map_or(piece, |(_, text)| text))
-        .collect();
-    text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
-}
 
 #[cfg(test)]
 mod tests {

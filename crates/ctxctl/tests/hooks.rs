@@ -90,7 +90,11 @@ fn a_hook_reports_input_it_cannot_use_and_lets_the_harness_carry_on() {
 fn an_mcp_server_indexes_nothing_until_a_tool_is_called() {
     let tmp = TempDir::new().unwrap();
     let transcript = tmp.path().join("s1.jsonl");
-    fs::write(&transcript, include_str!("../../../tests/fixtures/claude_sample.jsonl")).unwrap();
+    fs::write(
+        &transcript,
+        include_str!("../../../tests/fixtures/transcripts/claude_sample.jsonl"),
+    )
+    .unwrap();
     let bind = json!({"session_id": "s1", "transcript_path": transcript, "tool_use_id": "toolu_1"});
     complaint(tmp.path(), ["claude", "pre-tool-use"], bind.to_string().as_bytes());
 
@@ -294,7 +298,7 @@ fn the_agy_meter_can_be_turned_off() {
     let tmp = TempDir::new().unwrap();
     let logs = tmp.path().join("c1/.system_generated/logs");
     fs::create_dir_all(&logs).unwrap();
-    let rows = include_str!("../../../tests/fixtures/agy_sample.jsonl");
+    let rows = include_str!("../../../tests/fixtures/transcripts/agy_sample.jsonl");
     fs::write(logs.join("transcript_full.jsonl"), rows).unwrap();
     let input = json!({"conversationId": "c1", "invocationNum": 0, "artifactDirectoryPath": tmp.path().join("c1")});
     for (setting, shown) in [("0", false), ("1", true)] {

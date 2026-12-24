@@ -181,7 +181,11 @@ mod tests {
         let clock = Arc::new(SettableClock(AtomicU64::new(1_700_000_000)));
         let app = CtxApp::open(AppConfig::rooted_at(tmp.path()), clock.clone()).unwrap();
         let transcript = tmp.path().join("s1.jsonl");
-        fs::write(&transcript, include_str!("../../../tests/fixtures/claude_sample.jsonl")).unwrap();
+        fs::write(
+            &transcript,
+            include_str!("../../../tests/fixtures/transcripts/claude_sample.jsonl"),
+        )
+        .unwrap();
         let session = claude_session("s1", &transcript);
         assert!(app.before_compaction(&session, None).is_empty());
 
@@ -256,7 +260,11 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let app = make_app(&tmp, 1_700_000_120);
         let transcript = tmp.path().join("claude.jsonl");
-        fs::write(&transcript, include_str!("../../../tests/fixtures/claude_sample.jsonl")).unwrap();
+        fs::write(
+            &transcript,
+            include_str!("../../../tests/fixtures/transcripts/claude_sample.jsonl"),
+        )
+        .unwrap();
         let session = claude_session("s-meter", &transcript);
 
         let first = app.turn_started(&session).unwrap();

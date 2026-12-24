@@ -1,4 +1,4 @@
-use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -51,14 +51,16 @@ impl ContextLimits {
     /// the environment, and ignores it in a settings file.
     const LEAST_CLAUDE_COMPACT: u64 = 100_000;
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "`AppConfig::from_env` calls this to read the harnesses' own variables"
-    )]
-    pub(crate) fn load(claude_config_dir: &Path, codex_home: &Path) -> Self {
-        let var = |name| env::var(name).ok();
+    /// `var` looks up one of the harnesses' own variables.
+    pub(crate) fn load(
+        claude_config_dir: &Path,
+        codex_home: &Path,
+        cwd: Option<PathBuf>,
+        var: impl Fn(&str) -> Option<OsString>,
+    ) -> Self {
+        let claude_project = var("CLAUDE_PROJECT_DIR").map(PathBuf::from);
+        let var = |name| var(name)?.into_string().ok();
         let is_on = |name| var(name).is_some_and(|v| !matches!(v.trim(), "" | "0" | "false"));
-        let claude_project = env::var_os("CLAUDE_PROJECT_DIR").map(PathBuf::from);
         Self {
             claude_unknown_model_window: var("CLAUDE_CODE_MAX_CONTEXT_TOKENS").and_then(|v| parse_tokens(&v)),
             claude_compact: var("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
@@ -68,7 +70,7 @@ impl ContextLimits {
             claude_settings: claude_settings_files(claude_config_dir, claude_project.as_deref()),
             codex: CodexConfig {
                 home: codex_home.to_path_buf(),
-                cwd: env::current_dir().ok(),
+                cwd,
             },
             agy_compact: var("AGY_CLI_AUTO_COMPACT_OVERRIDE").and_then(|v| parse_compact_at(&v)),
         }

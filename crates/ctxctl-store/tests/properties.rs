@@ -193,21 +193,24 @@ fn session_rows() -> impl Strategy<Value = (Harness, String)> {
     let fixture = select(vec![
         (
             Harness::Claude,
-            include_str!("../../../tests/fixtures/claude_sample.jsonl"),
+            include_str!("../../../tests/fixtures/transcripts/claude_sample.jsonl"),
         ),
         (
             Harness::Claude,
-            include_str!("../../../tests/fixtures/claude_repl.jsonl"),
+            include_str!("../../../tests/fixtures/transcripts/claude_repl.jsonl"),
         ),
         (
             Harness::Codex,
-            include_str!("../../../tests/fixtures/codex_sample.jsonl"),
+            include_str!("../../../tests/fixtures/transcripts/codex_sample.jsonl"),
         ),
         (
             Harness::Codex,
-            include_str!("../../../tests/fixtures/codex_script_tools.jsonl"),
+            include_str!("../../../tests/fixtures/transcripts/codex_script_tools.jsonl"),
         ),
-        (Harness::Agy, include_str!("../../../tests/fixtures/agy_sample.jsonl")),
+        (
+            Harness::Agy,
+            include_str!("../../../tests/fixtures/transcripts/agy_sample.jsonl"),
+        ),
     ]);
     fixture.prop_flat_map(|(harness, rows)| {
         let rows: Vec<&str> = rows.lines().collect();

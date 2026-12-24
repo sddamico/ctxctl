@@ -515,7 +515,7 @@ mod tests {
     fn planted_secret_never_appears_in_db_search_read_or_inspect() {
         let tmp = TempDir::new().unwrap();
         let transcript = tmp.path().join("claude.jsonl");
-        let fixture = include_str!("../../../tests/fixtures/claude_sample.jsonl");
+        let fixture = include_str!("../../../tests/fixtures/transcripts/claude_sample.jsonl");
         fs::write(&transcript, fixture).unwrap();
 
         let store = ArchiveStore::open(tmp.path().join("state")).unwrap();

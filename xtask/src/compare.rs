@@ -1,4 +1,5 @@
-//! Indexes the local transcripts with two ctxctl builds and reports what differs.
+//! Indexes the local transcripts, and the inputs that `tests/golden/` records, with two ctxctl builds and
+//! reports what differs.
 
 mod capture;
 mod diff;
@@ -12,6 +13,7 @@ use std::thread;
 
 use ctxctl_app::AppConfig;
 use ctxctl_domain::Harness;
+use serde_json::{Value, json};
 
 use capture::{Server, capture_both};
 use diff::{Tally, compare};
@@ -19,17 +21,8 @@ use diff::{Tally, compare};
 struct Transcript {
     harness: Harness,
     path: PathBuf,
-}
-
-impl Transcript {
     /// Enough to find the file without printing the project it belongs to.
-    fn label(&self) -> String {
-        let name = match self.harness {
-            Harness::Claude | Harness::Codex => self.path.file_stem(),
-            Harness::Agy => self.path.ancestors().nth(3).and_then(Path::file_name),
-        };
-        name.unwrap_or_default().to_string_lossy().into_owned()
-    }
+    label: String,
 }
 
 pub fn run(root: &Path, old: &Path, new: Option<PathBuf>) -> Result<(), String> {
@@ -37,7 +30,9 @@ pub fn run(root: &Path, old: &Path, new: Option<PathBuf>) -> Result<(), String> 
         Some(path) => path,
         None => build(root)?,
     };
-    let transcripts = local_transcripts(&AppConfig::from_env());
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let mut transcripts = recorded_inputs(root, dir.path())?;
+    transcripts.extend(local_transcripts(&AppConfig::from_env()));
     let next = AtomicUsize::new(0);
     let tally = Mutex::new(Tally::default());
 
@@ -52,7 +47,7 @@ pub fn run(root: &Path, old: &Path, new: Option<PathBuf>) -> Result<(), String> 
                     }
                     let found = compare_builds(transcript, old, &new);
                     if let Ok(mut tally) = tally.lock() {
-                        tally.add(transcript.harness, &transcript.label(), found);
+                        tally.add(transcript.harness, &transcript.label, found);
                     }
                 }
             });
@@ -86,6 +81,37 @@ fn compare_builds(transcript: &Transcript, old: &Path, new: &Path) -> Result<dif
     Ok(compare(&old, &new))
 }
 
+/// The inputs in `tests/golden/`, as a transcript for each file. A new one can be recorded there with a
+/// result that no release gives, because `cargo test` has no other build to ask.
+fn recorded_inputs(root: &Path, dir: &Path) -> Result<Vec<Transcript>, String> {
+    let write = |harness: Harness, name: &str, row: fn(&str) -> String| {
+        let file = format!("tests/golden/{name}.json");
+        let golden = fs::read_to_string(root.join(&file)).map_err(|e| format!("{file}: {e}"))?;
+        let golden: Value = serde_json::from_str(&golden).map_err(|e| format!("{file}: {e}"))?;
+        let cases = golden.get("cases").and_then(Value::as_array);
+        let rows: Option<String> = cases
+            .ok_or(format!("{file} has no cases"))?
+            .iter()
+            .map(|case| Some(row(case.get("input")?.as_str()?) + "\n"))
+            .collect();
+        let path = dir.join(format!("{name}.jsonl"));
+        fs::write(&path, rows.ok_or(format!("{file} has a case without an input"))?).map_err(|e| e.to_string())?;
+        Ok::<_, String>(Transcript {
+            harness,
+            path,
+            label: file,
+        })
+    };
+    let prompt = |text: &str| json!({"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": text}).to_string();
+    Ok(vec![
+        write(Harness::Claude, "claude", str::to_string)?,
+        write(Harness::Codex, "codex", str::to_string)?,
+        write(Harness::Agy, "agy", str::to_string)?,
+        // Any harness will do: each redacts what it indexes.
+        write(Harness::Agy, "redactor", prompt)?,
+    ])
+}
+
 fn local_transcripts(config: &AppConfig) -> Vec<Transcript> {
     let mut found = Vec::new();
     for (harness, root) in [
@@ -100,7 +126,8 @@ fn local_transcripts(config: &AppConfig) -> Vec<Transcript> {
                 if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                     dirs.push(path);
                 } else if is_transcript(harness, &path) {
-                    found.push(Transcript { harness, path });
+                    let label = local_label(harness, &path);
+                    found.push(Transcript { harness, path, label });
                 }
             }
         }
@@ -108,6 +135,14 @@ fn local_transcripts(config: &AppConfig) -> Vec<Transcript> {
     // The longest take minutes, so start them first.
     found.sort_by_cached_key(|t| std::cmp::Reverse(fs::metadata(&t.path).map_or(0, |meta| meta.len())));
     found
+}
+
+fn local_label(harness: Harness, path: &Path) -> String {
+    let name = match harness {
+        Harness::Claude | Harness::Codex => path.file_stem(),
+        Harness::Agy => path.ancestors().nth(3).and_then(Path::file_name),
+    };
+    name.unwrap_or_default().to_string_lossy().into_owned()
 }
 
 fn is_transcript(harness: Harness, path: &Path) -> bool {

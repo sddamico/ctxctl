@@ -300,7 +300,11 @@ mod tests {
     fn purge_unlinks_per_session_db_atomically() {
         let tmp = TempDir::new().unwrap();
         let transcript = tmp.path().join("codex.jsonl");
-        fs::write(&transcript, include_str!("../../../tests/fixtures/codex_sample.jsonl")).unwrap();
+        fs::write(
+            &transcript,
+            include_str!("../../../tests/fixtures/transcripts/codex_sample.jsonl"),
+        )
+        .unwrap();
 
         let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
         let key = SessionKey::Codex {

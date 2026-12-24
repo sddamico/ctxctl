@@ -301,15 +301,12 @@ fn tool_error(msg: String) -> Value {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the tests write the transcripts that the tools read"
-)]
 mod tests {
     use super::*;
     use ctxctl_app::{AppConfig, HookIdentity, PinnedSession};
     use ctxctl_domain::{Clock, ReadCutoff, SessionKey};
     use std::fs;
+    use std::path::Path;
     use std::sync::Arc;
     use tempfile::TempDir;
 
@@ -324,18 +321,23 @@ mod tests {
         CtxApp::open(AppConfig::rooted_at(tmp.path()), Arc::new(FixedClock(1_700_000_000))).unwrap()
     }
 
+    /// Puts a transcript where its harness would.
+    #[expect(clippy::disallowed_methods, reason = "the harness writes this file")]
+    fn write_transcript(path: &Path, rows: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, rows).unwrap();
+    }
+
     #[test]
     fn mcp_wraps_all_retrieved_text_and_previews_as_untrusted() {
         let tmp = TempDir::new().unwrap();
         let app = open_app(&tmp);
 
-        let logs = tmp.path().join("agy/brain/conv-1/.system_generated/logs");
-        fs::create_dir_all(&logs).unwrap();
-        fs::write(
-            logs.join("transcript_full.jsonl"),
-            include_str!("../../../tests/fixtures/agy_sample.jsonl"),
-        )
-        .unwrap();
+        write_transcript(
+            &tmp.path()
+                .join("agy/brain/conv-1/.system_generated/logs/transcript_full.jsonl"),
+            include_str!("../../../tests/fixtures/transcripts/agy_sample.jsonl"),
+        );
 
         let meta = json!({
             "antigravity.google/conversation_id": "conv-1",
@@ -381,10 +383,10 @@ mod tests {
         let transcript = tmp.path().join("claude.jsonl");
         let fixture = format!(
             "{}{}",
-            include_str!("../../../tests/fixtures/claude_sample.jsonl"),
+            include_str!("../../../tests/fixtures/transcripts/claude_sample.jsonl"),
             "{\"type\":\"user\",\"uuid\":\"u99\",\"sessionId\":\"sess-canary\",\"origin\":{\"kind\":\"human\"},\"message\":{\"role\":\"user\",\"content\":\"CANARY_POST_CUTOFF_9911\"}}\n"
         );
-        fs::write(&transcript, fixture).unwrap();
+        write_transcript(&transcript, &fixture);
 
         let calls = [
             json!({ "name": "context_search", "arguments": { "query": "CANARY_POST_CUTOFF_9911", "mode": "literal" } }),
@@ -417,7 +419,10 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let app = open_app(&tmp);
         let transcript = tmp.path().join("claude.jsonl");
-        fs::write(&transcript, include_str!("../../../tests/fixtures/claude_sample.jsonl")).unwrap();
+        write_transcript(
+            &transcript,
+            include_str!("../../../tests/fixtures/transcripts/claude_sample.jsonl"),
+        );
         let session = HookIdentity::Claude {
             session_id: "s1".into(),
             agent_id: None,

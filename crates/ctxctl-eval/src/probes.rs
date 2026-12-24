@@ -449,7 +449,7 @@ mod tests {
         let transcript = tmp.path().join("claude.jsonl");
         let body = format!(
             "{}{}",
-            include_str!("../../../tests/fixtures/claude_sample.jsonl"),
+            include_str!("../../../tests/fixtures/transcripts/claude_sample.jsonl"),
             "{\"type\":\"user\",\"uuid\":\"u9\",\"sessionId\":\"sess-demo-1\",\"origin\":{\"kind\":\"human\"},\"message\":{\"role\":\"user\",\"content\":\"POST_CUTOFF_TICKET-9999 src/post/secret_future.rs\"}}\n"
         );
         fs::write(&transcript, body).unwrap();
@@ -473,7 +473,7 @@ mod tests {
     #[test]
     fn a_replay_gives_the_model_what_the_hook_gave_it_at_the_cutoff() {
         let tmp = TempDir::new().unwrap();
-        let rows = include_str!("../../../tests/fixtures/claude_sample.jsonl");
+        let rows = include_str!("../../../tests/fixtures/transcripts/claude_sample.jsonl");
         let candidate = candidate(tmp.path().join("whole.jsonl"));
         fs::write(&candidate.transcript_path, rows).unwrap();
         let store = ArchiveStore::open(tmp.path().join("eval")).unwrap();

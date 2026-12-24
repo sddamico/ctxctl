@@ -1,4 +1,5 @@
 use std::env;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use ctxctl_domain::PolicyLimits;
@@ -19,45 +20,42 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
-    #[expect(clippy::disallowed_methods, reason = "this is where the environment is read")]
     pub fn from_env() -> Self {
-        let home = env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
+        let home = var("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
 
-        let state_dir = env::var_os("CTXCTL_STATE_DIR")
+        let state_dir = var("CTXCTL_STATE_DIR")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .or_else(|| {
-                env::var_os("XDG_STATE_HOME")
+                var("XDG_STATE_HOME")
                     .filter(|v| !v.is_empty())
                     .map(|v| PathBuf::from(v).join("ctxctl"))
             })
             .unwrap_or_else(|| home.join(".local/state/ctxctl"));
 
-        let claude_config_dir = env::var_os("CLAUDE_CONFIG_DIR")
+        let claude_config_dir = var("CLAUDE_CONFIG_DIR")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".claude"));
 
-        let codex_home = env::var_os("CODEX_HOME")
+        let codex_home = var("CODEX_HOME")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".codex"));
 
-        let agy_data_dir = env::var_os("ANTIGRAVITY_APP_DATA_DIR")
+        let agy_data_dir = var("ANTIGRAVITY_APP_DATA_DIR")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".gemini/antigravity-cli"));
 
-        let context_limits = ContextLimits::load(&claude_config_dir, &codex_home);
+        let context_limits = ContextLimits::load(&claude_config_dir, &codex_home, current_dir(), var);
 
         Self {
             state_dir,
             claude_config_dir,
             codex_home,
             agy_data_dir,
-            agy_meter: env::var("CTXCTL_AGY_METER").as_deref() != Ok("0"),
+            agy_meter: var("CTXCTL_AGY_METER").is_none_or(|v| v != "0"),
             context_limits,
             limits: PolicyLimits::default(),
         }
@@ -75,4 +73,14 @@ impl AppConfig {
             limits: PolicyLimits::default(),
         }
     }
+}
+
+#[expect(clippy::disallowed_methods, reason = "this is where the environment is read")]
+fn var(name: &str) -> Option<OsString> {
+    env::var_os(name)
+}
+
+#[expect(clippy::disallowed_methods, reason = "this is where the working directory is read")]
+fn current_dir() -> Option<PathBuf> {
+    env::current_dir().ok()
 }

@@ -338,7 +338,7 @@ mod tests {
     fn each_prompt_is_archived_once_under_who_sent_it() {
         use Provenance::{Human, Peer, Reminder, Unattributed};
 
-        let events: Vec<ParsedEvent> = include_str!("../../../tests/fixtures/claude_prompts.jsonl")
+        let events: Vec<ParsedEvent> = include_str!("../../../tests/fixtures/transcripts/claude_prompts.jsonl")
             .lines()
             .filter_map(|line| parse_claude_line(line).unwrap())
             .collect();

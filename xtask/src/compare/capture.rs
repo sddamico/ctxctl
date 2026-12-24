@@ -86,7 +86,12 @@ fn open_archive(state_dir: &Path) -> Result<Connection, String> {
         .map(|entry| entry.path())
         .find(|path| path.extension().is_some_and(|ext| ext == "db"))
         .ok_or("no archive was written")?;
-    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| e.to_string())
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "`open_conn` would change a file that another build's server has open"
+    )]
+    let archive = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY);
+    archive.map_err(|e| e.to_string())
 }
 
 /// Reads whatever columns the build has, since the two can differ.

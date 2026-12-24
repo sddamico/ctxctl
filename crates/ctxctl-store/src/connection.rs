@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, ErrorCode};
+use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior};
 
 use crate::StoreError;
 
@@ -25,6 +25,13 @@ pub(crate) fn open_conn(path: &Path) -> Result<Connection, StoreError> {
     switch_to_wal(&conn)?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     Ok(conn)
+}
+
+/// Locks the file before the first read, so what the transaction reads stays true until it commits.
+pub(crate) fn begin_write(conn: &mut Connection) -> Result<Transaction<'_>, StoreError> {
+    #[expect(clippy::disallowed_methods, reason = "this is `begin_write`")]
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    Ok(tx)
 }
 
 /// Connections that switch a new file to WAL together block each other, and SQLite then returns

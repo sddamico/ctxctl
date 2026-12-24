@@ -128,6 +128,7 @@ Schemas and `_meta` keys come from live captures in [docs/phase0-verification.md
 - `agy` marks a tool's step `DONE`, `ERROR` or `INVALID` when it ends. A command it moves to the background gets one `RUNNING` row and no other, so its effects stay `Attempted`. How it ended is only in the text of a later `SYSTEM_MESSAGE`, which the parser doesn't read
 - `agy` doesn't record the directory a command ran in, so a relative path that the shell writes to is left out of its trail unless the command first runs `cd` to an absolute path
 - `agy` 1.6.3 saves an MCP result over 10,240 bytes to a file and gives the agent only its path. Codex 0.179.0 truncates one over 40,000 bytes, and Claude Code 2.1.357 saves one over 50,000 characters to a file. All three count the decoded text, not its JSON-RPC escapes
+- An `agy` prompt starts an updater that replaces the installed binary, unless `AGY_CLI_DISABLE_AUTO_UPDATE` is set. Claude Code and Codex left theirs alone in the harness tests
 - `agy` records compaction as `type: "CHECKPOINT"` and has no compaction hook, so nothing is injected after it. Prefer `transcript_full.jsonl`, since `transcript.jsonl` truncates fields
 
 ## Harness tests

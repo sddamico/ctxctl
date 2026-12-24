@@ -2,7 +2,7 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
-use crate::harness::{Compaction, Harness, Machine, plugin_repo, run};
+use crate::harness::{Compaction, Harness, Machine, Session, plugin_repo, run};
 use crate::model::{Call, Reply, Request, Say};
 
 pub struct Agy;
@@ -26,6 +26,9 @@ impl Harness for Agy {
         let mut cmd = machine.command();
         cmd.env("GOOGLE_GEMINI_BASE_URL", model_url)
             .env("GEMINI_API_KEY", "mock")
+            // A prompt starts an updater that replaces the installed binary. Its lock is in the home, so the
+            // updaters of parallel tests write over each other's download while other tests run the binary.
+            .env("AGY_CLI_DISABLE_AUTO_UPDATE", "1")
             .args([
                 "--model",
                 "gemini-4-neon-high",
@@ -113,4 +116,16 @@ fn function_call(call: &Call) -> Value {
         Call::Native { tool, args } => (*tool, args.clone()),
     };
     json!({ "name": name, "args": args })
+}
+
+#[test]
+#[ignore = "needs the harness CLIs installed"]
+fn a_prompt_checks_for_no_update() {
+    let mut session = Session::new(&Agy);
+    session.prompt("hello", [Reply::text("hi")]);
+    let data = session.machine.home().join(".gemini/antigravity-cli");
+    assert!(data.join("conversations").exists(), "agy keeps its data elsewhere now");
+    for trace in ["last_check.timestamp", "updater"] {
+        assert!(!data.join(trace).exists(), "agy looked for an update: {trace}");
+    }
 }

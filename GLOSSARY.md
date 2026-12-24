@@ -6,7 +6,7 @@
 
 **Session**: one live conversation stream in a harness, identified by a `SessionKey` (`(session_id, optional agent_id)` on Claude Code, `thread_id` on Codex, `conversation_id` on Antigravity `agy`). Subagents are distinct sessions, each with its own transcript and archive database.
 
-**Bound Session**: a `SessionKey` with the transcript that is that session's own, a `ReadCutoff`, and the harness that reads the results. `ctxctl-app` makes one from what a harness says about a tool call (`CallIdentity`) or a hook (`HookIdentity`), and an archive is read only through one.
+**Bound Session**: a `SessionKey` with the transcript that is that session's own, a `ReadCutoff`, and the harness that reads the results. `ctxctl-app` makes one from what a harness says about a tool call (`CallIdentity`) or a hook (`HookIdentity`), and an archive is read only through one. Each use case uses one up.
 
 **Pinned Session**: a session named when `ctxctl mcp` starts, which then answers every call from it. Only `ctxctl-eval` and `xtask compare` pin one.
 
@@ -24,7 +24,7 @@
 
 **Archive**: `registry.db` (sessions, per-call bindings, workspace snapshots) plus per-session `sessions/<key>.db` (`0600`) holding contentless word + trigram FTS5 indexes over `RedactedText` and `IngestState` metadata. `SessionArchive` is one session's file, opened once for all that a call reads from it.
 
-**Redacted Text**: canonical text emitted by `SourceReader` after deterministic secret redaction. Raw unredacted transcript text never leaves `ctxctl-store`; indexing, literal confirmation, previews, reads, names of tools and models, and checkpoint quotes all consume `RedactedText` with unified redacted-character offsets and cursors.
+**Redacted Text**: canonical text emitted by `SourceReader` after deterministic secret redaction. Raw unredacted transcript text never leaves `ctxctl-store`; indexing, literal confirmation, previews, reads, and checkpoint quotes all consume `RedactedText` with unified redacted-character offsets and cursors. The name of a tool, a model or a media type is a `RedactedName`, which a model gets without a frame.
 
 **Framed Text**: `RedactedText` in the `<archived-transcript-excerpt untrusted="true">` tags that tell a model not to take it as instructions, with any such tag inside it escaped. `Framed` in `crates/ctxctl` is the only maker.
 

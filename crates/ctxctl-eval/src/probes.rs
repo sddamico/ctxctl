@@ -501,7 +501,7 @@ mod tests {
             reader: None,
         };
         let context = app
-            .session_started(&pinned.bind(), SessionSource::Compact, None)
+            .session_started(pinned.bind(), SessionSource::Compact, None)
             .lost_context
             .unwrap();
         assert!(!context.trail.entries.is_empty());

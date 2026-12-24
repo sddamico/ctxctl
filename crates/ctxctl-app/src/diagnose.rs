@@ -300,7 +300,9 @@ fn codex(config: &AppConfig) -> Vec<Finding> {
     }
     let hooks = table("hooks").and_then(|hooks| hooks.get("state"));
     let runs = |event: &str| {
-        let hook = hooks.and_then(|hooks| hooks.get(format!("{plugin}:codex/hooks.json:{event}:0:0")));
+        #[expect(clippy::disallowed_macros, reason = "it is a key in Codex's config")]
+        let key = format!("{plugin}:codex/hooks.json:{event}:0:0");
+        let hook = hooks.and_then(|hooks| hooks.get(key));
         hook.is_some_and(|hook| hook.get("trusted_hash").is_some() && is_on(hook))
     };
     let events: Vec<_> = CODEX_HOOKS.into_iter().filter(|event| !runs(event)).collect();
@@ -397,7 +399,7 @@ mod tests {
         let app = make_app(&tmp, 1_700_000_000);
         let transcript = tmp.path().join("s1.jsonl");
         write(&transcript, "");
-        let failed = app.before_compaction(&claude_session("s1", &transcript), None);
+        let failed = app.before_compaction(claude_session("s1", &transcript), None);
         assert!(failed.is_empty(), "{failed:?}");
         // An eval keeps its corpus here too, and that isn't the archive.
         write(&state_dir.join("eval-corpus/manifest.json"), "{}");

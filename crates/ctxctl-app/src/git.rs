@@ -1,25 +1,27 @@
+use std::io;
 use std::path::Path;
 use std::process::Command;
 
 use ctxctl_domain::{Redactor, WorkspaceSnapshot};
+use thiserror::Error;
 
 const MAX_LISTED_PATHS: usize = 50;
 const MAX_REASON_CHARS: usize = 200;
 
 /// Capture a timestamped shared-checkout git observation (never merged into per-session `ArtifactTrail`).
 pub fn observe_workspace(cwd: &Path) -> WorkspaceSnapshot {
-    if !cwd.exists() {
-        return WorkspaceSnapshot::Unavailable {
-            reason: "working directory does not exist".into(),
-        };
-    }
     observe(cwd).unwrap_or_else(|failure| match failure {
         GitFailure::NotARepo => WorkspaceSnapshot::NotARepo,
-        GitFailure::Failed { reason, .. } => WorkspaceSnapshot::Unavailable { reason },
+        GitFailure::NoDirectory | GitFailure::NotRun(_) | GitFailure::Failed { .. } => WorkspaceSnapshot::Unavailable {
+            reason: failure.to_string(),
+        },
     })
 }
 
 fn observe(cwd: &Path) -> Result<WorkspaceSnapshot, GitFailure> {
+    if !cwd.exists() {
+        return Err(GitFailure::NoDirectory);
+    }
     // `join` keeps an absolute path as it is.
     let git_dir = cwd.join(git_stdout(cwd, &["rev-parse", "--git-dir"])?.trim());
     for (marker, op) in [
@@ -70,12 +72,23 @@ fn observe(cwd: &Path) -> Result<WorkspaceSnapshot, GitFailure> {
     })
 }
 
+#[derive(Debug, Error)]
 enum GitFailure {
+    #[error("not a git repository")]
     NotARepo,
-    Failed { exit_code: Option<i32>, reason: String },
+    #[error("working directory does not exist")]
+    NoDirectory,
+    #[error("git invocation failed: {0}")]
+    NotRun(io::Error),
+    #[error("git {command} failed: {said}")]
+    Failed {
+        command: &'static str,
+        exit_code: Option<i32>,
+        said: String,
+    },
 }
 
-fn git_stdout(cwd: &Path, args: &[&str]) -> Result<String, GitFailure> {
+fn git_stdout(cwd: &Path, args: &[&'static str]) -> Result<String, GitFailure> {
     let out = Command::new("git")
         .arg("-C")
         .arg(cwd)
@@ -83,10 +96,7 @@ fn git_stdout(cwd: &Path, args: &[&str]) -> Result<String, GitFailure> {
         // Only the message tells a folder outside any checkout from one that git can't read.
         .env("LC_ALL", "C")
         .output()
-        .map_err(|e| GitFailure::Failed {
-            exit_code: None,
-            reason: format!("git invocation failed: {e}"),
-        })?;
+        .map_err(GitFailure::NotRun)?;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
@@ -98,12 +108,9 @@ fn git_stdout(cwd: &Path, args: &[&str]) -> Result<String, GitFailure> {
     let said = stderr.lines().find(|line| line.starts_with("fatal:"));
     let said = Redactor.redact(said.unwrap_or("no error message"));
     Err(GitFailure::Failed {
+        command: args.first().copied().unwrap_or_default(),
         exit_code: out.status.code(),
-        reason: format!(
-            "git {} failed: {}",
-            args.first().unwrap_or(&""),
-            said.slice_chars(0, MAX_REASON_CHARS).0.as_str()
-        ),
+        said: said.slice_chars(0, MAX_REASON_CHARS).0.into_inner(),
     })
 }
 

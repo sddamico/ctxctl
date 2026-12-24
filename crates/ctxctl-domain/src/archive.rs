@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{EventSeq, Provenance, REDACTOR_VERSION, ReadCutoff, ReadError, RedactedText};
+use crate::{EventSeq, Provenance, REDACTOR_VERSION, ReadCutoff, ReadError, RedactedName, RedactedText};
 
 /// Explicit search mode (no punctuation auto-sniffing).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,7 +34,7 @@ pub struct SearchQuery {
 pub struct SearchHit {
     pub event_seq: EventSeq,
     pub provenance: Provenance,
-    pub tool_name: Option<RedactedText>,
+    pub tool_name: Option<RedactedName>,
     pub snippet: RedactedText,
     pub redacted_char_len: usize,
 }
@@ -84,7 +84,7 @@ impl ReadCursor {
 pub struct ReadPage {
     pub event_seq: EventSeq,
     pub provenance: Provenance,
-    pub tool_name: Option<RedactedText>,
+    pub tool_name: Option<RedactedName>,
     pub payload: ReadPayload,
     /// Where the page starts in the event's text.
     pub char_offset: usize,
@@ -138,7 +138,7 @@ pub enum ReadPayload {
         text: RedactedText,
     },
     Image {
-        media_type: Option<RedactedText>,
+        media_type: Option<RedactedName>,
     },
     /// The harness kept only the start of the event.
     Truncated {
@@ -182,7 +182,7 @@ impl InspectDetail {
 pub struct EventSummary {
     pub event_seq: EventSeq,
     pub provenance: Provenance,
-    pub tool_name: Option<RedactedText>,
+    pub tool_name: Option<RedactedName>,
     pub est_tokens: u64,
     pub preview: EventPreview,
 }

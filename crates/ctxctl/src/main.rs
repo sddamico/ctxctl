@@ -129,7 +129,7 @@ fn run(command: Command) -> Result<(), String> {
     match command {
         Command::Mcp { pin } => {
             let binding = pin.map_or(mcp::Binding::PerCall, |args| {
-                mcp::Binding::Pinned(PinnedSession::from(args).bind())
+                mcp::Binding::Pinned(PinnedSession::from(args))
             });
             mcp::run_stdio(&open(config)?, &binding).map_err(|e| e.to_string())
         }

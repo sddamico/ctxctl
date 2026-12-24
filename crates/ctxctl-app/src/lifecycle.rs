@@ -27,12 +27,12 @@ pub struct SessionStarted {
 
 impl CtxApp {
     /// The session's meter, at most once per turn: two hooks can fire for the same one.
-    pub fn turn_started(&self, session: &BoundSession) -> Result<Option<MeterSnapshot>, AppError> {
+    pub fn turn_started(&self, session: BoundSession) -> Result<Option<MeterSnapshot>, AppError> {
         let key = session.key();
         if key.harness() == Harness::Agy && !self.config.agy_meter {
             return Ok(None);
         }
-        if !self.ingest_if_written(session)? {
+        if !self.ingest_if_written(&session)? {
             return Ok(None);
         }
         let Some(recorded) = self.store.recorded_usage(key, session.cutoff())? else {
@@ -58,20 +58,20 @@ impl CtxApp {
     }
 
     /// Indexes what is about to leave the model's context, and returns what failed.
-    pub fn before_compaction(&self, session: &BoundSession, cwd: Option<&Path>) -> Vec<StepError> {
+    pub fn before_compaction(&self, session: BoundSession, cwd: Option<&Path>) -> Vec<StepError> {
         let mut failures = Vec::new();
-        failures.extend(self.ingest_if_written(session).map_err(StepError::Index).err());
+        failures.extend(self.ingest_if_written(&session).map_err(StepError::Index).err());
         if let Some(cwd) = cwd {
-            failures.extend(self.capture_workspace(session, cwd).1);
+            failures.extend(self.capture_workspace(&session, cwd).1);
         }
         failures
     }
 
-    pub fn session_started(&self, session: &BoundSession, source: SessionSource, cwd: Option<&Path>) -> SessionStarted {
+    pub fn session_started(&self, session: BoundSession, source: SessionSource, cwd: Option<&Path>) -> SessionStarted {
         let mut failures = Vec::new();
         let mut workspace = None;
         if let Some(cwd) = cwd {
-            let (snapshot, failure) = self.capture_workspace(session, cwd);
+            let (snapshot, failure) = self.capture_workspace(&session, cwd);
             workspace = Some(snapshot);
             failures.extend(failure);
         }
@@ -83,7 +83,7 @@ impl CtxApp {
         }
 
         // What the archive already holds is worth handing back even if the rest can't be indexed.
-        failures.extend(self.ingest_if_written(session).map_err(StepError::Index).err());
+        failures.extend(self.ingest_if_written(&session).map_err(StepError::Index).err());
         if workspace.is_none() {
             match self.store.latest_workspace_snapshot(session.key()) {
                 Ok(latest) => workspace = latest,
@@ -143,24 +143,24 @@ mod tests {
 
         let tmp = TempDir::new().unwrap();
         let app = make_app(&tmp, 1_700_000_000);
-        let codex = HookIdentity::Codex {
-            rollout: tmp
-                .path()
-                .join("rollout-2026-12-16T10-00-00-01a2a64c-1165-72c3-bb37-9a739ee1177b.jsonl"),
+        let claude = || claude_session("s1", &tmp.path().join("s1.jsonl"));
+        let codex = || {
+            let rollout = "rollout-2026-12-16T10-00-00-01a2a64c-1165-72c3-bb37-9a739ee1177b.jsonl";
+            let identity = HookIdentity::Codex {
+                rollout: tmp.path().join(rollout),
+            };
+            identity.bind().unwrap()
         };
-        for (session, lost_after) in [
-            (
-                claude_session("s1", &tmp.path().join("s1.jsonl")),
-                &[Compact, Clear][..],
-            ),
-            (codex.bind().unwrap(), &[Compact]),
-        ] {
+        let harnesses: [(&dyn Fn() -> BoundSession, &[SessionSource]); 2] =
+            [(&claude, &[Compact, Clear]), (&codex, &[Compact])];
+        for (session, lost_after) in harnesses {
             for source in [Startup, Resume, Clear, Compact, Other] {
-                let started = app.session_started(&session, source, None);
+                let started = app.session_started(session(), source, None);
                 assert_eq!(
                     started.lost_context.is_some(),
                     lost_after.contains(&source),
-                    "{session:?} {source:?}"
+                    "{:?} {source:?}",
+                    session()
                 );
             }
         }
@@ -184,12 +184,12 @@ mod tests {
             include_str!("../../../tests/fixtures/transcripts/claude_sample.jsonl"),
         )
         .unwrap();
-        let session = claude_session("s1", &transcript);
-        assert!(app.before_compaction(&session, None).is_empty());
+        let session = || claude_session("s1", &transcript);
+        assert!(app.before_compaction(session(), None).is_empty());
 
         // SQLite has no integer this large, so each write that records the time fails.
         clock.0.store(u64::MAX, Ordering::Relaxed);
-        let started = app.session_started(&session, SessionSource::Compact, Some(&tmp.path().join("gone")));
+        let started = app.session_started(session(), SessionSource::Compact, Some(&tmp.path().join("gone")));
         let context = started.lost_context.unwrap();
         assert!(!context.trail.entries.is_empty());
         assert!(matches!(context.workspace, Some(WorkspaceSnapshot::Unavailable { .. })));
@@ -236,7 +236,7 @@ mod tests {
 
         let [first, second] = [("s1", &t1), ("s2", &t2)].map(|(id, transcript)| {
             let session = claude_session(id, transcript);
-            let started = app.session_started(&session, SessionSource::Compact, Some(&repo));
+            let started = app.session_started(session, SessionSource::Compact, Some(&repo));
             assert!(started.failures.is_empty(), "{:?}", started.failures);
             started.lost_context.unwrap()
         });
@@ -263,13 +263,13 @@ mod tests {
             include_str!("../../../tests/fixtures/transcripts/claude_sample.jsonl"),
         )
         .unwrap();
-        let session = claude_session("s-meter", &transcript);
+        let session = || claude_session("s-meter", &transcript);
 
-        let first = app.turn_started(&session).unwrap();
+        let first = app.turn_started(session()).unwrap();
         assert_eq!(first.map(|meter| meter.turn), Some(1));
 
         // Second call on the same turn (e.g. concurrent hook) is suppressed.
-        let second = app.turn_started(&session).unwrap();
+        let second = app.turn_started(session()).unwrap();
         assert!(second.is_none());
     }
 }

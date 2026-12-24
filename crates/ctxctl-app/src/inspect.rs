@@ -2,7 +2,7 @@
 
 use ctxctl_domain::{
     ArtifactTrail, CompactionGeneration, CompactionLimit, EventSeq, EventSummary, Harness, InspectDetail, ReadCutoff,
-    RedactedText, TrailOmitted, UsageSnapshot, WorkspaceSnapshot,
+    RedactedName, TrailOmitted, UsageSnapshot, WorkspaceSnapshot,
 };
 use ctxctl_store::{EventOrder, RecordedUsage};
 
@@ -21,7 +21,7 @@ pub struct InspectResult {
     pub total_events: usize,
     pub compaction_generation: CompactionGeneration,
     pub estimated_active_tokens: u64,
-    pub model: Option<RedactedText>,
+    pub model: Option<RedactedName>,
     pub last_usage: Option<UsageSnapshot>,
     pub usage: ContextUsage,
     pub detail: InspectedDetail,
@@ -50,8 +50,8 @@ pub struct ContextUsage {
 }
 
 impl CtxApp {
-    pub fn inspect(&self, session: &BoundSession, request: InspectRequest) -> Result<InspectResult, AppError> {
-        self.ingest(session)?;
+    pub fn inspect(&self, session: BoundSession, request: InspectRequest) -> Result<InspectResult, AppError> {
+        self.ingest(&session)?;
         let (key, cutoff) = (session.key(), session.cutoff());
         let counts = self.store.event_counts(key, cutoff)?;
         let recorded = self.store.recorded_usage(key, cutoff)?;
@@ -63,7 +63,7 @@ impl CtxApp {
             last_usage: recorded.as_ref().and_then(|recorded| recorded.usage.last()),
             usage: self.context_usage(key.harness(), recorded.as_ref()),
             model: recorded.and_then(|recorded| recorded.model),
-            detail: self.inspect_detail(session, request)?,
+            detail: self.inspect_detail(&session, request)?,
         })
     }
 
@@ -102,7 +102,7 @@ impl CtxApp {
     pub(crate) fn context_usage(&self, harness: Harness, recorded: Option<&RecordedUsage>) -> ContextUsage {
         let model = recorded
             .and_then(|recorded| recorded.model.as_ref())
-            .map(RedactedText::as_str);
+            .map(RedactedName::as_str);
         let spec = model.and_then(|model| self.catalog.lookup(model));
         let known_window = recorded
             .and_then(|recorded| recorded.context_window)
@@ -155,13 +155,13 @@ mod tests {
                 }
             });
             fs::write(&path, format!("{turn}\n")).unwrap();
-            let session = claude_session(model, &path);
-            let meter = app.turn_started(&session).unwrap().unwrap();
+            let session = || claude_session(model, &path);
+            let meter = app.turn_started(session()).unwrap().unwrap();
             let summary = InspectRequest {
                 detail: InspectDetail::Summary,
                 limit: None,
             };
-            let usage = app.inspect(&session, summary).unwrap().usage;
+            let usage = app.inspect(session(), summary).unwrap().usage;
             // Claude Code recognizes only its own models, and takes the declared window for any other.
             assert_eq!(usage.context_window, Some(window));
             assert_eq!(usage.estimated_cost_usd.is_some(), priced);
@@ -203,7 +203,7 @@ mod tests {
                 detail: InspectDetail::Trail,
                 limit: Some(limit),
             };
-            let result = app.inspect(&claude_session("s1", &transcript), request).unwrap();
+            let result = app.inspect(claude_session("s1", &transcript), request).unwrap();
             let InspectedDetail::Trail { trail, omitted, .. } = result.detail else {
                 panic!("expected the trail");
             };
@@ -241,13 +241,15 @@ mod tests {
                 cutoff,
                 reader: None,
             };
-            let session = pinned.bind();
-            assert!(app.before_compaction(&session, Some(tmp.path())).is_empty());
+            assert!(
+                app.before_compaction(pinned.clone().bind(), Some(tmp.path()))
+                    .is_empty()
+            );
             let request = InspectRequest {
                 detail: InspectDetail::Trail,
                 limit: None,
             };
-            let InspectedDetail::Trail { workspace, .. } = app.inspect(&session, request).unwrap().detail else {
+            let InspectedDetail::Trail { workspace, .. } = app.inspect(pinned.bind(), request).unwrap().detail else {
                 panic!("expected the trail");
             };
             assert_eq!(workspace.is_some(), shown, "{cutoff:?}");

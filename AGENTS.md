@@ -44,13 +44,16 @@ ctxctl       ctxctl-eval
 - **A use case owns its sequence**: when one event needs several steps (index, capture the workspace, list the trail), the backend runs them. A handler that calls two use cases is missing one
 - **`ctxctl-eval` and `xtask` never reach below `ctxctl-app`**: the one exception is `xtask compare`, which reads the SQLite files of two builds because the old build's schema can't be linked
 
-Three checks enforce this. Code that broke a rule before its check existed is marked, and the mark fails once it isn't needed, so the checks only tighten. A change that needs an exception changes the check in the same commit and says why.
+The checks below enforce this. Code that broke a rule before its check existed is marked, and the mark fails once it isn't needed, so the checks only tighten. A change that needs an exception changes the check in the same commit and says why.
 
 - **Dependencies**: `LAYERS` in `xtask/src/layers.rs` lists every package that each crate and its tests may use, and the crossings still to remove. A new crate or dependency fails `cargo test` until it has an entry
 - **I/O**: the same table says what each crate may not do. `cargo run -p xtask -- layers` turns that into the crate's `clippy.toml`, with every function in std that would do it. It takes those from the pinned toolchain's std for every release target, and records them in `xtask/std-functions.json`. Run it after changing the table, the root `clippy.toml`, or the version or targets in `rust-toolchain.toml`; `cargo test` fails until you do. A use that is right as written has an `#[expect(clippy::disallowed_methods)]`
+- **Signatures**: `every_crate_keeps_to_its_layer` also reads `ctxctl-app`'s public signatures, and fails on one that names a type from the store, the parsers, `serde_json` or `toml`, or that borrows a `BoundSession`
+- **One use case per handler**: a use case takes its `BoundSession` by value and it can't be cloned, so a second one on the same binding doesn't compile
+- **Wording**: clippy denies `format!`, and `write!` to a `String`, in `ctxctl-app`. Say what failed in a `thiserror` message. A path or a key gets an `#[expect(clippy::disallowed_macros)]`
 - **Printing**: the backend crates and `ctxctl-render` deny `clippy::print_stdout` and `clippy::print_stderr`
 
-Review has to catch the rest: wording or untyped JSON in the backend, and a rule or a second use case in a handler.
+Review has to catch the rest: a rule in a handler, a handler that binds its session twice, text that `ctxctl-app` joins without `format!` or `write!`, and wording in the crates below it.
 
 ## Architectural rules
 
@@ -58,11 +61,11 @@ Review has to catch the rest: wording or untyped JSON in the backend, and a rule
 - **No dependency cycles**: harness tool schemas stop in `ctxctl-transcript`; hook I/O lives in `ctxctl`
 - **Bind per call, never per process**: one MCP process can serve several sessions. Every `tools/call` resolves its session from the harness's `_meta` and returns `SessionBindingError` on a miss. Never fall back to `cwd`, recency or inherited env
 - **One place pairs a session with its transcript**: `ctxctl-app`'s `session.rs` turns what a harness says about a call or hook into a `BoundSession`, and every use case that reads an archive takes one. Indexing another session's transcript replaces the archive, so nothing else may make the pair
-- **One redacted text path**: raw transcript text never leaves `ctxctl-store`. Indexing, literal matching, previews, reads and quotes all use `RedactedText`, and so does every field of a result that holds text from a transcript, down to the names of tools and models. The trail stores `ToolEffect::redacted`
+- **One redacted text path**: raw transcript text never leaves `ctxctl-store`. Indexing, literal matching, previews, reads and quotes all use `RedactedText`, and so does every field of a result that holds text from a transcript, down to the names of tools and models (`RedactedName`). The trail stores `ToolEffect::redacted`
 - **No second copy of transcripts**: the FTS5 indexes are contentless. Reads go back to the source transcript and redact again
 - **Never merge `ArtifactTrail` with `WorkspaceSnapshot`**: several sessions can share a checkout, so git state can't be attributed to one of them
 - **Only `Human` provenance is quoted as a user instruction**: it takes an explicit human origin in the transcript. Hook output, peers and reminders are never `Human`
-- **Frame archived text as untrusted**: every snippet, read slice and `context_inspect` preview is a `Framed`, which wraps it in `<archived-transcript-excerpt untrusted="true">` and puts a `\` after the `<` of any such tag in the text, so the text can't close its own frame. Our own words, such as `[source unavailable]`, go outside a frame. `Frame` in `xtask compare` reads this back, so change both together
+- **Frame archived text as untrusted**: every snippet, read slice and `context_inspect` preview is a `Framed`, which wraps it in `<archived-transcript-excerpt untrusted="true">` and puts a `\` after the `<` of any such tag in the text, so the text can't close its own frame. Our own words, such as `[source unavailable]`, go outside a frame. Names go without one, so a `RedactedName` can be serialized and a `RedactedText` can't. Don't give `RedactedText` a `Display`, `Deref` or `AsRef`, because clippy can't see text read through them. `Frame` in `xtask compare` reads this back, so change both together
 - **Say so when an event can't be read back**: its transcript can change or go after it was indexed. A search leaves the event out and counts it, inspect says so in its preview, and a read or an eval's history fails
 - **Tell the agent only what it can act on**: `AppError` has one case per outcome. The text of `Archive` and `OpenArchive` leaves out the cause, which can quote SQLite and name files, and the frontend prints it on stderr
 - **One SQLite file per session**: `registry.db` holds metadata and bindings; each session gets `sessions/<key>.db` (`0600`, in a `0700` state dir), so queries can't cross sessions and `purge` deletes the file
@@ -83,11 +86,11 @@ What fails when a rule is broken:
 | `ctxctl-domain` is pure, no cycles | `layers`; the crate's `clippy.toml` |
 | One place pairs a session with its transcript | `BoundSession`'s fields are private to `session.rs` |
 | Bind per call | clippy denies env vars and the working directory to code without an `#[expect]`; `interleaved_mcp_calls_across_harnesses_and_teammates_stay_strictly_isolated` |
-| One redacted text path | only a `Redactor` can make a `RedactedText`, and the store returns no other text from a transcript but the trail; clippy denies `parse_line` in `ctxctl-app` and `ctxctl`; the planted-secret property tests |
+| One redacted text path | only a `Redactor` can make a `RedactedText` or a `RedactedName`, and the store returns no other text from a transcript but the trail; clippy denies `parse_line` in `ctxctl-app` and `ctxctl`; the planted-secret property tests |
 | No second copy | `the_archive_keeps_no_copy_of_what_was_said` |
 | Trail and workspace stay apart | review |
 | Only `Human` is quoted | `everything_said_in_a_session_is_archived_under_who_said_it`, `only_what_the_human_said_is_quoted` |
-| Archived text is framed | only `mcp/frame.rs` can make a `Framed`; `mcp_wraps_all_retrieved_text_and_previews_as_untrusted`, `archived_text_cannot_close_the_frame_around_it` |
+| Archived text is framed | only `mcp/frame.rs` can make a `Framed`; clippy denies `ctxctl` reading a `RedactedText` as a string anywhere else, and it has no `Serialize`; for `{:?}`, review; `mcp_wraps_all_retrieved_text_and_previews_as_untrusted`, `archived_text_cannot_close_the_frame_around_it` |
 | Say so when an event can't be read back | `a_search_leaves_out_an_event_it_cannot_read_back_and_says_so`, `a_history_with_an_event_that_cannot_be_read_back_is_refused` |
 | Tell the agent only what it can act on | `a_broken_archive_is_explained_on_stderr_and_not_to_the_agent` |
 | One SQLite file per session | clippy denies every way to open a file outside `open_conn`; `only_its_owner_can_open_the_archive` |

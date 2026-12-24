@@ -50,4 +50,8 @@ disallowed-methods = [
     { path = "std::io::stdin", reason = "the frontend owns stdin, stdout and stderr; take or return the value" },
     { path = "std::io::stdout", reason = "the frontend owns stdin, stdout and stderr; take or return the value" },
     { path = "ctxctl_transcript::parse_line", reason = "text leaves `ctxctl-store` redacted; read it through the archive" },
+    { path = "std::fmt::Write::write_fmt", reason = "the frontend words what people and models read; return a type, or an error with a `thiserror` message. For a path or a key, `#[expect]` this" },
+]
+disallowed-macros = [
+    { path = "std::format", reason = "the frontend words what people and models read; return a type, or an error with a `thiserror` message. For a path or a key, `#[expect]` this" },
 ]

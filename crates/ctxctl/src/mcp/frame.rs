@@ -11,6 +11,7 @@ pub struct Framed(String);
 
 impl From<&RedactedText> for Framed {
     fn from(text: &RedactedText) -> Self {
+        #[expect(clippy::disallowed_methods, reason = "this puts the text in its frame")]
         let text = escaped(text.as_str());
         Self(format!("<{TAG} untrusted=\"true\">\n{text}\n</{TAG}>"))
     }

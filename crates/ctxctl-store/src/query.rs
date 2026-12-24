@@ -2,8 +2,8 @@
 
 use ctxctl_domain::{
     ArtifactTrail, CompactionGeneration, EventPreview, EventSeq, EventSummary, HumanQuote, PolicyLimits, Provenance,
-    REDACTOR_VERSION, ReadCursor, ReadCutoff, ReadError, ReadPage, ReadPayload, RedactedText, SearchError, SearchHit,
-    SearchMode, SearchQuery, SearchResults, SessionKey, SessionUsage, ToolEffect,
+    REDACTOR_VERSION, ReadCursor, ReadCutoff, ReadError, ReadPage, ReadPayload, RedactedName, RedactedText,
+    SearchError, SearchHit, SearchMode, SearchQuery, SearchResults, SessionKey, SessionUsage, ToolEffect,
 };
 use rusqlite::{OptionalExtension, params};
 
@@ -23,7 +23,7 @@ pub struct StoredRedactedEvent {
 #[derive(Clone, Debug)]
 pub struct RecordedUsage {
     pub started_at: u64,
-    pub model: Option<RedactedText>,
+    pub model: Option<RedactedName>,
     pub context_window: Option<u64>,
     pub usage: SessionUsage,
 }

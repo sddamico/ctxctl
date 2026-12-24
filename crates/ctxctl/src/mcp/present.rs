@@ -1,5 +1,5 @@
-//! The JSON that each tool answers with. Text from a transcript gets into it only as `RedactedText`,
-//! and what was said in the session only inside a `Framed`.
+//! The JSON that each tool answers with. What was said in the session gets into it only inside
+//! a `Framed`, and the names of tools and models only as `RedactedName`s.
 
 use std::mem;
 use std::num::NonZeroUsize;
@@ -7,7 +7,7 @@ use std::num::NonZeroUsize;
 use ctxctl_app::{InspectResult, InspectedDetail};
 use ctxctl_domain::{
     ArtifactTrail, CompactionGeneration, CompactionLimit, EventPreview, EventSeq, EventSummary, Provenance, ReadCursor,
-    ReadPage, ReadPayload, RedactedText, SearchResults, TrailOmitted, UsageSnapshot, WorkspaceSnapshot,
+    ReadPage, ReadPayload, RedactedName, SearchResults, TrailOmitted, UsageSnapshot, WorkspaceSnapshot,
 };
 use serde::Serialize;
 
@@ -18,7 +18,7 @@ pub struct InspectAnswer {
     indexed_through: Option<EventSeq>,
     total_events: usize,
     compaction_generation: CompactionGeneration,
-    model: Option<RedactedText>,
+    model: Option<RedactedName>,
     last_usage: Option<UsageSnapshot>,
     context_window: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -38,7 +38,7 @@ pub struct InspectAnswer {
 struct EventItem {
     event_seq: EventSeq,
     provenance: Provenance,
-    tool_name: Option<RedactedText>,
+    tool_name: Option<RedactedName>,
     est_tokens: u64,
     preview: Preview,
 }
@@ -183,7 +183,7 @@ struct Hit {
     provenance: Provenance,
     redacted_char_len: usize,
     snippet: Framed,
-    tool_name: Option<RedactedText>,
+    tool_name: Option<RedactedName>,
 }
 
 impl SearchAnswer {
@@ -215,7 +215,7 @@ impl SearchAnswer {
 pub struct ReadAnswer {
     event_seq: EventSeq,
     provenance: Provenance,
-    tool_name: Option<RedactedText>,
+    tool_name: Option<RedactedName>,
     payload: Payload,
     total_chars: usize,
     next_cursor: Option<String>,
@@ -228,7 +228,7 @@ enum Payload {
         text: Framed,
     },
     Image {
-        media_type: Option<RedactedText>,
+        media_type: Option<RedactedName>,
     },
     Truncated {
         preview: Framed,

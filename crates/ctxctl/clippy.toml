@@ -92,4 +92,6 @@ disallowed-methods = [
     { path = "std::os::unix::net::UnixStream::connect_addr", reason = "the frontend does no I/O of its own; call `ctxctl-app`" },
     { path = "std::os::unix::net::UnixStream::pair", reason = "the frontend does no I/O of its own; call `ctxctl-app`" },
     { path = "ctxctl_transcript::parse_line", reason = "text leaves `ctxctl-store` redacted; read it through the archive" },
+    { path = "ctxctl_domain::RedactedText::as_str", reason = "only a `Framed` tells the model that this text is untrusted; make one in `mcp/frame.rs`" },
+    { path = "ctxctl_domain::RedactedText::into_inner", reason = "only a `Framed` tells the model that this text is untrusted; make one in `mcp/frame.rs`" },
 ]

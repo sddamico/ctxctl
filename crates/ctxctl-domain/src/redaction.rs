@@ -12,7 +12,10 @@ const ESCAPED_WHITESPACE: [&str; 3] = ["\\n", "\\r", "\\t"];
 const BETWEEN_NAME_AND_SEPARATOR: [char; 5] = [' ', '\t', '"', '\'', '\\'];
 
 /// Canonical redacted text. All indexing, previews, reads, and quotes operate on this type.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+///
+/// The frontend may only put it in a `Framed`. Clippy denies it `as_str` and `into_inner`, but can't see text
+/// that is read through a trait, so this has no `Serialize`, `Display`, `Deref`, `AsRef` or `Into<String>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RedactedText(String);
 
 impl RedactedText {
@@ -50,6 +53,17 @@ impl RedactedText {
     }
 }
 
+/// The name of a tool, a model or a media type, redacted. The model gets it without a frame, so unlike
+/// `RedactedText` it can be serialized.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RedactedName(String);
+
+impl RedactedName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Deterministic, zero-dependency secret redactor.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Redactor;
@@ -66,6 +80,10 @@ impl Redactor {
         s = redact_prefixed_tokens(&s);
         s = redact_bearer_headers(&s);
         RedactedText(s)
+    }
+
+    pub fn redact_name(&self, raw: &str) -> RedactedName {
+        RedactedName(self.redact(raw).0)
     }
 }
 

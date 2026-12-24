@@ -144,27 +144,27 @@ fn handle_claude(app: &CtxApp, event: ClaudeHookEvent, input: &[u8]) -> Option<V
             let session = call.session.bind()?;
             succeeded(
                 "bind the tool call",
-                app.bind_claude_tool_call(&call.tool_use_id, &session),
+                app.bind_claude_tool_call(&call.tool_use_id, session),
             );
             None
         }
         ClaudeHookEvent::PostToolBatch => {
             let session = parsed::<ClaudeSession>(input)?.bind()?;
-            Some(additional_context("PostToolBatch", &new_meter_line(app, &session)?))
+            Some(additional_context("PostToolBatch", &new_meter_line(app, session)?))
         }
         ClaudeHookEvent::UserPromptSubmit => {
             let session = parsed::<ClaudeSession>(input)?.bind()?;
-            Some(additional_context("UserPromptSubmit", &new_meter_line(app, &session)?))
+            Some(additional_context("UserPromptSubmit", &new_meter_line(app, session)?))
         }
         ClaudeHookEvent::PreCompact => {
             let compaction: ClaudeCompaction = parsed(input)?;
             let session = compaction.session.bind()?;
-            report(app.before_compaction(&session, compaction.cwd.as_deref()));
+            report(app.before_compaction(session, compaction.cwd.as_deref()));
             None
         }
         ClaudeHookEvent::SessionStart => {
             let start: ClaudeStart = parsed(input)?;
-            start_session(app, &start.session.bind()?, start.source, start.cwd.as_deref())
+            start_session(app, start.session.bind()?, start.source, start.cwd.as_deref())
         }
     }
 }
@@ -173,11 +173,11 @@ fn handle_codex(app: &CtxApp, event: CodexHookEvent, input: &[u8]) -> Option<Val
     match event {
         CodexHookEvent::UserPromptSubmit => {
             let session = parsed::<CodexSession>(input)?.bind()?;
-            Some(additional_context("UserPromptSubmit", &new_meter_line(app, &session)?))
+            Some(additional_context("UserPromptSubmit", &new_meter_line(app, session)?))
         }
         CodexHookEvent::SessionStart => {
             let start: CodexStart = parsed(input)?;
-            start_session(app, &start.session.bind()?, start.source, start.cwd.as_deref())
+            start_session(app, start.session.bind()?, start.source, start.cwd.as_deref())
         }
     }
 }
@@ -195,7 +195,7 @@ fn handle_agy(app: &CtxApp, event: AgyHookEvent, input: &[u8]) -> Option<Value> 
             })?;
             Some(json!({
                 "injectSteps": [{
-                    "systemMessage": { "systemMessage": new_meter_line(app, &session)? }
+                    "systemMessage": { "systemMessage": new_meter_line(app, session)? }
                 }],
                 "terminationBehavior": ""
             }))
@@ -203,12 +203,12 @@ fn handle_agy(app: &CtxApp, event: AgyHookEvent, input: &[u8]) -> Option<Value> 
     }
 }
 
-fn new_meter_line(app: &CtxApp, session: &BoundSession) -> Option<String> {
+fn new_meter_line(app: &CtxApp, session: BoundSession) -> Option<String> {
     let meter = succeeded("read the meter", app.turn_started(session))??;
     Some(meter_line(&meter))
 }
 
-fn start_session(app: &CtxApp, session: &BoundSession, source: SessionSource, cwd: Option<&Path>) -> Option<Value> {
+fn start_session(app: &CtxApp, session: BoundSession, source: SessionSource, cwd: Option<&Path>) -> Option<Value> {
     let started = app.session_started(session, source, cwd);
     report(started.failures);
     let message = post_compaction_message(&started.lost_context?, app.config().limits);
@@ -307,7 +307,7 @@ mod tests {
                 provenance: None,
                 limit: None,
             };
-            app.search(&session, request)
+            app.search(session, request)
         };
 
         // Claude Code can run a subagent's first hooks before it has written the subagent's transcript.

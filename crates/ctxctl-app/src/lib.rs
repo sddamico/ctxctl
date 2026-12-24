@@ -5,6 +5,10 @@
     clippy::print_stdout,
     reason = "the frontend decides what to print; `ctxctl mcp` and the hooks answer on stdout"
 )]
+#![cfg_attr(
+    test,
+    expect(clippy::disallowed_macros, reason = "the tests write transcripts and settings")
+)]
 
 pub mod config;
 mod context_limits;
@@ -47,10 +51,15 @@ pub enum AppError {
     #[error("another ctxctl process is writing to the archive; try again in a few seconds")]
     ArchiveBusy,
     #[error("could not open the archive")]
-    OpenArchive(#[source] StoreError),
+    OpenArchive(#[source] ArchiveFailure),
     #[error("could not use the archive")]
-    Archive(#[source] StoreError),
+    Archive(#[source] ArchiveFailure),
 }
+
+/// What went wrong in the archive, to print and not to match on.
+#[derive(Debug, Error)]
+#[error(transparent)]
+pub struct ArchiveFailure(StoreError);
 
 impl From<StoreError> for AppError {
     fn from(err: StoreError) -> Self {
@@ -59,7 +68,7 @@ impl From<StoreError> for AppError {
             StoreError::Search(err) => Self::Search(err),
             StoreError::Busy => Self::ArchiveBusy,
             StoreError::TranscriptNotFound(canonical_id) => Self::TranscriptNotFound(canonical_id),
-            StoreError::Sqlite(_) | StoreError::Io(_) | StoreError::Json(_) => Self::Archive(err),
+            StoreError::Sqlite(_) | StoreError::Io(_) | StoreError::Json(_) => Self::Archive(ArchiveFailure(err)),
         }
     }
 }
@@ -122,7 +131,7 @@ pub struct CtxApp {
 
 impl CtxApp {
     pub fn open(config: AppConfig, clock: Arc<dyn Clock>) -> Result<Self, AppError> {
-        let store = ArchiveStore::open(&config.state_dir).map_err(AppError::OpenArchive)?;
+        let store = ArchiveStore::open(&config.state_dir).map_err(|err| AppError::OpenArchive(ArchiveFailure(err)))?;
         Ok(Self {
             config,
             store,
@@ -141,8 +150,8 @@ impl CtxApp {
             .ingest_session(session.key(), session.transcript_path(), self.clock.as_ref())?)
     }
 
-    pub fn search(&self, session: &BoundSession, request: SearchRequest) -> Result<SearchResults, AppError> {
-        self.ingest(session)?;
+    pub fn search(&self, session: BoundSession, request: SearchRequest) -> Result<SearchResults, AppError> {
+        self.ingest(&session)?;
         let limits = self.config.limits;
         let query = SearchQuery {
             query: request.query,
@@ -154,8 +163,8 @@ impl CtxApp {
         Ok(self.store.search(session.key(), &query, limits)?)
     }
 
-    pub fn read(&self, session: &BoundSession, request: &ReadRequest) -> Result<ReadPage, AppError> {
-        self.ingest(session)?;
+    pub fn read(&self, session: BoundSession, request: &ReadRequest) -> Result<ReadPage, AppError> {
+        self.ingest(&session)?;
         let max_chars = request.max_chars.unwrap_or(self.config.limits.default_read_max_chars);
         Ok(self.store.read_event(
             session.key(),

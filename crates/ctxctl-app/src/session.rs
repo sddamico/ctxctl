@@ -14,7 +14,7 @@ const SUBAGENTS: &str = "subagents";
 const SUBAGENT_PREFIX: &str = "agent-";
 
 /// What a harness says about a tool call.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub enum CallIdentity {
     /// The `PreToolUse` hook recorded which session made this call.
     ClaudeToolUse {
@@ -30,7 +30,7 @@ pub enum CallIdentity {
 }
 
 /// What a harness says about the session that a hook runs in.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub enum HookIdentity {
     /// A subagent's hooks give its `agent_id`, but the main session's transcript.
     Claude {
@@ -58,7 +58,10 @@ pub struct PinnedSession {
 
 /// A session and the transcript that is its own. Every use case that reads an archive takes one, and
 /// only this module makes them, because indexing another session's transcript replaces the archive.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// It isn't `Clone`, and use cases take it by value, so a handler can run only one of them on it. One that
+/// needs two is missing a use case.
+#[derive(Debug, PartialEq, Eq)]
 pub struct BoundSession {
     key: SessionKey,
     transcript_path: PathBuf,
@@ -116,10 +119,11 @@ impl HookIdentity {
             } => {
                 let agent_id = agent_id.filter(|id| !id.is_empty());
                 let transcript = match &agent_id {
-                    Some(id) => main_transcript
-                        .with_extension("")
-                        .join(SUBAGENTS)
-                        .join(format!("{SUBAGENT_PREFIX}{id}.jsonl")),
+                    Some(id) => {
+                        #[expect(clippy::disallowed_macros, reason = "it names a file")]
+                        let name = format!("{SUBAGENT_PREFIX}{id}.jsonl");
+                        main_transcript.with_extension("").join(SUBAGENTS).join(name)
+                    }
                     None => main_transcript,
                 };
                 Ok(BoundSession::live(
@@ -171,7 +175,7 @@ impl CtxApp {
     }
 
     /// Records which session made a Claude Code tool call, because the call itself doesn't say.
-    pub fn bind_claude_tool_call(&self, tool_use_id: &str, session: &BoundSession) -> Result<(), AppError> {
+    pub fn bind_claude_tool_call(&self, tool_use_id: &str, session: BoundSession) -> Result<(), AppError> {
         Ok(self
             .store
             .record_call_binding(tool_use_id, &session.key, &session.transcript_path, self.clock.as_ref())?)
@@ -361,7 +365,7 @@ mod tests {
             ("toolu_blank", Some(""), None, &main),
             ("toolu_sub", Some("2"), Some("2"), &sub),
         ] {
-            app.bind_claude_tool_call(tool_use_id, &claude_hook("s1", agent_id, &main))
+            app.bind_claude_tool_call(tool_use_id, claude_hook("s1", agent_id, &main))
                 .unwrap();
             let bound = app.bind_call(claude_call(tool_use_id)).unwrap();
             let key = SessionKey::Claude {
@@ -392,7 +396,7 @@ mod tests {
             fs::write(transcript, format!("{row}\n")).unwrap();
         }
         for (tool_use_id, agent_id) in [("toolu_parent", None), ("toolu_mate", Some("2"))] {
-            app.bind_claude_tool_call(tool_use_id, &claude_hook("s1", agent_id, &parent))
+            app.bind_claude_tool_call(tool_use_id, claude_hook("s1", agent_id, &parent))
                 .unwrap();
         }
 
@@ -413,32 +417,34 @@ mod tests {
             include_str!("../../../tests/fixtures/transcripts/agy_sample.jsonl"),
         )
         .unwrap();
-        let agy_call = |artifacts_dir| CallIdentity::AgyConversation {
+        let agy_call = |artifacts_dir: Option<&Path>| CallIdentity::AgyConversation {
             conversation_id: "conv-xyz".into(),
-            artifacts_dir,
+            artifacts_dir: artifacts_dir.map(Path::to_path_buf),
         };
 
-        let sessions = [
-            claude_call("toolu_parent"),
-            claude_call("toolu_mate"),
-            codex_call(thread),
-            agy_call(Some(artifacts_dir)),
-            agy_call(None),
-        ]
-        .map(|identity| app.bind_call(identity).unwrap());
+        let calls = || {
+            [
+                claude_call("toolu_parent"),
+                claude_call("toolu_mate"),
+                codex_call(thread),
+                agy_call(Some(&artifacts_dir)),
+                agy_call(None),
+            ]
+        };
         for (text, said_in) in [
             ("secret alpha", [true, false, false, false, false]),
             ("secret beta", [false, true, false, false, false]),
             ("src/client.rs", [false, false, true, false, false]),
             ("panic paths", [false, false, false, true, true]),
         ] {
-            let found = sessions.each_ref().map(|session| {
+            let found = calls().map(|identity| {
                 let request = SearchRequest {
                     query: text.into(),
                     mode: SearchMode::Literal,
                     provenance: None,
                     limit: None,
                 };
+                let session = app.bind_call(identity).unwrap();
                 !app.search(session, request).unwrap().hits.is_empty()
             });
             assert_eq!(found, said_in, "{text}");

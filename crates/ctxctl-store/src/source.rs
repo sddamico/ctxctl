@@ -6,7 +6,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use ctxctl_domain::{EventSeq, Harness, ReadError, RedactedText, Redactor, UnreadableCause};
+use ctxctl_domain::{EventSeq, Harness, ReadError, RedactedName, RedactedText, Redactor, UnreadableCause};
 use ctxctl_transcript::{EventPayload, ParsedEvent, parse_line};
 
 use crate::{SessionRecord, StoreError};
@@ -14,7 +14,7 @@ use crate::{SessionRecord, StoreError};
 /// What an event is, besides its text.
 pub(crate) enum EventKind {
     Text,
-    Image { media_type: Option<RedactedText> },
+    Image { media_type: Option<RedactedName> },
     Truncated { original_bytes: Option<u64> },
 }
 
@@ -41,8 +41,8 @@ pub(crate) fn read_redacted_event(
 }
 
 /// The archive stores a tool's and a model's name as the transcript gives it.
-pub(crate) fn redact_name(name: Option<String>) -> Option<RedactedText> {
-    name.map(|name| Redactor.redact(&name))
+pub(crate) fn redact_name(name: Option<String>) -> Option<RedactedName> {
+    name.map(|name| Redactor.redact_name(&name))
 }
 
 fn parse_line_at(mut file: File, offset: u64, len: u64, harness: Harness) -> Option<ParsedEvent> {

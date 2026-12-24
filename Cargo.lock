@@ -797,6 +797,7 @@ dependencies = [
  "ctxctl-domain",
  "rusqlite",
  "serde_json",
+ "syn",
  "tempfile",
  "toml",
 ]

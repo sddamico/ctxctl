@@ -7,7 +7,7 @@ mod present;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
-use ctxctl_app::{AppError, BoundSession, CallIdentity, CtxApp};
+use ctxctl_app::{AppError, BoundSession, CallIdentity, CtxApp, PinnedSession};
 use ctxctl_domain::{PolicyLimits, SessionBindingError};
 use serde_json::{Value, json};
 
@@ -20,14 +20,14 @@ pub enum Binding {
     /// From what the harness says about each call.
     PerCall,
     /// The same session for every call, for a replay.
-    Pinned(BoundSession),
+    Pinned(PinnedSession),
 }
 
 impl Binding {
     fn resolve(&self, app: &CtxApp, meta: Option<&Value>) -> Result<BoundSession, AppError> {
         match self {
             Self::PerCall => app.bind_call(call_identity(meta).ok_or(SessionBindingError::MissingMetadata)?),
-            Self::Pinned(session) => Ok(session.clone()),
+            Self::Pinned(pinned) => Ok(pinned.clone().bind()),
         }
     }
 }
@@ -132,13 +132,13 @@ fn dispatch_tool_call(app: &CtxApp, params: &Value, binding: &Binding) -> Value 
     let max_bytes = PolicyLimits::tool_result_max_bytes(session.reader());
     let answer = match call {
         ToolCall::Inspect(request) => app
-            .inspect(&session, request)
+            .inspect(session, request)
             .map(|result| tool_json(&InspectAnswer::new(result, max_bytes))),
         ToolCall::Search(request) => app
-            .search(&session, request)
+            .search(session, request)
             .map(|results| tool_json(&SearchAnswer::new(results, max_bytes))),
         ToolCall::Read(request) => app
-            .read(&session, &request)
+            .read(session, &request)
             .map(|page| tool_json(&ReadAnswer::new(page, max_bytes))),
     };
     answer.unwrap_or_else(|e| tool_error(told_to_agent(&e)))
@@ -172,7 +172,7 @@ fn tool_error(msg: String) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ctxctl_app::{AppConfig, HookIdentity, PinnedSession};
+    use ctxctl_app::{AppConfig, HookIdentity};
     use ctxctl_domain::{Clock, EventSeq, Harness, REDACTOR_VERSION, ReadCutoff, SessionKey};
     use proptest::collection::vec;
     use proptest::prelude::*;
@@ -278,7 +278,7 @@ mod tests {
                 cutoff,
                 reader: None,
             };
-            let binding = Binding::Pinned(pinned.bind());
+            let binding = Binding::Pinned(pinned);
             for call in &calls {
                 let request = json!({"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": call});
                 let response = handle_request(&app, &request, &binding).unwrap();
@@ -302,7 +302,7 @@ mod tests {
             agent_id: None,
             main_transcript: transcript,
         };
-        app.bind_claude_tool_call("toolu_1", &session.bind().unwrap()).unwrap();
+        app.bind_claude_tool_call("toolu_1", session.bind().unwrap()).unwrap();
 
         let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
             "name": "context_inspect",
@@ -333,7 +333,7 @@ mod tests {
             cutoff: ReadCutoff::Live,
             reader: Some(reader),
         };
-        (open_app(tmp), Binding::Pinned(session.bind()))
+        (open_app(tmp), Binding::Pinned(session))
     }
 
     /// The text of a tool's answer, or of its refusal.

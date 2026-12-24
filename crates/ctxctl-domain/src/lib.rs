@@ -18,7 +18,7 @@ pub use archive::{
     EventPreview, EventSummary, HumanQuote, InspectDetail, ReadCursor, ReadPage, ReadPayload, SearchHit, SearchMode,
     SearchQuery, SearchResults,
 };
-pub use redaction::{REDACTED_MARKER, REDACTOR_VERSION, RedactedText, Redactor};
+pub use redaction::{REDACTED_MARKER, REDACTOR_VERSION, RedactedName, RedactedText, Redactor};
 pub use usage::{
     CompactionLimit, METER_PREFIX, MeterSnapshot, ModelCatalog, ModelSpec, ReplyUsage, SessionUsage, UsageSnapshot,
 };

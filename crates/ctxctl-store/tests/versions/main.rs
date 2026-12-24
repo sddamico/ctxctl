@@ -193,7 +193,7 @@ fn a_text_is_redacted_the_same_way_until_the_version_goes_up() {
         "redactor",
         Versions::from([redactor()]),
         texts_with_secrets(),
-        |text: &String| json!(Redactor.redact(text)),
+        |text: &String| json!(Redactor.redact(text).as_str()),
     );
 }
 

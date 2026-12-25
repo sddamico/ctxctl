@@ -74,7 +74,7 @@ pub struct SessionArchive {
 }
 
 impl ArchiveStore {
-    /// `None` for a session that was never registered or has no file yet.
+    /// `None` for a session that was never registered, or whose first rows no ingest has committed yet.
     pub fn archive_at(&self, key: &SessionKey, cutoff: ReadCutoff) -> Result<Option<SessionArchive>, StoreError> {
         let Some(record) = self.get_session(key)? else {
             return Ok(None);
@@ -84,6 +84,12 @@ impl ArchiveStore {
             return Ok(None);
         }
         let conn = open_conn(&db_path)?;
+        if !conn
+            .prepare("SELECT 1 FROM sqlite_master WHERE name = 'ingest_meta'")?
+            .exists([])?
+        {
+            return Ok(None);
+        }
         hide_after(&conn, cutoff)?;
         Ok(Some(SessionArchive { record, conn }))
     }

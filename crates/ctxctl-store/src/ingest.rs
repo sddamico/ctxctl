@@ -2,12 +2,12 @@
 
 use std::collections::BTreeSet;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::Path;
 
 use ctxctl_domain::{Clock, EventSeq, Redactor, ReplyUsage, SessionKey, ToolEffect, UsageSnapshot, estimate_tokens};
 use ctxctl_transcript::{EventPayload, Facts, ParseOutcome, ToolOutcome, parse_line};
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::connection::{begin_write, open_conn};
 use crate::session_archive::{init_session_db, load_ingest_meta, reset_session_db};
@@ -19,6 +19,10 @@ use crate::{ArchiveStore, StoreError};
 const MAX_UNRECOGNIZED_KINDS: usize = 16;
 const MAX_KIND_CHARS: usize = 64;
 
+/// How much of a transcript one transaction indexes, which takes well under a second. A harness stops a
+/// hook after a few seconds, and what is committed by then is what the next hook doesn't have to do again.
+const CHUNK_BYTES: u64 = 16 * 1024 * 1024;
+
 #[derive(Clone, Debug)]
 pub struct IngestOutcome {
     pub rebuilt: Option<RebuildReason>,
@@ -26,6 +30,11 @@ pub struct IngestOutcome {
     pub tail_incomplete: bool,
     pub indexed_through: Option<EventSeq>,
     pub new_events: usize,
+}
+
+struct Chunk {
+    outcome: IngestOutcome,
+    reached_the_end: bool,
 }
 
 /// Why the session was indexed again from the start.
@@ -66,14 +75,50 @@ impl ArchiveStore {
         transcript_path: &Path,
         clock: &dyn Clock,
     ) -> Result<IngestOutcome, StoreError> {
+        self.ingest_in_chunks(key, transcript_path, clock, CHUNK_BYTES)
+    }
+
+    fn ingest_in_chunks(
+        &self,
+        key: &SessionKey,
+        transcript_path: &Path,
+        clock: &dyn Clock,
+        chunk_bytes: u64,
+    ) -> Result<IngestOutcome, StoreError> {
         if !transcript_path.exists() {
             return Err(StoreError::TranscriptNotFound(key.canonical_id()));
         }
 
         let mut conn = open_conn(&self.archive_path(key))?;
+        let mut rebuilt = None;
+        let mut new_events = 0usize;
+        loop {
+            let chunk = self.ingest_chunk(&mut conn, key, transcript_path, clock, chunk_bytes)?;
+            rebuilt = rebuilt.or(chunk.outcome.rebuilt);
+            new_events = new_events.saturating_add(chunk.outcome.new_events);
+            if chunk.reached_the_end {
+                return Ok(IngestOutcome {
+                    rebuilt,
+                    new_events,
+                    ..chunk.outcome
+                });
+            }
+        }
+    }
+
+    /// Indexes the next rows, up to the one that reaches `chunk_bytes`, and commits them with the place
+    /// where they end.
+    fn ingest_chunk(
+        &self,
+        conn: &mut Connection,
+        key: &SessionKey,
+        transcript_path: &Path,
+        clock: &dyn Clock,
+        chunk_bytes: u64,
+    ) -> Result<Chunk, StoreError> {
         // Lock before reading the checkpoint or the transcript's length: an ingest that waits here
         // must continue from what the one before it wrote.
-        let tx = begin_write(&mut conn)?;
+        let tx = begin_write(conn)?;
         init_session_db(&tx)?;
 
         let mut file = File::open(transcript_path)?;
@@ -113,16 +158,24 @@ impl ArchiveStore {
         let mut listed_kinds = ListedKinds::load(&tx)?;
 
         file.seek(SeekFrom::Start(byte_offset))?;
-        let mut buf = Vec::new();
-        file.read_to_end(&mut buf)?;
+        let mut rows = BufReader::new(file);
+        let mut line = Vec::new();
+        let chunk_end = byte_offset.saturating_add(chunk_bytes);
 
         let mut new_events = 0usize;
+        let mut reached_the_end = false;
         let mut tail_incomplete = false;
         let redactor = Redactor;
 
-        for line in buf.split_inclusive(|&b| b == b'\n') {
+        while byte_offset < chunk_end {
+            line.clear();
+            if rows.read_until(b'\n', &mut line)? == 0 {
+                reached_the_end = true;
+                break;
+            }
             let Some(line_bytes) = line.strip_suffix(b"\n") else {
                 // Trailing bytes without newline: leave byte_offset before this incomplete line.
+                reached_the_end = true;
                 tail_incomplete = true;
                 break;
             };
@@ -238,11 +291,14 @@ impl ArchiveStore {
         }
         tx.commit()?;
 
-        Ok(IngestOutcome {
-            rebuilt,
-            tail_incomplete,
-            indexed_through: (last_seq > 0).then_some(EventSeq(last_seq)),
-            new_events,
+        Ok(Chunk {
+            outcome: IngestOutcome {
+                rebuilt,
+                tail_incomplete,
+                indexed_through: (last_seq > 0).then_some(EventSeq(last_seq)),
+                new_events,
+            },
+            reached_the_end,
         })
     }
 }
@@ -371,9 +427,8 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use ctxctl_domain::{EffectStatus, Harness, REDACTED_MARKER, REDACTOR_VERSION, SearchMode};
+    use ctxctl_domain::{EffectStatus, Harness, REDACTED_MARKER, REDACTOR_VERSION, ReadCutoff, SearchMode};
     use ctxctl_transcript::parser_version;
-    use rusqlite::Connection;
     use serde_json::json;
     use tempfile::TempDir;
 
@@ -633,6 +688,60 @@ mod tests {
         let texts: Vec<&str> = events.iter().map(|event| event.text.as_str()).collect();
         let expected: Vec<String> = (0..ROWS).map(|row| format!("row {row}")).collect();
         assert_eq!(texts, expected);
+    }
+
+    #[test]
+    fn an_ingest_that_was_stopped_goes_on_where_its_last_chunk_ended() {
+        let tmp = TempDir::new().unwrap();
+        let transcript = tmp.path().join("claude.jsonl");
+        let rows = include_str!("../../../tests/fixtures/transcripts/claude_every_row.jsonl");
+        fs::write(&transcript, rows).unwrap();
+        let key = SessionKey::Claude {
+            session_id: "s1".into(),
+            agent_id: None,
+        };
+        let store = |name: &str| ArchiveStore::open(tmp.path().join(name)).unwrap();
+        let contents = |store: &ArchiveStore| {
+            let archive = live(store, &key);
+            format!(
+                "{:?} {:?} {:?} {:?}",
+                archive.load_redacted_events().unwrap(),
+                archive.artifact_trail().unwrap(),
+                archive.recorded_usage().unwrap(),
+                archive.skipped_rows().unwrap(),
+            )
+        };
+
+        let whole = store("whole");
+        let at_once = whole.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
+
+        let stopped = store("stopped");
+        let mut conn = open_conn(&stopped.archive_path(&key)).unwrap();
+        let half = rows.len() as u64 / 2;
+        let chunk = stopped.ingest_chunk(&mut conn, &key, &transcript, &FixedClock(100), half);
+        let chunk = chunk.unwrap();
+        assert!(!chunk.reached_the_end);
+        assert!(chunk.outcome.new_events > 0);
+        let rest = stopped
+            .ingest_in_chunks(&key, &transcript, &FixedClock(100), 1)
+            .unwrap();
+        assert_eq!(rest.rebuilt, None);
+        assert_eq!(chunk.outcome.new_events + rest.new_events, at_once.new_events);
+        assert_eq!(rest.indexed_through, at_once.indexed_through);
+        assert_eq!(contents(&stopped), contents(&whole));
+    }
+
+    #[test]
+    fn an_archive_whose_first_rows_are_still_being_indexed_is_not_there_yet() {
+        let tmp = TempDir::new().unwrap();
+        let (store, key) = ingested(&tmp, "session", &prompt_row("hello"));
+        fs::remove_file(store.archive_path(&key)).unwrap();
+        let mut conn = open_conn(&store.archive_path(&key)).unwrap();
+        let tx = begin_write(&mut conn).unwrap();
+        init_session_db(&tx).unwrap();
+        assert!(store.archive_at(&key, ReadCutoff::Live).unwrap().is_none());
+        tx.commit().unwrap();
+        assert!(store.archive_at(&key, ReadCutoff::Live).unwrap().is_some());
     }
 
     #[test]

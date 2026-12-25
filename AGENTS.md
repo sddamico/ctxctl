@@ -14,7 +14,7 @@ ctxctl-domain       Pure types, Provenance, ArtifactTrail fold, redaction,
        │
   ┌────┴────────────────┐
 ctxctl-transcript   ctxctl-store
-(pure harness       (registry.db + sessions/<key>.db, SourceReader -> RedactedText,
+(pure harness       (registry.db + a file per session, SourceReader -> RedactedText,
  JSONL parsers ->    contentless word+trigram FTS5, IngestState, ReadCutoff)
  SourceEvent +
  ToolEffect)
@@ -68,11 +68,13 @@ Review has to catch the rest: a rule in a handler, a handler that binds its sess
 - **Frame archived text as untrusted**: every snippet, read slice and `context_inspect` preview is a `Framed`, which wraps it in `<archived-transcript-excerpt untrusted="true">` and puts a `\` after the `<` of any such tag in the text, so the text can't close its own frame. Our own words, such as `[source unavailable]`, go outside a frame. Names go without one, so a `RedactedName` can be serialized and a `RedactedText` can't. Don't give `RedactedText` a `Display`, `Deref` or `AsRef`, because clippy can't see text read through them. `Frame` in `xtask compare` reads this back, so change both together
 - **Say so when an event can't be read back**: its transcript can change or go after it was indexed. A search leaves the event out and counts it, inspect says so in its preview, and a read or an eval's history fails
 - **Tell the agent only what it can act on**: `AppError` has one case per outcome. The text of `Archive` and `OpenArchive` leaves out the cause, which can quote SQLite and name files, and the frontend prints it on stderr
-- **One SQLite file per session**: `registry.db` holds metadata and bindings; each session gets `sessions/<key>.db` (`0600`, in a `0700` state dir), so queries can't cross sessions and `purge` deletes the file
-- **Purge leaves nothing behind**: it deletes a session's file first and its registry rows after, in one transaction, so a purge that fails can run again. Every row about a session comes with one in `sessions`, and `SESSION_TABLES` names the tables to clear
+- **One SQLite file per session**: `registry.db` holds metadata and bindings; each session gets a file of its own in `sessions/` (`0600`, in a `0700` state dir), so queries can't cross sessions and `purge` deletes the file
+- **Each version of ctxctl keeps to its own archives**: after an upgrade, open sessions run the new hooks beside an MCP server from before it. So an archive's name has the versions that made it, `<key>-<schema>.<parser>.<redactor>.db`, and a build opens no other. When it makes an archive, it deletes the session's older ones and leaves newer ones alone
+- **Only add to `registry.db`**: every version uses the same one, so don't drop or rename what 0.1.14 reads or writes. A change is a new step at the end of `MIGRATIONS`, and a registry that has more steps than a build knows is used as it is
+- **Purge leaves nothing behind**: it deletes a session's files first, whichever version made them, and its registry rows after, in one transaction, so a purge that fails can run again. Every row about a session comes with one in `sessions`, and `SESSION_TABLES` names the tables to clear
 - **Ingest in one write transaction**: hooks and MCP calls can ingest the same session at once. `ingest_session` takes the write lock before it reads the checkpoint, and a rebuild erases the old archive's text inside that transaction, so one that stops partway leaves the old archive to rebuild again
 - **Fast MCP startup**: `ctxctl mcp` never ingests on startup, because Claude Code's `alwaysLoad: true` puts it on the session startup path
-- **Raise `parser_version` when a parser changes, `REDACTOR_VERSION` when a redaction rule does, and every `parser_version` when `ingest_session` stores something else**: archives made by the old code are then rebuilt on their next use. The `versions` test in `ctxctl-store` fails until you do. Then record the new results with `UPDATE_GOLDEN=1 cargo test -p ctxctl-store --test versions`
+- **Raise `parser_version` when a parser changes, `REDACTOR_VERSION` when a redaction rule does, and `SCHEMA_VERSION` when an archive's tables or what `ingest_session` puts in them do**: archives made by the old code are then replaced on their next use. The `versions` test in `ctxctl-store` fails until you do. Then record the new results with `UPDATE_GOLDEN=1 cargo test -p ctxctl-store --test versions`
 - **Give the `versions` test an input for each new branch**: add a row to `tests/fixtures/transcripts/<harness>_every_row.jsonl`, or a command or text to `crates/ctxctl-store/tests/versions/inputs.rs`. Record it before you change the parser, because the test can't tell what the old code made of an input it never saw. Only `xtask compare` can, at the next release
 - **Bound tool output**: a long session's trail ran to 386 KB before it was capped. Keep edits and creates ahead of reads and execs, drop the earliest first, and report what was omitted. `PolicyLimits::tool_result_max_bytes` is what each harness shows inline, and `ctxctl`'s `mcp/present.rs` keeps every answer within it: lists drop their last entries and count them, and a read stops earlier with a cursor that goes on from there. Measure the JSON that is sent, because escapes make it longer than the text
 - **Refuse wrong arguments, and say what is allowed**: `mcp/args.rs` makes both a tool's schema and the check on its arguments from one list, which takes its names from the domain's enums and its bounds from `PolicyLimits`. An argument the tool doesn't have is refused too. Before you make one stricter, count what models have sent in local transcripts
@@ -94,6 +96,8 @@ What fails when a rule is broken:
 | Say so when an event can't be read back | `a_search_leaves_out_an_event_it_cannot_read_back_and_says_so`, `a_history_with_an_event_that_cannot_be_read_back_is_refused` |
 | Tell the agent only what it can act on | `a_broken_archive_is_explained_on_stderr_and_not_to_the_agent` |
 | One SQLite file per session | clippy denies every way to open a file outside `open_conn`; `only_its_owner_can_open_the_archive` |
+| Each version keeps to its own archives | `two_versions_of_ctxctl_keep_an_archive_each`, `an_archive_made_by_older_code_is_replaced` |
+| Only add to `registry.db` | `a_0_1_14_that_is_still_running_can_use_the_registry`, `a_registry_from_0_1_14_keeps_its_rows_whoever_opens_it_first`, `a_newer_registry_is_used_as_it_is` |
 | Purge leaves nothing behind | `a_purge_covers_every_table_of_the_registry`, `a_purge_that_fails_to_delete_the_archive_can_run_again` |
 | One write transaction | clippy denies every way to start a transaction outside `begin_write`, which locks at once; `overlapping_ingests_index_every_row_once` |
 | Fast MCP startup | `an_mcp_server_indexes_nothing_until_a_tool_is_called` |

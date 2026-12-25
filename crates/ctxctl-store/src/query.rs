@@ -443,8 +443,7 @@ mod tests {
         assert_eq!(outcome.new_events, 6);
 
         // Verify raw SQLite DB bytes never contain the planted secret.
-        let rec = store.get_session(&key).unwrap().unwrap();
-        let db_bytes = fs::read(store.session_db_path(&rec.db_file)).unwrap();
+        let db_bytes = fs::read(store.archive_path(&key)).unwrap();
         assert!(!String::from_utf8_lossy(&db_bytes).contains("BEARER_FAKE_SECRET_1234567890"));
 
         // Verify search, read, and inspect never expose the secret.

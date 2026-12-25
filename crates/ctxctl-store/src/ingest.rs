@@ -5,10 +5,9 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use ctxctl_domain::{
-    Clock, EffectStatus, EventSeq, IngestState, REDACTOR_VERSION, Redactor, SessionKey, SessionUsage, ToolEffect,
-    estimate_tokens,
+    Clock, EffectStatus, EventSeq, IngestState, Redactor, SessionKey, SessionUsage, ToolEffect, estimate_tokens,
 };
-use ctxctl_transcript::{EventPayload, parse_line, parser_version};
+use ctxctl_transcript::{EventPayload, parse_line};
 use rusqlite::{Transaction, params};
 
 use crate::connection::{begin_write, open_conn};
@@ -24,7 +23,7 @@ pub struct IngestOutcome {
 }
 
 impl ArchiveStore {
-    /// Incrementally ingest new complete JSONL lines from `transcript_path` into `sessions/<key>.db`.
+    /// Incrementally ingest new complete JSONL lines from `transcript_path` into the session's archive.
     pub fn ingest_session(
         &self,
         key: &SessionKey,
@@ -35,8 +34,7 @@ impl ArchiveStore {
             return Err(StoreError::TranscriptNotFound(key.canonical_id()));
         }
 
-        let db_path = self.session_db_path(&Self::session_db_name(&key.canonical_id()));
-        let mut conn = open_conn(&db_path)?;
+        let mut conn = open_conn(&self.archive_path(key))?;
         // Lock before reading the checkpoint or the transcript's length: an ingest that waits here
         // must continue from what the one before it wrote.
         let tx = begin_write(&mut conn)?;
@@ -47,21 +45,13 @@ impl ArchiveStore {
         let file_len = meta.len();
         let (file_dev, file_ino) = file_identity(&meta);
 
-        let indexed_by: u32 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        let indexed: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM ingest_meta)", [], |r| r.get(0))?;
         let mut reset_reason: Option<IngestState> = None;
-        // An older version's columns can differ too, so check before reading them.
-        let existing = if indexed && indexed_by != parser_version(key.harness()) {
-            reset_reason = Some(IngestState::RotatedOrTruncated);
-            None
-        } else {
-            load_ingest_meta(&tx)?
-        };
+        let existing = load_ingest_meta(&tx)?;
+        let is_new = existing.is_none();
 
         let (mut byte_offset, mut last_seq, mut model, mut context_window, mut usage, mut compaction_gen) =
             if let Some(m) = existing {
-                if m.redactor_version != REDACTOR_VERSION
-                    || m.transcript_path != transcript_path.to_string_lossy()
+                if m.transcript_path != transcript_path.to_string_lossy()
                     || m.file_dev != file_dev
                     || m.file_ino != file_ino
                     || file_len < m.byte_offset
@@ -203,11 +193,10 @@ impl ArchiveStore {
             IngestState::Synced
         };
 
-        tx.pragma_update(None, "user_version", parser_version(key.harness()))?;
         tx.execute(
             "INSERT OR REPLACE INTO ingest_meta
-             (id, transcript_path, file_dev, file_ino, byte_offset, pre_offset_hash, last_seq, redactor_version, ingest_state, model, context_window, usage_json, compaction_gen)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             (id, transcript_path, file_dev, file_ino, byte_offset, pre_offset_hash, last_seq, ingest_state, model, context_window, usage_json, compaction_gen)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 transcript_path.to_string_lossy().to_string(),
                 file_dev.cast_signed(),
@@ -215,7 +204,6 @@ impl ArchiveStore {
                 byte_offset,
                 pre_offset_hash,
                 last_seq,
-                REDACTOR_VERSION,
                 ingest_state_str(final_state),
                 model,
                 context_window,
@@ -225,7 +213,11 @@ impl ArchiveStore {
         )?;
         // Before the archive commits: if this fails, the archive must stay as it was, or the meter would
         // measure a rebuilt one against the old one's turns and stay silent.
-        self.register_archive(key, transcript_path, reset_reason.is_some(), clock)?;
+        self.register_archive(key, transcript_path, is_new || reset_reason.is_some(), clock)?;
+        if is_new {
+            // Not on every ingest, because an older ctxctl that still runs makes its archive again.
+            self.remove_older_archives(key)?;
+        }
         tx.commit()?;
 
         Ok(IngestOutcome {
@@ -297,18 +289,20 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use ctxctl_domain::{ReadCutoff, SearchMode};
+    use ctxctl_domain::{Harness, REDACTOR_VERSION, ReadCutoff, SearchMode};
+    use ctxctl_transcript::parser_version;
     use rusqlite::Connection;
     use serde_json::json;
     use tempfile::TempDir;
 
+    use crate::SCHEMA_VERSION;
+    use crate::session_archive::session_prefix;
     use crate::testing::{FixedClock, ingested, prompt_row, query, search};
 
     /// Opens a session's archive as another program would.
     fn open_behind_the_store(store: &ArchiveStore, key: &SessionKey) -> Connection {
-        let record = store.get_session(key).unwrap().unwrap();
         #[expect(clippy::disallowed_methods, reason = "it changes an archive behind the store's back")]
-        let conn = Connection::open(store.session_db_path(&record.db_file));
+        let conn = Connection::open(store.archive_path(key));
         conn.unwrap()
     }
 
@@ -362,7 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn an_archive_from_an_older_parser_is_rebuilt() {
+    fn an_archive_made_by_older_code_is_replaced() {
         let tmp = TempDir::new().unwrap();
         let transcript = tmp.path().join("rollout.jsonl");
         fs::write(
@@ -381,25 +375,66 @@ mod tests {
             0
         );
 
-        assert!(store.claim_meter_turn(&key, 500).unwrap());
+        let (schema, parser, redactor) = (SCHEMA_VERSION, parser_version(Harness::Codex), REDACTOR_VERSION);
+        // `xtask compare` reads the versions from the name too.
+        let name = format!("{}-{schema}.{parser}.{redactor}.db", session_prefix("codex:t1"));
+        assert_eq!(store.archive_path(&key), store.sessions_dir.join(name));
+        for older in [
+            String::new(),
+            format!("-{}.{parser}.{redactor}", schema - 1),
+            format!("-{schema}.{}.{redactor}", parser - 1),
+            format!("-{schema}.{parser}.{}", redactor - 1),
+        ] {
+            assert!(store.claim_meter_turn(&key, 500).unwrap());
+            let older = store
+                .sessions_dir
+                .join(format!("{}{older}.db", session_prefix("codex:t1")));
+            fs::rename(store.archive_path(&key), &older).unwrap();
 
-        let conn = open_behind_the_store(&store, &key);
-        conn.execute("UPDATE events SET effect_json = '[]'", []).unwrap();
-        conn.execute(
-            "ALTER TABLE ingest_meta RENAME COLUMN usage_json TO cumulative_usage_json",
-            [],
-        )
-        .unwrap();
-        conn.pragma_update(None, "user_version", 0).unwrap();
-        drop(conn);
+            let rebuilt = store.ingest_session(&key, &transcript, &FixedClock(102)).unwrap();
+            assert_eq!(rebuilt.new_events, first.new_events);
+            assert_eq!(store.artifact_trail(&key, ReadCutoff::Live).unwrap().entries.len(), 4);
+            assert!(!older.exists(), "{}", older.display());
+            assert!(
+                store.claim_meter_turn(&key, 1).unwrap(),
+                "the meter stays silent after a rebuild"
+            );
+        }
+    }
 
-        let rebuilt = store.ingest_session(&key, &transcript, &FixedClock(102)).unwrap();
-        assert_eq!(rebuilt.new_events, first.new_events);
-        assert_eq!(store.artifact_trail(&key, ReadCutoff::Live).unwrap().entries.len(), 4);
-        assert!(
-            store.claim_meter_turn(&key, 1).unwrap(),
-            "the meter stays silent after a rebuild"
-        );
+    #[test]
+    fn two_versions_of_ctxctl_keep_an_archive_each() {
+        let tmp = TempDir::new().unwrap();
+        let (store, key) = ingested(&tmp, "session", &prompt_row("one"));
+        let transcript = store.get_session(&key).unwrap().unwrap().transcript_path;
+        let ours = store.archive_path(&key);
+        let prefix = session_prefix(&key.canonical_id());
+        let theirs = [
+            format!("{prefix}.db"),
+            format!("{prefix}-{}.1.1.db", SCHEMA_VERSION + 1),
+            // A later ctxctl may name its files in another way.
+            format!("{prefix}-later.db"),
+        ]
+        .map(|name| store.sessions_dir.join(name));
+        for file in &theirs {
+            fs::write(file, "theirs").unwrap();
+        }
+
+        let mut growing = OpenOptions::new().append(true).open(&transcript).unwrap();
+        growing.write_all(prompt_row("two").as_bytes()).unwrap();
+        let outcome = store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
+        assert_eq!(outcome.new_events, 1, "it was indexed from the start");
+        for file in &theirs {
+            assert_eq!(fs::read(file).unwrap(), b"theirs", "{}", file.display());
+        }
+
+        // An older ctxctl that indexes a session again must not make the newer one do so too.
+        fs::remove_file(&ours).unwrap();
+        store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
+        assert_eq!(theirs.map(|file| file.exists()), [false, true, true]);
+
+        assert!(store.purge_session(&key.canonical_id()).unwrap());
+        assert_eq!(fs::read_dir(&store.sessions_dir).unwrap().count(), 0);
     }
 
     #[test]
@@ -485,10 +520,8 @@ mod tests {
     fn a_rebuild_that_fails_keeps_the_old_archive_and_runs_again() {
         let tmp = TempDir::new().unwrap();
         let (store, key) = ingested(&tmp, "session", &prompt_row("hello"));
-        let record = store.get_session(&key).unwrap().unwrap();
-        open_behind_the_store(&store, &key)
-            .execute("UPDATE ingest_meta SET redactor_version = redactor_version - 1", [])
-            .unwrap();
+        let transcript = store.get_session(&key).unwrap().unwrap().transcript_path;
+        fs::write(&transcript, prompt_row("HELLO")).unwrap();
 
         // A directory opens like a file and fails when it is read, after the old archive is dropped.
         store.ingest_session(&key, tmp.path(), &FixedClock(100)).unwrap_err();
@@ -497,10 +530,8 @@ mod tests {
             "the old archive is gone"
         );
 
-        let rebuilt = store
-            .ingest_session(&key, &record.transcript_path, &FixedClock(100))
-            .unwrap();
-        assert_eq!(rebuilt.state, IngestState::RotatedOrTruncated);
+        let rebuilt = store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
+        assert_eq!(rebuilt.state, IngestState::Forked);
         assert_eq!(rebuilt.new_events, 1);
     }
 
@@ -518,8 +549,7 @@ mod tests {
             conversation_id: "conv-1".into(),
         };
         let archive_mentions = |path: &str| {
-            let record = store.get_session(&key).unwrap().unwrap();
-            let db = store.session_db_path(&record.db_file);
+            let db = store.archive_path(&key);
             let wal = PathBuf::from(format!("{}-wal", db.display()));
             [db, wal].iter().any(|file| {
                 let bytes = if file.exists() {
@@ -551,21 +581,6 @@ mod tests {
         assert!(archive_mentions("/new/path"));
         assert!(!archive_mentions("/old/path"));
         assert!(!archive_mentions("/freed/path"));
-    }
-
-    #[test]
-    fn an_archive_from_an_older_redactor_is_rebuilt() {
-        let tmp = TempDir::new().unwrap();
-        let (store, key) = ingested(&tmp, "session", &prompt_row("hello"));
-        let record = store.get_session(&key).unwrap().unwrap();
-        open_behind_the_store(&store, &key)
-            .execute("UPDATE ingest_meta SET redactor_version = redactor_version - 1", [])
-            .unwrap();
-
-        let rebuilt = store
-            .ingest_session(&key, &record.transcript_path, &FixedClock(100))
-            .unwrap();
-        assert_eq!(rebuilt.new_events, 1);
     }
 
     #[test]

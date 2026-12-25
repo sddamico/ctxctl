@@ -22,7 +22,7 @@
 
 **Workspace Snapshot**: a timestamped git observation of a working tree (`Clean`, `Dirty`, `Detached`, `OperationInProgress`, `NotARepo`, `Unavailable`), labeled as shared checkout state and never attributed to one session. `Unavailable` says why git couldn't answer, and `Dirty` counts every changed path but lists only the first 50. Captured at `SessionStart` on Claude Code and Codex, and at `PreCompact` on Claude Code.
 
-**Archive**: `registry.db` (sessions, per-call bindings, workspace snapshots) plus per-session `sessions/<key>.db` (`0600`) holding contentless word + trigram FTS5 indexes over `RedactedText` and `IngestState` metadata. `SessionArchive` is one session's file, opened once for all that a call reads from it.
+**Archive**: `registry.db` (sessions, per-call bindings, workspace snapshots) plus a file per session in `sessions/` (`0600`) holding contentless word + trigram FTS5 indexes over `RedactedText` and `IngestState` metadata. The file's name has the versions of the schema, the parser and the redactor that made it, and a build of `ctxctl` reads only its own. `SessionArchive` is one session's file, opened once for all that a call reads from it.
 
 **Redacted Text**: canonical text emitted by `SourceReader` after deterministic secret redaction. Raw unredacted transcript text never leaves `ctxctl-store`; indexing, literal confirmation, previews, reads, and checkpoint quotes all consume `RedactedText` with unified redacted-character offsets and cursors. The name of a tool, a model or a media type is a `RedactedName`, which a model gets without a frame.
 

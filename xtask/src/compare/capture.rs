@@ -22,8 +22,10 @@ pub struct Capture {
     pub trail: Value,
 }
 
+/// What an archive was made with. When none of them goes up, nobody's archive is rebuilt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Versions {
+    pub schema: u32,
     pub parser: u32,
     pub redactor: u32,
 }
@@ -79,19 +81,45 @@ fn indexed_words(db: &Connection) -> Result<BTreeMap<u64, u64>, String> {
     read().map_err(|e| e.to_string())
 }
 
-fn open_archive(state_dir: &Path) -> Result<Connection, String> {
-    let path = fs::read_dir(state_dir.join("sessions"))
+fn archive_path(state_dir: &Path) -> Result<PathBuf, String> {
+    fs::read_dir(state_dir.join("sessions"))
         .map_err(|e| e.to_string())?
         .flatten()
         .map(|entry| entry.path())
         .find(|path| path.extension().is_some_and(|ext| ext == "db"))
-        .ok_or("no archive was written")?;
+        .ok_or("no archive was written".into())
+}
+
+fn open_archive(path: &Path) -> Result<Connection, String> {
     #[expect(
         clippy::disallowed_methods,
         reason = "`open_conn` would change a file that another build's server has open"
     )]
     let archive = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY);
     archive.map_err(|e| e.to_string())
+}
+
+/// They are in the file's name, `<session>-<schema>.<parser>.<redactor>.db`. 0.1.14 and earlier have no
+/// version of the schema, and keep the others in the file.
+fn versions(path: &Path, db: &Connection) -> Result<Versions, String> {
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    let Some((_, versions)) = name.split_once('-') else {
+        let read = |sql| db.query_row(sql, [], |row| row.get(0));
+        return Ok(Versions {
+            schema: 0,
+            parser: read("SELECT user_version FROM pragma_user_version").map_err(|e| e.to_string())?,
+            redactor: read("SELECT redactor_version FROM ingest_meta").map_err(|e| e.to_string())?,
+        });
+    };
+    let numbers: Result<Vec<u32>, _> = versions.split('.').map(str::parse).collect();
+    match numbers.as_deref() {
+        Ok(&[schema, parser, redactor]) => Ok(Versions {
+            schema,
+            parser,
+            redactor,
+        }),
+        _ => Err(format!("{name} doesn't say what made it")),
+    }
 }
 
 /// Reads whatever columns the build has, since the two can differ.
@@ -171,7 +199,8 @@ impl Server {
         let summary = self.call("context_inspect", &json!({ "detail": "summary" }))?;
         let trail = self.call("context_inspect", &json!({ "detail": "trail", "limit": 200 }))?;
 
-        let db = open_archive(&self.state_dir)?;
+        let path = archive_path(&self.state_dir)?;
+        let db = open_archive(&path)?;
         let words = indexed_words(&db)?;
         let mut events = BTreeMap::new();
         for mut stored in rows(&db, "SELECT * FROM events")? {
@@ -192,19 +221,18 @@ impl Server {
 
         let mut session = rows(&db, "SELECT * FROM ingest_meta")?.pop().unwrap_or_default();
         // These say where the file is, not what is in it.
-        for column in ["transcript_path", "file_dev", "file_ino", "last_seq", "ingest_state"] {
+        for column in [
+            "transcript_path",
+            "file_dev",
+            "file_ino",
+            "last_seq",
+            "ingest_state",
+            "redactor_version",
+        ] {
             session.remove(column);
         }
-        let redactor = session.remove("redactor_version").and_then(|v| v.as_u64());
         Ok(Capture {
-            versions: Versions {
-                parser: db
-                    .pragma_query_value(None, "user_version", |r| r.get(0))
-                    .map_err(|e| e.to_string())?,
-                redactor: redactor
-                    .and_then(|v| u32::try_from(v).ok())
-                    .ok_or("no redactor version")?,
-            },
+            versions: versions(&path, &db)?,
             events,
             session,
             summary,
@@ -323,6 +351,24 @@ fn names_the_tag(after: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_archive_says_what_made_it_in_its_name_or_in_the_file() {
+        let old = Connection::open_in_memory().unwrap();
+        old.execute_batch(
+            "PRAGMA user_version = 4; CREATE TABLE ingest_meta (redactor_version INTEGER); INSERT INTO ingest_meta VALUES (7)",
+        )
+        .unwrap();
+        let new = Connection::open_in_memory().unwrap();
+        for (name, db, made_with) in [
+            ("0123456789abcdef.db", &old, Some([0, 4, 7])),
+            ("0123456789abcdef-1.5.8.db", &new, Some([1, 5, 8])),
+            ("0123456789abcdef-1.5.db", &new, None),
+        ] {
+            let read = versions(Path::new(name), db).ok();
+            assert_eq!(read.map(|v| [v.schema, v.parser, v.redactor]), made_with, "{name}");
+        }
+    }
 
     #[test]
     fn framed_text_is_read_back_as_its_build_redacted_it() {

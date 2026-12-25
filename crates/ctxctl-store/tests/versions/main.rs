@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::{env, fs};
 
 use ctxctl_domain::{Clock, Harness, REDACTOR_VERSION, Redactor, SessionKey};
-use ctxctl_store::ArchiveStore;
+use ctxctl_store::{ArchiveStore, SCHEMA_VERSION};
 use ctxctl_transcript::{EventPayload, ParsedEvent, parse_line, parser_version};
 use rusqlite::Connection;
 use rusqlite::types::ValueRef;
@@ -98,6 +98,10 @@ where
 
 fn parser(harness: Harness) -> (String, u32) {
     (format!("parser_version({})", harness.as_str()), parser_version(harness))
+}
+
+fn schema_version() -> (String, u32) {
+    ("SCHEMA_VERSION".to_string(), SCHEMA_VERSION)
 }
 
 fn redactor() -> (String, u32) {
@@ -197,7 +201,7 @@ fn a_text_is_redacted_the_same_way_until_the_version_goes_up() {
     );
 }
 
-/// Raising either version rebuilds the archive, so either may explain a change.
+/// Raising any of the versions rebuilds the archive, so any may explain a change.
 #[test]
 fn a_session_is_archived_the_same_way_until_a_version_goes_up() {
     for harness in HARNESSES {
@@ -207,7 +211,7 @@ fn a_session_is_archived_the_same_way_until_a_version_goes_up() {
         let rows = |session: String| session.split_inclusive('\n').map(str::to_string).collect();
         check(
             &format!("{}_archive", harness.as_str()),
-            Versions::from([parser(harness), redactor()]),
+            Versions::from([schema_version(), parser(harness), redactor()]),
             sessions.into_iter().map(rows).collect(),
             |rows: &Vec<String>| archived(harness, rows),
         );
@@ -241,22 +245,22 @@ fn archived(harness: Harness, rows: &[String]) -> Value {
     };
     let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
     store.ingest_session(&key, &path, &FixedClock).unwrap();
-    let record = store.get_session(&key).unwrap().unwrap();
+    let file = fs::read_dir(tmp.path().join("state/sessions")).unwrap().next();
     #[expect(
         clippy::disallowed_methods,
         reason = "it reads the file itself, not what the store makes of it"
     )]
-    let archive = Connection::open(tmp.path().join("state/sessions").join(record.db_file)).unwrap();
+    let archive = Connection::open(file.unwrap().unwrap().path()).unwrap();
 
     let mut session = select(&archive, "SELECT * FROM ingest_meta");
     for row in &mut session {
-        // These say where the transcript is, and the versions are recorded beside every case.
-        for column in ["transcript_path", "file_dev", "file_ino", "redactor_version"] {
+        // These say where the transcript is.
+        for column in ["transcript_path", "file_dev", "file_ino"] {
             assert!(row.remove(column).is_some(), "ingest_meta has no {column}");
         }
     }
     json!({
-        // An archive made with another schema breaks unless it is rebuilt.
+        // An archive made with another schema breaks unless it is replaced.
         "schema": schema(&archive),
         "session": session,
         "events": select(&archive, "SELECT * FROM events ORDER BY seq"),

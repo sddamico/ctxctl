@@ -293,7 +293,7 @@ impl Tally {
         }
         if stale > 0 {
             return Err(format!(
-                "{stale} archives would change, but neither the parser nor the redactor version was raised, \
+                "{stale} archives would change, but none of the schema, parser and redactor versions was raised, \
                  so existing ones won't be rebuilt"
             ));
         }
@@ -359,7 +359,11 @@ mod tests {
             text: text.into(),
         };
         Capture {
-            versions: Versions { parser: 1, redactor },
+            versions: Versions {
+                schema: 1,
+                parser: 1,
+                redactor,
+            },
             events: [(0, event)].into(),
             session: Map::new(),
             summary: json!({}),
@@ -399,6 +403,10 @@ mod tests {
         assert!(compare(&old, &capture(1, "token=hunter2", "ls -l")).stale);
         assert!(!compare(&old, &capture(2, "token=[REDACTED]", "ls")).stale);
         assert!(!compare(&old, &capture(1, "token=hunter2", "ls")).stale);
+
+        let mut new_schema = capture(1, "token=hunter2", "ls -l");
+        new_schema.versions.schema = 2;
+        assert!(!compare(&old, &new_schema).stale);
     }
 
     #[test]

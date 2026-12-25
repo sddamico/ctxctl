@@ -1,9 +1,9 @@
-//! Opens SQLite files that only their owner can read, and removes them.
+//! Opens SQLite files that only their owner can read.
 
 use std::fs::{self, OpenOptions};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -61,19 +61,6 @@ fn set_file_0600(path: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Returns whether there was a file to delete.
-pub(crate) fn unlink_sqlite_files(db_path: &Path) -> Result<bool, StoreError> {
-    let mut found = false;
-    for suffix in ["", "-wal", "-shm"] {
-        let p = PathBuf::from(format!("{}{suffix}", db_path.to_string_lossy()));
-        if p.exists() {
-            fs::remove_file(&p)?;
-            found = true;
-        }
-    }
-    Ok(found)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,12 +106,11 @@ mod tests {
     fn only_its_owner_can_open_the_archive() {
         let tmp = TempDir::new().unwrap();
         let (store, key) = ingested(&tmp, "session", &prompt_row("hello"));
-        let record = store.get_session(&key).unwrap().unwrap();
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
 
         assert_eq!(mode(&tmp.path().join("session")), 0o700);
         assert_eq!(mode(&store.sessions_dir), 0o700);
         assert_eq!(mode(&store.registry_path), 0o600);
-        assert_eq!(mode(&store.session_db_path(&record.db_file)), 0o600);
+        assert_eq!(mode(&store.archive_path(&key)), 0o600);
     }
 }

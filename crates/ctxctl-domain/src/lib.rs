@@ -66,7 +66,7 @@ impl SessionKey {
         }
     }
 
-    /// Stable canonical string key used in `registry.db` and for deriving the per-session DB filename.
+    /// Stable canonical string key used in `registry.db` and for deriving the names of the session's archives.
     pub fn canonical_id(&self) -> String {
         match self {
             SessionKey::Claude { session_id, agent_id } => match agent_id {

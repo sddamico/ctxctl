@@ -1,10 +1,70 @@
-//! One session's `sessions/<key>.db`: its schema, its checkpoint and the open file.
+//! One session's file in `sessions/`: its name, its schema, its checkpoint and the open file.
 
-use ctxctl_domain::{SessionKey, SessionUsage};
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+
+use ctxctl_domain::{Harness, REDACTOR_VERSION, SessionKey, SessionUsage};
+use ctxctl_transcript::parser_version;
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 use crate::connection::open_conn;
+use crate::source::fnv1a64;
 use crate::{ArchiveStore, SessionRecord, StoreError};
+
+/// Version of an archive's tables and of what `ingest_session` puts in them. Raise it when either
+/// changes, so archives made by the old code are replaced.
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// The code that made an archive, the oldest first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct MadeBy {
+    schema: u32,
+    parser: u32,
+    redactor: u32,
+}
+
+impl MadeBy {
+    fn this_build(harness: Harness) -> Self {
+        Self {
+            schema: SCHEMA_VERSION,
+            parser: parser_version(harness),
+            redactor: REDACTOR_VERSION,
+        }
+    }
+
+    /// An upgrade leaves the MCP servers of open sessions running the old code while their hooks run the
+    /// new. With the versions in its name, each has an archive of its own, and neither rebuilds the other's.
+    fn file_name(self, canonical_id: &str) -> String {
+        let Self {
+            schema,
+            parser,
+            redactor,
+        } = self;
+        format!("{}-{schema}.{parser}.{redactor}.db", session_prefix(canonical_id))
+    }
+
+    /// `None` for a file that this build can't tell the age of.
+    fn from_file_name(name: &str, canonical_id: &str) -> Option<Self> {
+        let (stem, _) = name.strip_prefix(&session_prefix(canonical_id))?.split_once(".db")?;
+        if stem.is_empty() {
+            // 0.1.14 and earlier put no versions in the name.
+            return Some(Self::default());
+        }
+        let versions: Result<Vec<u32>, _> = stem.strip_prefix('-')?.split('.').map(str::parse).collect();
+        let [schema, parser, redactor] = versions.ok()?.try_into().ok()?;
+        Some(Self {
+            schema,
+            parser,
+            redactor,
+        })
+    }
+}
+
+/// What the names of all of a session's files start with.
+pub(crate) fn session_prefix(canonical_id: &str) -> String {
+    format!("{:016x}", fnv1a64(canonical_id.as_bytes()))
+}
 
 /// A session's archive, opened once for all that one call reads from it.
 pub(crate) struct SessionArchive {
@@ -18,12 +78,54 @@ impl ArchiveStore {
         let Some(record) = self.get_session(key)? else {
             return Ok(None);
         };
-        let db_path = self.session_db_path(&record.db_file);
+        let db_path = self.archive_path(key);
         if !db_path.exists() {
             return Ok(None);
         }
         let conn = open_conn(&db_path)?;
         Ok(Some(SessionArchive { record, conn }))
+    }
+
+    pub(crate) fn archive_path(&self, key: &SessionKey) -> PathBuf {
+        let name = MadeBy::this_build(key.harness()).file_name(&key.canonical_id());
+        self.sessions_dir.join(name)
+    }
+
+    /// Deletes the session's archives from every version of ctxctl, and returns whether there were any.
+    pub(crate) fn remove_archives(&self, canonical_id: &str) -> Result<bool, StoreError> {
+        self.remove_archives_if(canonical_id, |_| true)
+    }
+
+    /// Leaves a newer version's alone, because that version may still be in use.
+    pub(crate) fn remove_older_archives(&self, key: &SessionKey) -> Result<bool, StoreError> {
+        let this_build = MadeBy::this_build(key.harness());
+        self.remove_archives_if(&key.canonical_id(), |made_by| {
+            made_by.is_some_and(|made_by| made_by < this_build)
+        })
+    }
+
+    fn remove_archives_if(
+        &self,
+        canonical_id: &str,
+        chosen: impl Fn(Option<MadeBy>) -> bool,
+    ) -> Result<bool, StoreError> {
+        let prefix = session_prefix(canonical_id);
+        let mut found = false;
+        for file in fs::read_dir(&self.sessions_dir)? {
+            let file = file?;
+            let name = file.file_name();
+            let name = name.to_string_lossy();
+            if !name.starts_with(&prefix) || !chosen(MadeBy::from_file_name(&name, canonical_id)) {
+                continue;
+            }
+            match fs::remove_file(file.path()) {
+                // SQLite removes the files beside a database when its last connection closes.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                removed => removed?,
+            }
+            found = true;
+        }
+        Ok(found)
     }
 }
 
@@ -37,7 +139,6 @@ pub(crate) fn init_session_db(tx: &Transaction<'_>) -> Result<(), StoreError> {
             byte_offset INTEGER NOT NULL,
             pre_offset_hash TEXT NOT NULL,
             last_seq INTEGER NOT NULL,
-            redactor_version INTEGER NOT NULL,
             ingest_state TEXT NOT NULL,
             model TEXT,
             context_window INTEGER,
@@ -94,7 +195,6 @@ pub(crate) struct StoredIngestMeta {
     pub(crate) byte_offset: u64,
     pub(crate) pre_offset_hash: String,
     pub(crate) last_seq: u64,
-    pub(crate) redactor_version: u32,
     pub(crate) model: Option<String>,
     pub(crate) context_window: Option<u64>,
     pub(crate) usage: SessionUsage,
@@ -104,7 +204,7 @@ pub(crate) struct StoredIngestMeta {
 pub(crate) fn load_ingest_meta(conn: &Connection) -> Result<Option<StoredIngestMeta>, StoreError> {
     let row = conn
         .query_row(
-            "SELECT transcript_path, file_dev, file_ino, byte_offset, pre_offset_hash, last_seq, redactor_version, model, context_window, usage_json, compaction_gen
+            "SELECT transcript_path, file_dev, file_ino, byte_offset, pre_offset_hash, last_seq, model, context_window, usage_json, compaction_gen
              FROM ingest_meta WHERE id = 1",
             [],
             |r| {
@@ -115,11 +215,10 @@ pub(crate) fn load_ingest_meta(conn: &Connection) -> Result<Option<StoredIngestM
                     r.get::<_, u64>(3)?,
                     r.get::<_, String>(4)?,
                     r.get::<_, u64>(5)?,
-                    r.get::<_, u32>(6)?,
-                    r.get::<_, Option<String>>(7)?,
-                    r.get::<_, Option<u64>>(8)?,
-                    r.get::<_, String>(9)?,
-                    r.get::<_, u32>(10)?,
+                    r.get::<_, Option<String>>(6)?,
+                    r.get::<_, Option<u64>>(7)?,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, u32>(9)?,
                 ))
             },
         )
@@ -131,7 +230,6 @@ pub(crate) fn load_ingest_meta(conn: &Connection) -> Result<Option<StoredIngestM
         byte_offset,
         pre_offset_hash,
         last_seq,
-        redactor_version,
         model,
         context_window,
         usage_json,
@@ -148,7 +246,6 @@ pub(crate) fn load_ingest_meta(conn: &Connection) -> Result<Option<StoredIngestM
         byte_offset,
         pre_offset_hash,
         last_seq,
-        redactor_version,
         model,
         context_window,
         usage,

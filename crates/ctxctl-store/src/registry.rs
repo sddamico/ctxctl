@@ -4,17 +4,46 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use ctxctl_domain::{Clock, Harness, SessionKey, WorkspaceSnapshot};
-use rusqlite::{OptionalExtension, Row, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
-use crate::connection::{begin_write, open_conn, unlink_sqlite_files};
+use crate::connection::{begin_write, open_conn};
+use crate::session_archive::session_prefix;
 use crate::{ArchiveStore, StoreError};
+
+/// What brings `registry.db` from each `user_version` to the next, the first from 0, which is a new file
+/// or one that 0.1.14 made. A step may only add to it: after an upgrade, open sessions still use the
+/// file with the old code. Never change a step that was released.
+const MIGRATIONS: [&str; 1] = ["CREATE TABLE IF NOT EXISTS sessions (
+        canonical_id TEXT PRIMARY KEY,
+        harness TEXT NOT NULL,
+        session_key_json TEXT NOT NULL,
+        db_file TEXT NOT NULL,
+        transcript_path TEXT NOT NULL,
+        started_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        last_meter_turn INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS call_bindings (
+        tool_use_id TEXT PRIMARY KEY,
+        canonical_id TEXT NOT NULL,
+        session_key_json TEXT NOT NULL,
+        transcript_path TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS workspace_snapshots (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        canonical_id TEXT NOT NULL,
+        captured_at INTEGER NOT NULL,
+        snapshot_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_ws_session_time
+        ON workspace_snapshots(canonical_id, captured_at DESC);"];
 
 #[derive(Clone, Debug)]
 pub struct SessionRecord {
     pub canonical_id: String,
     pub session_key: SessionKey,
     pub harness: Harness,
-    pub db_file: String,
     pub transcript_path: PathBuf,
     pub started_at: u64,
     pub last_seen_at: u64,
@@ -30,7 +59,6 @@ impl SessionRecord {
             canonical_id: row.get("canonical_id")?,
             harness: session_key.harness(),
             session_key,
-            db_file: row.get("db_file")?,
             transcript_path: PathBuf::from(transcript_path),
             started_at: row.get("started_at")?,
             last_seen_at: row.get("last_seen_at")?,
@@ -47,44 +75,29 @@ pub struct CallBinding {
 
 impl ArchiveStore {
     pub(crate) fn init_registry(&self) -> Result<(), StoreError> {
-        let conn = open_conn(&self.registry_path)?;
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS sessions (
-                canonical_id TEXT PRIMARY KEY,
-                harness TEXT NOT NULL,
-                session_key_json TEXT NOT NULL,
-                db_file TEXT NOT NULL,
-                transcript_path TEXT NOT NULL,
-                started_at INTEGER NOT NULL,
-                last_seen_at INTEGER NOT NULL,
-                last_meter_turn INTEGER NOT NULL DEFAULT 0
-            );
-            CREATE TABLE IF NOT EXISTS call_bindings (
-                tool_use_id TEXT PRIMARY KEY,
-                canonical_id TEXT NOT NULL,
-                session_key_json TEXT NOT NULL,
-                transcript_path TEXT NOT NULL,
-                created_at INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS workspace_snapshots (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                canonical_id TEXT NOT NULL,
-                captured_at INTEGER NOT NULL,
-                snapshot_json TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_ws_session_time
-                ON workspace_snapshots(canonical_id, captured_at DESC);",
-        )?;
-        Ok(())
+        let mut conn = open_conn(&self.registry_path)?;
+        if registry_version(&conn)? >= MIGRATIONS.len() {
+            return Ok(());
+        }
+        let tx = begin_write(&mut conn)?;
+        // Another process can have migrated it while this one waited for the lock.
+        let migrated = registry_version(&tx)?;
+        if migrated < MIGRATIONS.len() {
+            for step in MIGRATIONS.iter().skip(migrated) {
+                tx.execute_batch(step)?;
+            }
+            tx.pragma_update(None, "user_version", MIGRATIONS.len())?;
+        }
+        Ok(tx.commit()?)
     }
 
-    /// Records which transcript the session's archive now reads. A rebuilt archive counts its turns
-    /// again from the start.
+    /// Records which transcript the session's archive now reads. A new or rebuilt archive counts its
+    /// turns again from the start.
     pub(crate) fn register_archive(
         &self,
         key: &SessionKey,
         transcript_path: &Path,
-        rebuilt: bool,
+        from_the_start: bool,
         clock: &dyn Clock,
     ) -> Result<(), StoreError> {
         let mut conn = open_conn(&self.registry_path)?;
@@ -93,7 +106,7 @@ impl ArchiveStore {
         tx.execute(
             "UPDATE sessions SET transcript_path = ?2, last_meter_turn = iif(?3, 0, last_meter_turn)
              WHERE canonical_id = ?1",
-            params![key.canonical_id(), transcript_path.to_string_lossy(), rebuilt],
+            params![key.canonical_id(), transcript_path.to_string_lossy(), from_the_start],
         )?;
         Ok(tx.commit()?)
     }
@@ -102,7 +115,7 @@ impl ArchiveStore {
         let canonical_id = key.canonical_id();
         let conn = open_conn(&self.registry_path)?;
         let mut stmt = conn.prepare(
-            "SELECT canonical_id, harness, session_key_json, db_file, transcript_path, started_at, last_seen_at, last_meter_turn
+            "SELECT canonical_id, session_key_json, transcript_path, started_at, last_seen_at, last_meter_turn
              FROM sessions WHERE canonical_id = ?1",
         )?;
         let mut rows = stmt.query_and_then(params![canonical_id], SessionRecord::from_row)?;
@@ -112,7 +125,7 @@ impl ArchiveStore {
     pub fn list_sessions(&self) -> Result<Vec<SessionRecord>, StoreError> {
         let conn = open_conn(&self.registry_path)?;
         let mut stmt = conn.prepare(
-            "SELECT canonical_id, session_key_json, db_file, transcript_path, started_at, last_seen_at, last_meter_turn
+            "SELECT canonical_id, session_key_json, transcript_path, started_at, last_seen_at, last_meter_turn
              FROM sessions ORDER BY last_seen_at DESC",
         )?;
         let rows = stmt.query_and_then([], SessionRecord::from_row)?;
@@ -211,7 +224,7 @@ impl ArchiveStore {
     /// there was anything.
     pub fn purge_session(&self, canonical_id: &str) -> Result<bool, StoreError> {
         self.purge(|tx| {
-            let had_archive = unlink_sqlite_files(&self.session_db_path(&Self::session_db_name(canonical_id)))?;
+            let had_archive = self.remove_archives(canonical_id)?;
             let mut rows = 0usize;
             for table in SESSION_TABLES {
                 let sql = format!("DELETE FROM {table} WHERE canonical_id = ?1");
@@ -261,6 +274,10 @@ impl ArchiveStore {
     }
 }
 
+fn registry_version(conn: &Connection) -> Result<usize, StoreError> {
+    Ok(conn.pragma_query_value(None, "user_version", |r| r.get(0))?)
+}
+
 /// The tables with rows about one session, by its `canonical_id`.
 const SESSION_TABLES: [&str; 3] = ["sessions", "call_bindings", "workspace_snapshots"];
 
@@ -281,7 +298,8 @@ fn register_session(
             canonical_id,
             key.harness().as_str(),
             serde_json::to_string(key)?,
-            ArchiveStore::session_db_name(&canonical_id),
+            // Only 0.1.14 and earlier read `db_file`. Their archive has another name than this build's.
+            format!("{}.db", session_prefix(&canonical_id)),
             transcript_path.to_string_lossy(),
             clock.now_unix_secs()
         ],
@@ -293,6 +311,8 @@ fn register_session(
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+    use std::sync::Barrier;
+    use std::thread;
     use tempfile::TempDir;
 
     use ctxctl_domain::SearchMode;
@@ -318,30 +338,114 @@ mod tests {
         assert_eq!(latest("c"), None);
     }
 
+    /// A registry as 0.1.14 leaves it, with one session.
+    const MADE_BY_0_1_14: &str = r#"
+        CREATE TABLE sessions (canonical_id TEXT PRIMARY KEY, harness TEXT NOT NULL, session_key_json TEXT NOT NULL,
+            db_file TEXT NOT NULL, transcript_path TEXT NOT NULL, started_at INTEGER NOT NULL,
+            last_seen_at INTEGER NOT NULL, last_meter_turn INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE call_bindings (tool_use_id TEXT PRIMARY KEY, canonical_id TEXT NOT NULL,
+            session_key_json TEXT NOT NULL, transcript_path TEXT NOT NULL, created_at INTEGER NOT NULL);
+        CREATE TABLE workspace_snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, canonical_id TEXT NOT NULL,
+            captured_at INTEGER NOT NULL, snapshot_json TEXT NOT NULL);
+        CREATE INDEX idx_ws_session_time ON workspace_snapshots(canonical_id, captured_at DESC);
+        INSERT INTO sessions VALUES ('agy:a', 'agy', '{"Agy":{"conversation_id":"a"}}',
+            '0123456789abcdef.db', '/t/a.jsonl', 100, 200, 7);
+        INSERT INTO call_bindings VALUES ('toolu_1', 'agy:a', '{"Agy":{"conversation_id":"a"}}',
+            '/t/a.jsonl', 150);
+        INSERT INTO workspace_snapshots (canonical_id, captured_at, snapshot_json) VALUES ('agy:a', 100,
+            '{"state":"dirty","branch":"main","head":"abc1234","changed_paths":["a.rs"]}');"#;
+
     #[test]
-    fn a_snapshot_that_0_1_14_stored_still_reads() {
+    fn a_registry_from_0_1_14_keeps_its_rows_whoever_opens_it_first() {
+        const OPENERS: usize = 4;
         let tmp = TempDir::new().unwrap();
-        let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
-        let key = agy("a");
-        open_conn(&store.registry_path)
-            .unwrap()
-            .execute(
-                "INSERT INTO workspace_snapshots (canonical_id, captured_at, snapshot_json) VALUES (?1, 100, ?2)",
-                params![
-                    key.canonical_id(),
-                    r#"{"state":"dirty","branch":"main","head":"abc1234","changed_paths":["a.rs"]}"#
-                ],
-            )
+        for round in 0..50 {
+            let state_dir = tmp.path().join(round.to_string());
+            fs::create_dir(&state_dir).unwrap();
+            let registry = open_conn(&state_dir.join("registry.db")).unwrap();
+            registry.execute_batch(MADE_BY_0_1_14).unwrap();
+
+            let start = Barrier::new(OPENERS);
+            thread::scope(|scope| {
+                for _ in 0..OPENERS {
+                    scope.spawn(|| {
+                        start.wait();
+                        let store = ArchiveStore::open(&state_dir).unwrap();
+                        let session = store.get_session(&agy("a")).unwrap().unwrap();
+                        assert_eq!((session.started_at, session.last_seen_at), (100, 200));
+                        assert_eq!(session.last_meter_turn, 7);
+                        let binding = store.lookup_call_binding("toolu_1").unwrap().unwrap();
+                        assert_eq!(binding.session_key, agy("a"));
+                        assert_eq!(
+                            store.latest_workspace_snapshot(&agy("a")).unwrap(),
+                            Some(WorkspaceSnapshot::Dirty {
+                                branch: Some("main".into()),
+                                head: "abc1234".into(),
+                                changed_paths: vec!["a.rs".into()],
+                                changed_count: None,
+                            })
+                        );
+                    });
+                }
+            });
+            assert_eq!(registry_version(&registry).unwrap(), MIGRATIONS.len());
+        }
+    }
+
+    /// The statements that 0.1.14 runs. Its MCP servers live as long as the sessions that were open when
+    /// ctxctl was upgraded.
+    #[test]
+    fn a_0_1_14_that_is_still_running_can_use_the_registry() {
+        let tmp = TempDir::new().unwrap();
+        let store = ArchiveStore::open(tmp.path()).unwrap();
+        store
+            .record_workspace_snapshot(&agy("a"), Path::new("a.jsonl"), &on_branch("main"), &FixedClock(100))
             .unwrap();
-        assert_eq!(
-            store.latest_workspace_snapshot(&key).unwrap(),
-            Some(WorkspaceSnapshot::Dirty {
-                branch: Some("main".into()),
-                head: "abc1234".into(),
-                changed_paths: vec!["a.rs".into()],
-                changed_count: None,
+        let registry = open_conn(&store.registry_path).unwrap();
+        for statement in [
+            "INSERT INTO sessions (canonical_id, harness, session_key_json, db_file, transcript_path, started_at, last_seen_at)
+             VALUES ('agy:b', 'agy', '{}', 'b.db', '/t/b.jsonl', 1, 1)
+             ON CONFLICT(canonical_id) DO UPDATE SET transcript_path = excluded.transcript_path, last_seen_at = excluded.last_seen_at",
+            "UPDATE sessions SET last_meter_turn = 2 WHERE canonical_id = 'agy:b' AND last_meter_turn < 2",
+            "INSERT OR REPLACE INTO call_bindings (tool_use_id, canonical_id, session_key_json, transcript_path, created_at)
+             VALUES ('t', 'agy:b', '{}', '/t/b.jsonl', 1)",
+            "INSERT INTO workspace_snapshots (canonical_id, captured_at, snapshot_json) VALUES ('agy:b', 1, '{}')",
+        ] {
+            assert_eq!(registry.execute(statement, []).unwrap(), 1, "{statement}");
+        }
+        for query in [
+            "SELECT canonical_id, harness, session_key_json, db_file, transcript_path, started_at, last_seen_at, last_meter_turn FROM sessions",
+            "SELECT tool_use_id, session_key_json, transcript_path, created_at FROM call_bindings",
+            "SELECT snapshot_json FROM workspace_snapshots WHERE canonical_id = 'agy:b' ORDER BY captured_at DESC, id DESC",
+        ] {
+            assert!(registry.prepare(query).unwrap().exists([]).unwrap(), "{query}");
+        }
+        // It reads an archive by this name, and writes to the one it works out from the session.
+        let file: String = registry
+            .query_row("SELECT db_file FROM sessions WHERE canonical_id = 'agy:a'", [], |r| {
+                r.get(0)
             })
-        );
+            .unwrap();
+        assert_eq!(file, format!("{}.db", session_prefix("agy:a")));
+    }
+
+    #[test]
+    fn a_newer_registry_is_used_as_it_is() {
+        let tmp = TempDir::new().unwrap();
+        let newer = MIGRATIONS.len() + 1;
+        let store = ArchiveStore::open(tmp.path()).unwrap();
+        let registry = open_conn(&store.registry_path).unwrap();
+        registry
+            .execute_batch("ALTER TABLE sessions ADD COLUMN added_later INTEGER")
+            .unwrap();
+        registry.pragma_update(None, "user_version", newer).unwrap();
+
+        let store = ArchiveStore::open(tmp.path()).unwrap();
+        store
+            .record_workspace_snapshot(&agy("a"), Path::new("a.jsonl"), &on_branch("main"), &FixedClock(100))
+            .unwrap();
+        assert!(store.get_session(&agy("a")).unwrap().is_some());
+        assert_eq!(registry_version(&registry).unwrap(), newer);
     }
 
     fn agy(id: &str) -> SessionKey {
@@ -378,7 +482,7 @@ mod tests {
             store
                 .record_workspace_snapshot(&key, Path::new("a.jsonl"), &on_branch("main"), &FixedClock(100))
                 .unwrap();
-            let db_path = store.session_db_path(&store.get_session(&key).unwrap().unwrap().db_file);
+            let db_path = store.archive_path(&key);
 
             // A file can't be unlinked by a name that a directory has.
             let archive = fs::read(&db_path).unwrap();

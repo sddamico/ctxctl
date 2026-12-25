@@ -124,7 +124,7 @@ ctxctl doctor agy
 
 State lives under `$CTXCTL_STATE_DIR` (defaults to `$XDG_STATE_HOME/ctxctl` or `~/.local/state/ctxctl`) with `0700` directory permissions and `0600` SQLite files.
 
-`ctxctl` stores no second raw copy of transcripts: only contentless FTS5 indexes, byte offsets, and `ToolEffect` metadata are written to disk. `context_search` and `context_read` re-read exact spans from the source transcript and run the redactor before returning text. Run `ctxctl purge --session <id>` or `ctxctl purge --all` to delete the per-session database (`sessions/<hash>.db` along with its WAL/SHM files) and the session's rows in `registry.db`.
+`ctxctl` stores no second raw copy of transcripts: only contentless FTS5 indexes, byte offsets, and `ToolEffect` metadata are written to disk. `context_search` and `context_read` re-read exact spans from the source transcript and run the redactor before returning text. Run `ctxctl purge --session <id>` or `ctxctl purge --all` to delete the session's database (every `sessions/<hash>*` file) and the session's rows in `registry.db`.
 
 ## Development
 

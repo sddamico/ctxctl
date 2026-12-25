@@ -1,4 +1,4 @@
-//! SQLite archive storage (`registry.db` + per-session `sessions/<key>.db`),
+//! SQLite archive storage (`registry.db` + a file per session in `sessions/`),
 //! single redacted `SourceReader` path, and contentless word + trigram FTS5 indexes.
 
 #![deny(
@@ -23,11 +23,11 @@ use rusqlite::ErrorCode;
 use thiserror::Error;
 
 use connection::ensure_dir_0700;
-use source::fnv1a64;
 
 pub use ingest::IngestOutcome;
 pub use query::{EventCounts, EventOrder, RecordedUsage, StoredRedactedEvent};
 pub use registry::{CallBinding, SessionRecord};
+pub use session_archive::SCHEMA_VERSION;
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -57,7 +57,7 @@ impl From<rusqlite::Error> for StoreError {
     }
 }
 
-/// Manages `registry.db` and per-session `sessions/<hash>.db` archives under `state_dir`.
+/// Manages `registry.db` and the sessions' archives under `state_dir`.
 pub struct ArchiveStore {
     sessions_dir: PathBuf,
     registry_path: PathBuf,
@@ -76,13 +76,5 @@ impl ArchiveStore {
         };
         store.init_registry()?;
         Ok(store)
-    }
-
-    pub(crate) fn session_db_name(canonical_id: &str) -> String {
-        format!("{:016x}.db", fnv1a64(canonical_id.as_bytes()))
-    }
-
-    pub(crate) fn session_db_path(&self, db_file: &str) -> PathBuf {
-        self.sessions_dir.join(db_file)
     }
 }

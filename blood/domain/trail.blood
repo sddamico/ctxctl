@@ -1,7 +1,7 @@
 /// What a session did to files, and the commands it ran.
 namespace domain
 
-/// Pure session-scoped fold of `ToolEffect`s up to a `ReadCutoff`.
+/// Pure session-scoped fold of `ToolEffect`s.
 /// Never merged with shared-checkout `WorkspaceSnapshot` state.
 @derive(Eq, Show, std.Json)
 pub struct ArtifactTrail { pub entries: Vec<ToolEffect> = [] }

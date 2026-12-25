@@ -52,7 +52,7 @@ test "a secret in a session never reaches the archive or the agent" (seed: u64) 
             let s = test_session_in(harness, transcript_with(harness, secret.text))?
             defer close_session(move s)
             ingest(s)?
-            !secret.is_in(told_at(s, .Live)?) && !is_in_files(s, secret)? && !is_found(s, secret)?
+            !secret.is_in(told_of(s)?) && !is_in_files(s, secret)? && !is_found(s, secret)?
         }
     }
 }
@@ -74,7 +74,7 @@ priv fn is_found(
 ) -> bool needs { Storage } fails { domain.SearchError, std.sys.IoError, sqlite.Error, std.NotFound } {
     for piece in secret.pieces()[..3] {
         for query in [literal(piece), words(piece)] {
-            if !search_at(s, query, .Live)?.hits.is_empty() { return true }
+            if !search_in(s, query)?.hits.is_empty() { return true }
         }
     }
     false
@@ -120,30 +120,7 @@ test "a session read as it grows matches one read at the end" (seed: u64) {
                 ingest(growing)?
                 written = pause
             }
-            told_at(growing, .Live)? == told_at(whole, .Live)?
-        }
-    }
-}
-
-/// The rows after an event that hold no event of their own belong to it, so the session as it was at an
-/// event is the one that ended just before the next.
-test "a cutoff shows a session as it was at that event" (seed: u64) {
-    provide { std.sys.Host, sqlite.Native } {
-        verify.property(seed: seed, trials: 6) { mut t =>
-            let (harness, rows) = session_rows(mut t)?
-            let s = test_session_in(harness, "")?
-            defer close_session(move s)
-            let as_it_was = std.OrderedMap.new<u64, str>()
-            for row in rows {
-                append_rows(s, row)?
-                let last = ingest(s)?.indexed_through ?? event(0)
-                as_it_was.insert(last.number, told_at(s, .Live)?)
-            }
-            let matches = true
-            for (number, told) in as_it_was.into_entries() {
-                if told_at(s, .At(event(number)))? != told { matches = false }
-            }
-            matches
+            told_of(growing)? == told_of(whole)?
         }
     }
 }
@@ -157,7 +134,7 @@ test "the pages of a read join up to the whole event" (seed: u64) {
             let s = test_session(prompt_row(text))?
             defer close_session(move s)
             ingest(s)?
-            let archive = archive_of(s, .Live)?
+            let archive = archive_of(s)?
             defer archive.close()
             let seq = event(1)
             let whole = text_in(archive.read_event(seq, .None, std.u64.MAX)?)

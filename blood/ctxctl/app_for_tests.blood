@@ -32,6 +32,20 @@ priv fn sample(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, s
     std.sys.Fs.read_text("../tests/fixtures/transcripts/$name.jsonl")?
 }
 
+/// A prompt as the harness records it.
+priv fn prompt_row(harness: domain.Harness, text: str) -> str {
+    let quoted = std.json.encode(text)
+    let row = match harness {
+        .Claude => "\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":$quoted}",
+        .Codex => {
+            let content = "\"content\":[{\"type\":\"input_text\",\"text\":$quoted}]"
+            "\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",$content}"
+        }
+        .Agy => "\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"content\":$quoted",
+    }
+    "{$row}\n"
+}
+
 /// What a command printed, and its exit code.
 priv struct Done { code: u8, out: str, err: str }
 

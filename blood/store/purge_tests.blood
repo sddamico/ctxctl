@@ -106,7 +106,7 @@ test "purging by age keeps the sessions seen since" {
         assert s.store.purge_older_than(14)? == 1
         let left = [session.key.canonical_id() for session in s.store.sessions()?]
         assert left == ["agy:day-25", "agy:day-20"]
-        assert s.store.latest_workspace_snapshot(agy("day-10"), .Live)? == .None
+        assert s.store.latest_workspace_snapshot(agy("day-10"))? == .None
         assert s.store.purge_older_than(10)? == 1
         assert s.store.purge_all()? == 1
         assert s.store.sessions()?.is_empty()

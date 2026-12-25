@@ -112,7 +112,7 @@ priv fn answer_of(
 ) -> str needs { app.Machine, std.sys.Stdio } fails { Refusal } {
     let call = tool_call(text(params, "name") ?? "", params.get("arguments") ?? .Null)?
     let session = bind(ctx, params, binding)?
-    let max_bytes = domain.tool_result_max_bytes(session.reader())
+    let max_bytes = domain.tool_result_max_bytes(session.harness())
     match move call {
         .Inspect { request } => std.json.encode(inspect_answer(inspect(ctx, session, request)?, max_bytes)),
         .Search { request } => std.json.encode(search_answer(search(ctx, session, request)?, max_bytes)),

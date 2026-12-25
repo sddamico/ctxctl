@@ -19,7 +19,7 @@ test "a cursor that no page gave is refused" {
         let s = test_session(prompt_row("0123456789"))?
         defer close_session(move s)
         ingest(s)?
-        let archive = archive_of(s, .Live)?
+        let archive = archive_of(s)?
         defer archive.close()
         let first = archive.read_event(event(1), .None, 4)?
         assert text_in(first) == "0123"
@@ -41,7 +41,7 @@ test "a cursor that no page gave is refused" {
 priv fn why_unreadable(
     s: TestSession,
 ) -> Option<domain.UnreadableCause> needs { Storage } fails { std.sys.IoError, sqlite.Error, std.NotFound, domain.ReadError } {
-    let archive = archive_of(s, .Live)?
+    let archive = archive_of(s)?
     defer archive.close()
     let listed = archive.list_events(.Oldest, 10, 100)?
     assert listed[1].preview == .SourceUnavailable
@@ -69,7 +69,7 @@ test "events are listed heaviest first or in the order they happened" {
         let s = test_session(std.text.join(rows, ""))?
         defer close_session(move s)
         ingest(s)?
-        let archive = archive_of(s, .Live)?
+        let archive = archive_of(s)?
         defer archive.close()
         assert [listed.event_seq.number for listed in archive.list_events(.Heaviest, 2, 120)?] == [2u64, 3]
         assert [listed.event_seq.number for listed in archive.list_events(.Oldest, 2, 120)?] == [1u64, 2]
@@ -81,32 +81,11 @@ test "a provenance that this build doesn't know is an error and not another one"
         let s = test_session(prompt_row("which port?"))?
         defer close_session(move s)
         ingest(s)?
-        let archive = archive_of(s, .Live)?
+        let archive = archive_of(s)?
         defer archive.close()
-        archive.conn.run_script("UPDATE main.events SET provenance = 'checkpoint'")?
+        archive.conn.run_script("UPDATE events SET provenance = 'checkpoint'")?
         assert (try archive.list_events(.Oldest, 10, 100)) is .Err(.Mismatch)
         assert (try { archive.read_event(event(1), .None, 100)?; false } catch { sqlite.Error.Mismatch => true, _ => ? })
         assert (try { archive.search(literal("port"))?; false } catch { sqlite.Error.Mismatch => true, _ => ? })
-    }
-}
-
-test "a query can only reach past the cutoff in an index" {
-    provide { std.sys.Host, sqlite.Native } {
-        let s = test_session("")?
-        defer close_session(move s)
-        ingest(s)?
-        let archive = archive_of(s, .Live)?
-        defer archive.close()
-        let unbounded = archive.conn.prepare(
-            """
-            SELECT group_concat(name ORDER BY name) FROM pragma_table_list
-            WHERE schema = 'main' AND type != 'shadow' AND name != 'sqlite_schema'
-            AND name NOT IN (SELECT name FROM sqlite_temp_schema)
-            """
-        )?
-        defer unbounded.finalize()
-        assert unbounded.step()?
-        // `ingest_meta` holds where the last ingest stopped, which no query may show.
-        assert unbounded.text(0)? == "events_fts,events_trigram,ingest_meta"
     }
 }

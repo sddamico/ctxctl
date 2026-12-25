@@ -1,10 +1,5 @@
 namespace ctxctl
 
-/// A prompt as Claude Code records it.
-priv fn prompt_row(text: str) -> str {
-    "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":${std.json.encode(text)}}}\n"
-}
-
 priv fn call_of(tool: str, arguments: str, meta: str) -> str {
     let params = "{\"name\":\"$tool\",\"arguments\":$arguments,\"_meta\":$meta}"
     "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":$params}\n"
@@ -39,7 +34,7 @@ test "a server can be pinned to one session" {
         let dir = std.r#test.TempDir.with_prefix("ctxctl")?
         defer dir.close_quiet()
         let transcript = "${dir.path()}/t.jsonl"
-        write(transcript, prompt_row("the port is 5150"))?
+        write(transcript, prompt_row(.Claude, "the port is 5150"))?
         let search = call_of("context_search", "{\"query\":\"the port is\"}", "null")
         let pinned = ran(dir.path(), "mcp --eval-session claude:s1 --eval-transcript $transcript", search)?
         assert pinned.code == 0 && pinned.out.contains("5150")
@@ -56,7 +51,7 @@ test "a broken archive is explained on stderr and not to the agent" {
         let dir = std.r#test.TempDir.with_prefix("ctxctl")?
         defer dir.close_quiet()
         let transcript = "${dir.path()}/s1.jsonl"
-        write(transcript, prompt_row("the port is 5150"))?
+        write(transcript, prompt_row(.Claude, "the port is 5150"))?
         let server = "mcp --eval-session claude:s1 --eval-transcript $transcript"
         assert ran(dir.path(), server, call_of("context_inspect", "{}", "null"))?.out.contains("\"isError\":false")
         for archive in archives_in(dir.path()) { write(archive, "x".repeat(4096))? }

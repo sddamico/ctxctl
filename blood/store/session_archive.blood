@@ -46,12 +46,8 @@ priv fn as_hex(hash: u64) -> str {
     digits.into_str_lossy()
 }
 
-/// A session's archive as it was at a cutoff, opened once for all that one call reads from it.
-pub linear struct SessionArchive {
-    priv session: SessionRecord,
-    /// Its views hide what came after the cutoff, so a query can't forget to.
-    priv conn: sqlite.Connection,
-}
+/// A session's archive, opened once for all that one call reads from it.
+pub linear struct SessionArchive { priv session: SessionRecord, priv conn: sqlite.Connection }
 
 pub fn SessionArchive.close(move archive: SessionArchive) needs { sqlite.Native } {
     let SessionArchive { conn, .. } = move archive
@@ -59,10 +55,9 @@ pub fn SessionArchive.close(move archive: SessionArchive) needs { sqlite.Native 
 }
 
 /// `.None` for a session that was never registered, or whose first rows no ingest has committed yet.
-pub fn ArchiveStore.archive_at(
+pub fn ArchiveStore.archive_of(
     store: ArchiveStore,
     key: domain.SessionKey,
-    cutoff: domain.ReadCutoff,
 ) -> Option<SessionArchive> needs { Storage } fails { std.sys.IoError, sqlite.Error } {
     let .Some(session) = store.session(key)? else { return .None }
     let path = archive_path(store, key)
@@ -73,7 +68,6 @@ pub fn ArchiveStore.archive_at(
         conn.close()
         return .None
     }
-    hide_after(conn, cutoff)?
     .Some(SessionArchive { session, conn })
 }
 
@@ -125,28 +119,6 @@ priv fn remove_archives_where(
 priv fn remove_if_there(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let removed = try std.sys.Fs.remove(path)
     if removed is .Err(e) && !(e.kind is .NotFound) { fail e }
-}
-
-/// SQLite looks a name up among the temporary views first, so each of these takes its table's place.
-priv fn hide_after(
-    conn: sqlite.Connection,
-    cutoff: domain.ReadCutoff,
-) needs { sqlite.Native } fails { sqlite.Error } {
-    let last = match cutoff {
-        .Live => std.i64.MAX.to_u64(),
-        .At(seq) => std.num.min(seq.number, std.i64.MAX.to_u64()),
-    }
-    conn.run_script(
-        """
-        CREATE TEMP VIEW events AS SELECT * FROM main.events WHERE seq <= $last;
-        CREATE TEMP VIEW replies AS SELECT * FROM main.replies WHERE seq <= $last;
-        CREATE TEMP VIEW skipped_rows AS SELECT * FROM main.skipped_rows WHERE seq <= $last;
-        CREATE TEMP VIEW model_changes AS SELECT * FROM main.model_changes WHERE seq <= $last;
-        CREATE TEMP VIEW tool_calls AS
-            SELECT call_id, event_seq, effect_idx, iif(confirmed_seq <= $last, confirmed_seq, NULL) AS confirmed_seq
-            FROM main.tool_calls WHERE event_seq <= $last;
-        """
-    )?
 }
 
 /// `seq` is the event that a row came with, or the one before it if the row holds none.

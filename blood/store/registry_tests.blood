@@ -31,12 +31,11 @@ test "a session gets back its own latest workspace snapshot" {
             store.record_workspace_snapshot(agy(session), "a.jsonl", on_branch(branch))?
         }
         // Both were taken in the same second.
-        assert store.latest_workspace_snapshot(agy("a"), .Live)? == .Some(on_branch("second"))
+        assert store.latest_workspace_snapshot(agy("a"))? == .Some(on_branch("second"))
         std.sys.Clock.Test.advance(std.time.seconds(1))
         store.record_workspace_snapshot(agy("a"), "a.jsonl", on_branch("third"))?
-        assert store.latest_workspace_snapshot(agy("a"), .Live)? == .Some(on_branch("third"))
-        assert store.latest_workspace_snapshot(agy("c"), .Live)? == .None
-        assert store.latest_workspace_snapshot(agy("a"), .At(event(1)))? == .None
+        assert store.latest_workspace_snapshot(agy("a"))? == .Some(on_branch("third"))
+        assert store.latest_workspace_snapshot(agy("c"))? == .None
     }
 }
 
@@ -54,10 +53,9 @@ test "a tool call gets back its session and the window that was reported with it
             == .Some(CallBinding { key: agent, transcript_path: "/t/agent.jsonl", reported_window: .None })
         assert s.store.call_binding("toolu_3")? is .None
 
-        assert s.store.latest_reported_window(s.key, .Live)? == .None
+        assert s.store.latest_reported_window(s.key)? == .None
         s.store.record_reported_window(s.key, window)?
-        assert s.store.latest_reported_window(s.key, .Live)? == .Some(window)
-        assert s.store.latest_reported_window(s.key, .At(event(1)))? == .None
+        assert s.store.latest_reported_window(s.key)? == .Some(window)
     }
 }
 
@@ -121,7 +119,7 @@ priv fn read_old_rows(state_dir: str) needs { Storage } fails { std.sys.IoError,
     assert store.call_binding("toolu_1")? == .Some(binding)
     let snapshot: domain.WorkspaceSnapshot =
         .Dirty { branch: .Some("main"), head: "abc1234", changed_paths: ["a.rs"], changed_count: .None }
-    assert store.latest_workspace_snapshot(agy("a"), .Live)? == .Some(snapshot)
+    assert store.latest_workspace_snapshot(agy("a"))? == .Some(snapshot)
 }
 
 /// The statements that 0.1.14 runs. Its MCP servers live as long as the sessions that were open when
@@ -185,12 +183,12 @@ test "only an ingest that worked changes which transcript an archive reads" {
         assert (try { s.store.ingest_session(s.key, elsewhere)?; false } catch { domain.TranscriptNotFound { .. } => true, _ => ? })
         s.store.record_call_binding("toolu_1", s.key, elsewhere, .None)?
         s.store.record_workspace_snapshot(s.key, elsewhere, on_branch("main"))?
-        assert search_at(s, words("hello"), .Live)?.hits.len() == 1
+        assert search_in(s, words("hello"))?.hits.len() == 1
 
         std.sys.write_text(elsewhere, prompt_row("hello again"))?
         s.store.ingest_session(s.key, elsewhere)?
         let .Some(session) = s.store.session(s.key)? else { fail std.NotFound {} }
         assert session.transcript_path == elsewhere
-        assert search_at(s, words("again"), .Live)?.hits.len() == 1
+        assert search_in(s, words("again"))?.hits.len() == 1
     }
 }

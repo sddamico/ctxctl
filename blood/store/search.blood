@@ -25,8 +25,7 @@ pub fn SessionArchive.search(
         }
     }
     if matching.is_empty() { return results }
-    // `CROSS JOIN` makes SQLite search the index first. The index has no view that ends at the cutoff, but
-    // `events` is one.
+    // `CROSS JOIN` makes SQLite search the index first.
     let candidates = archive.conn.prepare(
         """
         SELECT seq, source_offset, source_len, provenance, tool_name, redacted_char_len

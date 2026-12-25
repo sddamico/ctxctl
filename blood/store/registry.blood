@@ -238,16 +238,10 @@ pub fn ArchiveStore.record_workspace_snapshot(
     commit(conn)?
 }
 
-/// `.None` at a cutoff, because nothing says which events a snapshot came after.
 pub fn ArchiveStore.latest_workspace_snapshot(
     store: ArchiveStore,
     key: domain.SessionKey,
-    cutoff: domain.ReadCutoff,
 ) -> Option<domain.WorkspaceSnapshot> needs { Storage } fails { sqlite.Error } {
-    match cutoff {
-        .Live => {}
-        .At(_) => return .None,
-    }
     let conn = open_connection(store.registry_path)?
     defer conn.close()
     let query = conn.prepare(
@@ -279,16 +273,10 @@ pub fn ArchiveStore.record_reported_window(
     update.run()?
 }
 
-/// `.None` at a cutoff, because nothing says which events it was reported after.
 pub fn ArchiveStore.latest_reported_window(
     store: ArchiveStore,
     key: domain.SessionKey,
-    cutoff: domain.ReadCutoff,
 ) -> Option<domain.ReportedWindow> needs { Storage } fails { sqlite.Error } {
-    match cutoff {
-        .Live => {}
-        .At(_) => return .None,
-    }
     let conn = open_connection(store.registry_path)?
     defer conn.close()
     let query = conn.prepare("SELECT reported_window_json FROM sessions WHERE canonical_id = ?1")?

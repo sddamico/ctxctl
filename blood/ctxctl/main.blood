@@ -19,18 +19,14 @@ priv enum Command {
     Doctor(DoctorArgs),
 }
 
-/// Pins the server to one session, so that `ctxctl-eval` and `xtask compare` can replay it. `compare`
-/// passes the first three to released binaries, so their names and meaning can't change.
+/// Pins the server to one session. `compare` passes these to released binaries too, so their names and
+/// meaning can't change.
 @derive(cli.Command)
 priv struct PinArgs {
     @cli.Command(hidden: true, require: "eval_transcript", help: "The session's canonical ID")
     eval_session: Option<SessionArg>,
     @cli.Command(hidden: true, require: "eval_session", help: "Its transcript")
     eval_transcript: Option<str>,
-    @cli.Command(hidden: true, require: "eval_session", help: "The last event that any call may see. Without it, all of them")
-    eval_cutoff: Option<u64>,
-    @cli.Command(hidden: true, require: "eval_session", help: "The harness that reads the results, when it isn't the session's own")
-    eval_reader: Option<HarnessArg>,
 }
 
 @derive(Copy, cli.Command)
@@ -126,15 +122,10 @@ priv fn opened(move config: app.Config) -> app.CtxApp needs { app.Machine } fail
 }
 
 priv fn PinArgs.binding(move pin: PinArgs) -> Binding {
-    let PinArgs { eval_session, eval_transcript, eval_cutoff, eval_reader } = move pin
+    let PinArgs { eval_session, eval_transcript } = move pin
     let .Some(SessionArg { key }) = eval_session else { return .PerCall }
     let .Some(transcript_path) = eval_transcript else { return .PerCall }
-    .Pinned { session: app.PinnedSession {
-        key,
-        transcript_path,
-        cutoff: if eval_cutoff is .Some(number) { .At(domain.EventSeq { number }) } else { .Live },
-        reader: if eval_reader is .Some(reader) { .Some(reader.harness) } else { .None },
-    } }
+    .Pinned { session: app.PinnedSession { key, transcript_path } }
 }
 
 /// A session as `ctxctl inspect --json` lists it.

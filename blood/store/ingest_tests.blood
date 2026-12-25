@@ -55,7 +55,7 @@ test "a row is whole however many reads it takes" {
         let s = test_session("${prompt_row(second)}${prompt_row(long)}${prompt_row("the end")}")?
         defer close_session(move s)
         assert ingest(s)?.new_events == 3
-        assert search_at(s, literal("the end"), .Live)?.hits[0].event_seq.number == 3
+        assert search_in(s, literal("the end"))?.hits[0].event_seq.number == 3
     }
 }
 
@@ -85,7 +85,7 @@ test "the archive keeps no copy of what was said, nor of what a rebuild left out
         let s = test_session("${prompt_row("seven purple walruses juggle quietly")}${prompt_row("password: hunter2hunter2")}")?
         defer close_session(move s)
         ingest(s)?
-        assert search_at(s, words("walruses"), .Live)?.hits.len() == 1
+        assert search_in(s, words("walruses"))?.hits.len() == 1
         assert !holds(std.sys.Fs.read(archive_path(s.store, s.key))?, "purple walruses")
         assert holds(std.sys.Fs.read(archive_path(s.store, s.key))?, "walruses")
         // SQLite leaves text in free pages too when it merges the segments of an index.
@@ -136,7 +136,7 @@ test "overlapping ingests index every row once" {
             ingest_often(store, key, path)?,
         }
         ingest(s)?
-        let archive = archive_of(s, .Live)?
+        let archive = archive_of(s)?
         defer archive.close()
         let texts: Vec<str> = []
         for listed in archive.list_events(.Oldest, 200, 100)? {
@@ -180,9 +180,9 @@ test "an archive whose first rows are still being indexed is not there yet" {
         defer conn.close()
         begin_write(conn)?
         conn.run_script(CREATE_ARCHIVE)?
-        assert (try { archive_of(s, .Live)?.close(); false } catch { std.NotFound { .. } => true, _ => ? })
+        assert (try { archive_of(s)?.close(); false } catch { std.NotFound { .. } => true, _ => ? })
         commit(conn)?
-        archive_of(s, .Live)?.close()
+        archive_of(s)?.close()
     }
 }
 
@@ -195,7 +195,7 @@ test "a rebuild that fails keeps the old archive and runs again" {
         // A directory opens like a file and fails when it is read, after the old archive is dropped.
         assert (try { s.store.ingest_session(s.key, s.dir.path())?; false } catch { std.sys.IoError { .. } => true, _ => ? })
         {
-            let archive = archive_of(s, .Live)?
+            let archive = archive_of(s)?
             defer archive.close()
             assert archive.event_counts()?.total == 1
         }

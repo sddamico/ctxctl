@@ -9,7 +9,7 @@ priv fn result_row(call_id: str, is_error: bool) -> str {
     "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"$call_id\",\"content\":\"ran\",\"is_error\":$is_error}]}}\n"
 }
 
-test "a cutoff shows the usage and the confirmed effects of that moment" {
+test "the usage and the effects of a session grow with its rows" {
     provide { std.sys.Host, sqlite.Native } {
         let write = "{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Write\",\"input\":{\"file_path\":\"/repo/a.rs\"}}"
         let (opus, haiku) = ("claude-opus-5-5", "claude-haiku-5-5")
@@ -19,9 +19,8 @@ test "a cutoff shows the usage and the confirmed effects of that moment" {
             result_row("t1", false),
             model_row("m2", haiku, 7, "{\"type\":\"text\",\"text\":\"done\"}"),
         ]
-        let s = test_session(std.text.join(rows, ""))?
+        let s = test_session("")?
         defer close_session(move s)
-        ingest(s)?
         let cases: [(u64, str, u64, u64, Option<domain.EffectStatus>); 4] = [
             (1, opus.clone(), 1, 1, .None),
             (2, opus.clone(), 1, 40, .Some(.Attempted)),
@@ -29,7 +28,9 @@ test "a cutoff shows the usage and the confirmed effects of that moment" {
             (4, haiku, 2, 47, .Some(.Confirmed)),
         ]
         for (number, model, turns, output, written) in cases {
-            let archive = archive_of(s, .At(event(number)))?
+            append_rows(s, rows[number - 1])?
+            ingest(s)?
+            let archive = archive_of(s)?
             defer archive.close()
             let recorded = archive.recorded_usage()?
             assert shown(recorded.model) == model
@@ -55,7 +56,7 @@ test "a result settles every effect of its call" {
         let s = test_session(std.text.join(rows, ""))?
         defer close_session(move s)
         ingest(s)?
-        let archive = archive_of(s, .Live)?
+        let archive = archive_of(s)?
         defer archive.close()
         let entries: Vec<domain.ToolEffect> = [
             .Exec { summary: "cd /repo && echo x > a1.rs && echo x > a2.rs", status: .Confirmed },
@@ -77,9 +78,9 @@ test "a secret in a name is hidden like any other text" {
         let s = test_session("${model_row("m1", secret, 1, call)}$image{\"type\":\"$secret\"}\n")?
         defer close_session(move s)
         ingest(s)?
-        assert !told_at(s, .Live)?.contains(secret)
-        assert shown(search_at(s, words("walrus"), .Live)?.hits[0].tool_name) == domain.REDACTED_MARKER
-        let archive = archive_of(s, .Live)?
+        assert !told_of(s)?.contains(secret)
+        assert shown(search_in(s, words("walrus"))?.hits[0].tool_name) == domain.REDACTED_MARKER
+        let archive = archive_of(s)?
         defer archive.close()
         assert shown(archive.recorded_usage()?.model) == domain.REDACTED_MARKER
         assert archive.skipped_rows()?.unrecognized[0].kind.as_str() == domain.REDACTED_MARKER

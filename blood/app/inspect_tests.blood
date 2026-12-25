@@ -72,22 +72,22 @@ test "the window is the reported one while its model is in use" {
     }
 }
 
-test "a session is priced by the model of each reply up to the cutoff" {
+test "a session is priced by the model of each reply" {
     provide { std.sys.Host, sqlite.Native } {
         let t = test_app()?
         defer close_app(move t)
         let path = t.dir.join("s1.jsonl")?
-        let models = ["claude-opus-5-5", "claude-haiku-5-5", "local"]
-        write(path, std.text.join([reply(model, model, 1_000_000) for model in models], ""))?
-        for (seq, model, cost) in [
-            (1u64, "claude-opus-5-5", Option<f64>.Some(4.0)),
-            (2, "claude-haiku-5-5", .Some(4.1)),
-            (3, "local", .None),
+        let rows = ""
+        for (model, cost) in [
+            ("claude-opus-5-5", Option<f64>.Some(4.0)),
+            ("claude-haiku-5-5", .Some(4.1)),
+            ("local", .None),
         ] {
+            rows.push(reply(model, model, 1_000_000))
+            write(path, rows)?
             let pinned = PinnedSession {
                 key: .Claude { session_id: "s1", agent_id: .None },
                 transcript_path: path.clone(),
-                cutoff: .At(domain.EventSeq { number: seq }),
             }
             let result = t.app.inspect(pinned.bind(), InspectRequest { detail: .Summary })?
             let .Some(name) = result.model else { fail std.NotFound {} }

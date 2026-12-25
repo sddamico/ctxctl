@@ -53,18 +53,16 @@ priv fn ingest(
 
 priv fn archive_of(
     s: TestSession,
-    cutoff: domain.ReadCutoff,
 ) -> SessionArchive needs { Storage } fails { std.sys.IoError, sqlite.Error, std.NotFound } {
-    let .Some(archive) = s.store.archive_at(s.key, cutoff)? else { fail std.NotFound {} }
+    let .Some(archive) = s.store.archive_of(s.key)? else { fail std.NotFound {} }
     archive
 }
 
-priv fn search_at(
+priv fn search_in(
     s: TestSession,
     query: domain.SearchQuery,
-    cutoff: domain.ReadCutoff,
 ) -> domain.SearchResults needs { Storage } fails { domain.SearchError, std.sys.IoError, sqlite.Error, std.NotFound } {
-    let archive = archive_of(s, cutoff)?
+    let archive = archive_of(s)?
     defer archive.close()
     archive.search(query)?
 }
@@ -92,11 +90,10 @@ priv fn session_of(harness: domain.Harness) -> domain.SessionKey {
 }
 
 /// Everything the archive tells an agent about the session.
-priv fn told_at(
+priv fn told_of(
     s: TestSession,
-    cutoff: domain.ReadCutoff,
 ) -> str needs { Storage } fails { std.sys.IoError, sqlite.Error, std.NotFound, domain.ReadError, domain.Unreadable } {
-    let archive = archive_of(s, cutoff)?
+    let archive = archive_of(s)?
     defer archive.close()
     let lines: Vec<str> = []
     for order in [EventOrder.Oldest, .Heaviest] {

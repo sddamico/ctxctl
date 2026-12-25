@@ -31,7 +31,7 @@ pub fn CtxApp.list_sessions(app: CtxApp) -> Vec<SessionSummary> needs { store.St
 
 priv fn CtxApp.archive_state(app: CtxApp, key: domain.SessionKey) -> ArchiveState needs { store.Storage } {
     try {
-        let .Some(archive) = app.archives.archive_at(key, .Live)? else { return .NotIndexed }
+        let .Some(archive) = app.archives.archive_of(key)? else { return .NotIndexed }
         defer archive.close()
         .Indexed { skipped: archive.skipped_rows()? }
     } catch {

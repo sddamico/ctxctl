@@ -151,8 +151,8 @@ test "a cutoff shows a session as it was at that event" (seed: u64) {
 test "the pages of a read join up to the whole event" (seed: u64) {
     provide { std.sys.Host, sqlite.Native } {
         verify.property(seed: seed, trials: 16) { mut t =>
-            let text = t.utf8(200)
-            t.assume(!text.trim().is_empty())
+            // A prompt with nothing in it is no event.
+            let text = "${t.utf8(200)}."
             let page_chars = t.uint_span(1, 39)
             let s = test_session(prompt_row(text))?
             defer close_session(move s)

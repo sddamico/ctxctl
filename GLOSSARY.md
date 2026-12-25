@@ -46,7 +46,9 @@
 
 **Post-Compaction Message**: what a hook tells the model after its harness compacts or clears a session: the `ArtifactTrail` and `WorkspaceSnapshot` (`PostCompactContext`), and a pointer to the archive.
 
-**Context Window**: the most tokens a model accepts, read from the transcript or the `ModelCatalog`. For a Claude Code model that neither knows, it is `CLAUDE_CODE_MAX_CONTEXT_TOKENS`.
+**Context Window**: the most tokens a model accepts, read from the transcript, from what the harness reports to a hook (`ReportedWindow`) or from the `ModelCatalog`, in that order. For a Claude Code model that none of them knows, it is `CLAUDE_CODE_MAX_CONTEXT_TOKENS`.
+
+**Reported Window**: the window that Claude Code gives its `PreToolUse` and `PostToolBatch` hooks, with the name of the model in use. It counts for that call or batch, and after it for as long as the replies come from that model.
 
 **Compaction Limit**: how full a session gets before its harness compacts it, as set by the user in that harness (`ContextLimits`), with the name of the variable or file that sets it. The meter and `context_inspect` measure against this if it is below the context window, and against the window otherwise.
 

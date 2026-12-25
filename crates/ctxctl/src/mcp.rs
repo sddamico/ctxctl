@@ -301,6 +301,7 @@ mod tests {
             session_id: "s1".into(),
             agent_id: None,
             main_transcript: transcript,
+            window: None,
         };
         app.bind_claude_tool_call("toolu_1", session.bind().unwrap()).unwrap();
 

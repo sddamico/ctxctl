@@ -36,13 +36,16 @@ impl CtxApp {
             return Ok(None);
         }
         let recorded = self.up_to_date_archive(&session)?.recorded_usage()?;
+        if let Some(window) = session.reported_window() {
+            self.store.record_reported_window(key, window)?;
+        }
         let Some(last) = recorded.usage.last() else {
             return Ok(None);
         };
         if !self.store.claim_meter_turn(key, recorded.usage.turns)? {
             return Ok(None);
         }
-        let usage = self.context_usage(key.harness(), &recorded);
+        let usage = self.context_usage(&session, &recorded)?;
         let elapsed_secs = self.clock.now_unix_secs().saturating_sub(recorded.started_at);
         Ok(Some(MeterSnapshot {
             turn: recorded.usage.turns,

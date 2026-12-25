@@ -20,7 +20,8 @@ pub use archive::{
 };
 pub use redaction::{REDACTED_MARKER, REDACTOR_VERSION, RedactedName, RedactedText, Redactor};
 pub use usage::{
-    CompactionLimit, METER_PREFIX, MeterSnapshot, ModelCatalog, ModelSpec, ReplyUsage, SessionUsage, UsageSnapshot,
+    CompactionLimit, METER_PREFIX, MeterSnapshot, ModelCatalog, ModelSpec, ReplyUsage, ReportedWindow, SessionUsage,
+    UsageSnapshot,
 };
 
 /// Harness that owns a session transcript and lifecycle hooks.

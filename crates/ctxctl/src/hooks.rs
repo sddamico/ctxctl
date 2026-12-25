@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
 use ctxctl_app::{BoundSession, CtxApp, HookIdentity, StepError};
-use ctxctl_domain::SessionSource;
+use ctxctl_domain::{ReportedWindow, SessionSource};
 use ctxctl_render::{meter_line, post_compaction_message};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -57,6 +57,14 @@ struct ClaudeSession {
     session_id: String,
     agent_id: Option<String>,
     transcript_path: PathBuf,
+    /// Only `PreToolUse` and `PostToolBatch` give the model with its window.
+    model: Option<String>,
+    context_window: Option<ClaudeWindow>,
+}
+
+#[derive(Deserialize)]
+struct ClaudeWindow {
+    context_window_size: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -111,6 +119,10 @@ impl ClaudeSession {
             session_id: self.session_id,
             agent_id: self.agent_id,
             main_transcript: self.transcript_path,
+            window: self
+                .model
+                .zip(self.context_window.and_then(|window| window.context_window_size))
+                .map(|(model, tokens)| ReportedWindow { model, tokens }),
         })
     }
 }

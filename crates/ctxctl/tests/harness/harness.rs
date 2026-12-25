@@ -46,6 +46,14 @@ pub trait Subagents: Harness {
     fn subagent(&self, prompt: &str) -> Call;
 }
 
+/// A harness that tells its hooks the window of the model in use.
+pub trait ReportedWindows: Harness {
+    /// The model that the conversation goes on with.
+    fn switch_model(&self, machine: &Machine, model: &str);
+    /// Runs a subagent on a model of its own.
+    fn subagent_on(&self, machine: &Machine, model: &str, prompt: &str) -> Call;
+}
+
 pub enum Compaction {
     /// A slash command, sent as a prompt of its own.
     Command(&'static str),

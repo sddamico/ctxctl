@@ -60,6 +60,22 @@ Captured on 2026-12-23 with an empty home and a scripted model, against `claude`
 | **Codex** | `--profile small` | Nowhere, and neither does the profile's name | |
 | **`agy`** | `AGY_CLI_AUTO_COMPACT_OVERRIDE=77777` | Hook and MCP server env | |
 
+### The window that Claude Code reports
+
+Captured on 2026-12-24 with an empty home and a scripted model, against `claude` `2.1.358`. `PreToolUse` and `PostToolBatch` give `model` and `context_window.context_window_size`. `UserPromptSubmit`, `SessionStart`, `SubagentStart` and `PreCompact` give no window.
+
+| Session | `model` | `context_window_size` |
+|---|---|---|
+| Main | `claude-opus-5-6` | `1000000` |
+| Resumed with `--model claude-haiku-4-5` | `claude-haiku-4-5` | `200000` |
+| Resumed with `--model claude-sonnet-4-5[1m]` | `claude-sonnet-4-5[1m]` | `1000000` |
+| Subagent on Haiku 4.5, in a main session on Opus 5.6 | `claude-haiku-4-5` | `200000` |
+| Subagent on Opus 5.6, in a main session on Haiku 4.5 | `claude-opus-5-6` | `1000000` |
+| A model that Claude Code doesn't know | `local-llama` | `1000000` |
+| The same, with `CLAUDE_CODE_MAX_CONTEXT_TOKENS=262144` | `local-llama` | `262144` |
+
+A resumed session keeps its own model when only the settings name another.
+
 ### Which setting wins
 
 **Claude Code**: read from `effectiveWindow` in `--debug-file` output, which is the limit less 20,000.

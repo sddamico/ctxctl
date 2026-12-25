@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ctxctl_domain::{Clock, Harness, ReadCutoff, SessionKey, WorkspaceSnapshot};
+use ctxctl_domain::{Clock, Harness, ReadCutoff, ReportedWindow, SessionKey, WorkspaceSnapshot};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::connection::{begin_write, open_conn};
@@ -13,7 +13,8 @@ use crate::{ArchiveStore, StoreError};
 /// What brings `registry.db` from each `user_version` to the next, the first from 0, which is a new file
 /// or one that 0.1.14 made. A step may only add to it: after an upgrade, open sessions still use the
 /// file with the old code. Never change a step that was released.
-const MIGRATIONS: [&str; 1] = ["CREATE TABLE IF NOT EXISTS sessions (
+const MIGRATIONS: [&str; 2] = [
+    "CREATE TABLE IF NOT EXISTS sessions (
         canonical_id TEXT PRIMARY KEY,
         harness TEXT NOT NULL,
         session_key_json TEXT NOT NULL,
@@ -37,7 +38,10 @@ const MIGRATIONS: [&str; 1] = ["CREATE TABLE IF NOT EXISTS sessions (
         snapshot_json TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_ws_session_time
-        ON workspace_snapshots(canonical_id, captured_at DESC);"];
+        ON workspace_snapshots(canonical_id, captured_at DESC);",
+    "ALTER TABLE sessions ADD COLUMN reported_window_json TEXT;
+    ALTER TABLE call_bindings ADD COLUMN reported_window_json TEXT;",
+];
 
 #[derive(Clone, Debug)]
 pub struct SessionRecord {
@@ -71,6 +75,7 @@ impl SessionRecord {
 pub struct CallBinding {
     pub session_key: SessionKey,
     pub transcript_path: PathBuf,
+    pub reported_window: Option<ReportedWindow>,
 }
 
 impl ArchiveStore {
@@ -137,20 +142,22 @@ impl ArchiveStore {
         tool_use_id: &str,
         key: &SessionKey,
         transcript_path: &Path,
+        reported_window: Option<&ReportedWindow>,
         clock: &dyn Clock,
     ) -> Result<(), StoreError> {
         let mut conn = open_conn(&self.registry_path)?;
         let tx = begin_write(&mut conn)?;
         register_session(&tx, key, transcript_path, clock)?;
-        let key_json = serde_json::to_string(key)?;
         tx.execute(
-            "INSERT OR REPLACE INTO call_bindings (tool_use_id, canonical_id, session_key_json, transcript_path, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT OR REPLACE INTO call_bindings
+             (tool_use_id, canonical_id, session_key_json, transcript_path, reported_window_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 tool_use_id,
                 key.canonical_id(),
-                key_json,
-                transcript_path.to_string_lossy().to_string(),
+                serde_json::to_string(key)?,
+                transcript_path.to_string_lossy(),
+                reported_window.map(serde_json::to_string).transpose()?,
                 clock.now_unix_secs()
             ],
         )?;
@@ -161,17 +168,18 @@ impl ArchiveStore {
         let conn = open_conn(&self.registry_path)?;
         let row = conn
             .query_row(
-                "SELECT session_key_json, transcript_path FROM call_bindings WHERE tool_use_id = ?1",
+                "SELECT session_key_json, transcript_path, reported_window_json FROM call_bindings WHERE tool_use_id = ?1",
                 params![tool_use_id],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get(2)?)),
             )
             .optional()?;
-        let Some((key_json, tpath)) = row else {
+        let Some((key_json, tpath, window_json)) = row else {
             return Ok(None);
         };
         Ok(Some(CallBinding {
             session_key: serde_json::from_str(&key_json)?,
             transcript_path: PathBuf::from(tpath),
+            reported_window: parsed_window(window_json)?,
         }))
     }
 
@@ -217,6 +225,37 @@ impl ArchiveStore {
             Some(j) => Ok(Some(serde_json::from_str(&j)?)),
             None => Ok(None),
         }
+    }
+
+    /// Keeps the window for the hooks that don't report one.
+    pub fn record_reported_window(&self, key: &SessionKey, window: &ReportedWindow) -> Result<(), StoreError> {
+        let conn = open_conn(&self.registry_path)?;
+        conn.execute(
+            "UPDATE sessions SET reported_window_json = ?2 WHERE canonical_id = ?1 AND reported_window_json IS NOT ?2",
+            params![key.canonical_id(), serde_json::to_string(window)?],
+        )?;
+        Ok(())
+    }
+
+    /// `None` at a cutoff, because nothing says which events it was reported after.
+    pub fn latest_reported_window(
+        &self,
+        key: &SessionKey,
+        cutoff: ReadCutoff,
+    ) -> Result<Option<ReportedWindow>, StoreError> {
+        match cutoff {
+            ReadCutoff::Live => {}
+            ReadCutoff::At(_) => return Ok(None),
+        }
+        let conn = open_conn(&self.registry_path)?;
+        let json: Option<Option<String>> = conn
+            .query_row(
+                "SELECT reported_window_json FROM sessions WHERE canonical_id = ?1",
+                params![key.canonical_id()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        parsed_window(json.flatten())
     }
 
     /// Atomically claim meter emission for `turn` so parallel hooks never emit duplicate meter lines.
@@ -289,6 +328,10 @@ fn registry_version(conn: &Connection) -> Result<usize, StoreError> {
 
 /// The tables with rows about one session, by its `canonical_id`.
 const SESSION_TABLES: [&str; 3] = ["sessions", "call_bindings", "workspace_snapshots"];
+
+fn parsed_window(json: Option<String>) -> Result<Option<ReportedWindow>, StoreError> {
+    Ok(json.map(|json| serde_json::from_str(&json)).transpose()?)
+}
 
 /// Every row about a session comes with this one, which `purge` and `ctxctl inspect` find it by. It
 /// leaves a known session's transcript alone, because the archive's offsets are into that file.
@@ -490,7 +533,7 @@ mod tests {
         ] {
             let (store, key) = ingested(&tmp, "session", &prompt_row("hello"));
             store
-                .record_call_binding("toolu_1", &key, Path::new("a.jsonl"), &FixedClock(100))
+                .record_call_binding("toolu_1", &key, Path::new("a.jsonl"), None, &FixedClock(100))
                 .unwrap();
             store
                 .record_workspace_snapshot(&key, Path::new("a.jsonl"), &on_branch("main"), &FixedClock(100))
@@ -598,7 +641,7 @@ mod tests {
         store.ingest_session(&key, &elsewhere, &FixedClock(200)).unwrap_err();
         assert_eq!(hits(), 1);
         store
-            .record_call_binding("toolu_1", &key, &elsewhere, &FixedClock(200))
+            .record_call_binding("toolu_1", &key, &elsewhere, None, &FixedClock(200))
             .unwrap();
         store
             .record_workspace_snapshot(&key, &elsewhere, &on_branch("main"), &FixedClock(200))

@@ -26,7 +26,7 @@ mod model;
 use std::fs;
 use std::process::Command;
 
-use harness::{Harness, LimitFiles, Session, Subagents};
+use harness::{Harness, LimitFiles, ReportedWindows, Session, Subagents};
 use model::{Call, Reply};
 use serde_json::{Value, json};
 
@@ -320,6 +320,50 @@ fn a_subagent_sees_its_own_session_and_never_its_parents(harness: &'static impl 
     assert!(!meters.iter().any(|m| m.contains("90.0k")), "{meters:?}");
 }
 
+/// The scripted model always gives its name as one with a window of 1M, so a smaller one can only come
+/// from the harness.
+fn the_window_is_the_one_that_the_harness_reports_for_the_model_in_use(harness: &'static impl ReportedWindows) {
+    let small = "claude-haiku-4-5";
+    let mut session = Session::new(harness);
+    let wait = |tokens| {
+        let command = "sleep 1; echo waited".into();
+        Reply::calls([Call::Shell { command }]).with_input_tokens(tokens)
+    };
+    let inspect = || {
+        Reply::calls([Call::Ctxctl {
+            tool: "context_inspect",
+            args: json!({"detail": "summary"}),
+        }])
+    };
+    let shows = |request: &model::Request, meter: &str| {
+        let text = request.text();
+        assert!(text.contains(meter), "{meter} is not in {text}");
+    };
+
+    let subagent = harness.subagent_on(&session.machine, small, "wait");
+    let requests = session.prompt(
+        "one",
+        [
+            Reply::calls([subagent]).with_input_tokens(90_000),
+            wait(40_000),
+            inspect(),
+            Reply::text("waited"),
+            Reply::text("done").with_input_tokens(91_000),
+        ],
+    );
+    let [_, subagent @ .., after] = requests.as_slice() else {
+        panic!("the subagent made no requests");
+    };
+    shows(subagent.last().unwrap(), "40.0k/200.0k (20% of window)");
+    assert_eq!(session.ctxctl_result(subagent)["context_window"], 200_000);
+    shows(after, "90.0k/1.0M (9% of window)");
+
+    harness.switch_model(&session.machine, small);
+    let requests = session.prompt("two", [wait(50_000), inspect(), Reply::text("done")]);
+    shows(requests.last().unwrap(), "50.0k/200.0k (25% of window)");
+    assert_eq!(session.ctxctl_result(&requests)["context_window"], 200_000);
+}
+
 /// Enough changed files that an injection without a limit, or a trail on Antigravity, would be saved
 /// to a file and not shown to the model.
 const MANY_FILES: usize = 150;
@@ -481,6 +525,7 @@ harness_tests! {
         after_compaction_the_model_gets_its_latest_files,
         after_compaction_the_archive_keeps_earlier_turns,
         a_subagent_sees_its_own_session_and_never_its_parents,
+        the_window_is_the_one_that_the_harness_reports_for_the_model_in_use,
     ];
     codex_cli: crate::codex::Codex => [
         doctor_finds_the_plugin_that_the_harness_installed,

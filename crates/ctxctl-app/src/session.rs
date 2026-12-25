@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ctxctl_domain::{Harness, ReadCutoff, SessionBindingError, SessionKey};
+use ctxctl_domain::{Harness, ReadCutoff, ReportedWindow, SessionBindingError, SessionKey};
 use ctxctl_transcript::codex_thread_id;
 
 use crate::{AppConfig, AppError, CtxApp};
@@ -37,6 +37,8 @@ pub enum HookIdentity {
         session_id: String,
         agent_id: Option<String>,
         main_transcript: PathBuf,
+        /// A subagent's hooks report the subagent's.
+        window: Option<ReportedWindow>,
     },
     /// Codex's hooks give the root session's ID, so only the rollout's name says which thread this is.
     Codex { rollout: PathBuf },
@@ -67,6 +69,7 @@ pub struct BoundSession {
     transcript_path: PathBuf,
     cutoff: ReadCutoff,
     reader: Harness,
+    reported_window: Option<ReportedWindow>,
 }
 
 impl BoundSession {
@@ -76,6 +79,14 @@ impl BoundSession {
             key,
             transcript_path,
             cutoff: ReadCutoff::Live,
+            reported_window: None,
+        }
+    }
+
+    fn with_window(self, reported_window: Option<ReportedWindow>) -> Self {
+        Self {
+            reported_window,
+            ..self
         }
     }
 
@@ -92,6 +103,11 @@ impl BoundSession {
         self.cutoff
     }
 
+    /// The window that the harness reported with this call or hook.
+    pub(crate) fn reported_window(&self) -> Option<&ReportedWindow> {
+        self.reported_window.as_ref()
+    }
+
     /// The harness that shows the results to its model.
     pub fn reader(&self) -> Harness {
         self.reader
@@ -105,6 +121,7 @@ impl PinnedSession {
             key: self.key,
             transcript_path: self.transcript_path,
             cutoff: self.cutoff,
+            reported_window: None,
         }
     }
 }
@@ -116,6 +133,7 @@ impl HookIdentity {
                 session_id,
                 agent_id,
                 main_transcript,
+                window,
             } => {
                 let agent_id = agent_id.filter(|id| !id.is_empty());
                 let transcript = match &agent_id {
@@ -126,10 +144,7 @@ impl HookIdentity {
                     }
                     None => main_transcript,
                 };
-                Ok(BoundSession::live(
-                    SessionKey::Claude { session_id, agent_id },
-                    transcript,
-                ))
+                Ok(BoundSession::live(SessionKey::Claude { session_id, agent_id }, transcript).with_window(window))
             }
             Self::Codex { rollout } => {
                 let thread_id =
@@ -156,7 +171,8 @@ impl CtxApp {
                     .store
                     .lookup_call_binding(&tool_use_id)?
                     .ok_or(SessionBindingError::UnregisteredToolCall(tool_use_id))?;
-                Ok(BoundSession::live(binding.session_key, binding.transcript_path))
+                Ok(BoundSession::live(binding.session_key, binding.transcript_path)
+                    .with_window(binding.reported_window))
             }
             CallIdentity::CodexThread { thread_id } => {
                 let key = SessionKey::Codex { thread_id };
@@ -176,9 +192,13 @@ impl CtxApp {
 
     /// Records which session made a Claude Code tool call, because the call itself doesn't say.
     pub fn bind_claude_tool_call(&self, tool_use_id: &str, session: BoundSession) -> Result<(), AppError> {
-        Ok(self
-            .store
-            .record_call_binding(tool_use_id, &session.key, &session.transcript_path, self.clock.as_ref())?)
+        Ok(self.store.record_call_binding(
+            tool_use_id,
+            &session.key,
+            &session.transcript_path,
+            session.reported_window(),
+            self.clock.as_ref(),
+        )?)
     }
 
     fn codex_rollout(&self, key: &SessionKey) -> Result<Option<PathBuf>, AppError> {
@@ -317,6 +337,7 @@ mod tests {
             session_id: session_id.into(),
             agent_id: agent_id.map(str::to_string),
             main_transcript: main_transcript.into(),
+            window: None,
         };
         identity.bind().unwrap()
     }

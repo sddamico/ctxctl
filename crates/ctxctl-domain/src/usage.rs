@@ -242,6 +242,11 @@ impl ModelCatalog {
         Some(*spec)
     }
 
+    /// Whether the catalog can't tell two names apart: they have one window and price, or neither is hosted.
+    pub fn is_same_model(&self, a: &str, b: &str) -> bool {
+        self.lookup(a) == self.lookup(b)
+    }
+
     /// Prices each reply at its own model's rate. `None` before the first reply, and when one came from a
     /// model without a price, because the rest would pass for the whole.
     pub fn estimate_cost_usd(&self, usage: &SessionUsage) -> Option<f64> {
@@ -275,6 +280,13 @@ fn is_named(id: &str, name: &str) -> bool {
 /// A date has more digits.
 fn is_version(part: &str) -> bool {
     matches!(part.len(), 1 | 2) && part.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The window of the model in use, as the harness gives it to a hook.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportedWindow {
+    pub model: String,
+    pub tokens: u64,
 }
 
 /// How full a session may get before its harness compacts it, as the user set it.

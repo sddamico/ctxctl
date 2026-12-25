@@ -1,9 +1,13 @@
+use std::fs;
 use std::process::Command;
 
 use serde_json::{Value, json};
 
-use crate::harness::{Compaction, Harness, LimitFiles, Machine, Subagents, plugin_repo, run};
+use crate::harness::{Compaction, Harness, LimitFiles, Machine, ReportedWindows, Subagents, plugin_repo, run};
 use crate::model::{Call, Reply, Request, Say, typed_events};
+
+/// Holds the model for the next run. A resumed session keeps its own unless a flag names another.
+const MODEL: &str = "model";
 
 pub struct Claude;
 
@@ -12,7 +16,9 @@ impl Harness for Claude {
         "claude"
     }
 
-    fn install(&self, _machine: &Machine, _model_url: &str) {}
+    fn install(&self, machine: &Machine, _model_url: &str) {
+        self.switch_model(machine, "claude-opus-5-6");
+    }
 
     fn install_in_settings(&self, machine: &Machine) {
         let repo = plugin_repo();
@@ -31,7 +37,8 @@ impl Harness for Claude {
         cmd.env("ANTHROPIC_BASE_URL", model_url)
             .env("ANTHROPIC_API_KEY", "sk-ant-mock")
             .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
-            .args(["--model", "claude-opus-5-6", "--output-format", "json"])
+            .args(["--output-format", "json", "--model"])
+            .arg(fs::read_to_string(machine.home().join(MODEL)).unwrap())
             .args(["--permission-mode", "bypassPermissions", "--plugin-dir"])
             .arg(plugin_repo().join("plugin"));
         if let Some(id) = resume {
@@ -137,17 +144,33 @@ fn tool_use(call: &Call) -> (String, Value) {
     }
 }
 
+fn agent(subagent_type: &str, prompt: &str) -> Call {
+    Call::Native {
+        tool: "Agent",
+        args: json!({
+            "description": "a subagent",
+            "prompt": prompt,
+            "subagent_type": subagent_type,
+            "run_in_background": false
+        }),
+    }
+}
+
 impl Subagents for Claude {
     fn subagent(&self, prompt: &str) -> Call {
-        Call::Native {
-            tool: "Agent",
-            args: json!({
-                "description": "a subagent",
-                "prompt": prompt,
-                "subagent_type": "general-purpose",
-                "run_in_background": false
-            }),
-        }
+        agent("general-purpose", prompt)
+    }
+}
+
+impl ReportedWindows for Claude {
+    fn switch_model(&self, machine: &Machine, model: &str) {
+        machine.write_home(MODEL, model);
+    }
+
+    fn subagent_on(&self, machine: &Machine, model: &str, prompt: &str) -> Call {
+        let definition = format!("---\nname: {model}\ndescription: a subagent\nmodel: {model}\n---\nDo it.\n");
+        machine.write_project(&format!(".claude/agents/{model}.md"), &definition);
+        agent(model, prompt)
     }
 }
 

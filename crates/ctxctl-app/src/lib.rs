@@ -220,6 +220,7 @@ mod tests {
             session_id: session_id.into(),
             agent_id: None,
             main_transcript: transcript.into(),
+            window: None,
         };
         identity.bind().unwrap()
     }

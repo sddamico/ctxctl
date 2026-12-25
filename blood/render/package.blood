@@ -1,0 +1,7 @@
+/// The text that hooks put in front of the model. No I/O.
+Package {
+    name: "render"
+    caps: []
+    deps: [Dep { name: "domain" }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

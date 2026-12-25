@@ -1,0 +1,47 @@
+namespace render
+
+test "the model gets this meter line" {
+    let usage = domain.UsageSnapshot {
+        context_tokens: 202_700,
+        input_tokens: 1_200_000,
+        cache_read_tokens: 84_000_000,
+        cache_write_tokens: 1_300_000,
+        output_tokens: 455_900,
+    }
+    let m = domain.MeterSnapshot {
+        turn: 367,
+        context_tokens: 202_700,
+        context_window: .Some(1_000_000),
+        compaction_limit: .None,
+        cumulative: usage,
+        estimated_cost_usd: .Some(42.636),
+        elapsed_secs: 5_430,
+    }
+    assert meter_line(m) == "[ctx] turn 367 (last) | 202.7k/1.0M (20% of window) | in 86.5M (cache 97%) out 455.9k | ~$$42.64 eq | 90.5m"
+}
+
+test "the meter leaves out what isn't known" {
+    let m = domain.MeterSnapshot {
+        turn: 3,
+        context_tokens: 12_500,
+        context_window: .None,
+        compaction_limit: .None,
+        cumulative: domain.UsageSnapshot {},
+        estimated_cost_usd: .None,
+        elapsed_secs: 90,
+    }
+    assert meter_line(m) == "[ctx] turn 3 (last) | 12.5k | in 0 out 0 | 1.5m"
+}
+
+test "the meter names what it measures against" {
+    let m = domain.MeterSnapshot {
+        turn: 1,
+        context_tokens: 50_000,
+        context_window: .Some(1_000_000),
+        compaction_limit: .Some(domain.CompactionLimit { tokens: 200_000, set_in: "user config.toml" }),
+        cumulative: domain.UsageSnapshot {},
+        estimated_cost_usd: .None,
+        elapsed_secs: 0,
+    }
+    assert meter_line(m).contains("| 50.0k/200.0k (25% of limit in user config.toml) |")
+}

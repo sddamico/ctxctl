@@ -1,0 +1,134 @@
+namespace render
+
+priv fn create(path: str, status: domain.EffectStatus) -> domain.ToolEffect { .Create { path: path.clone(), status } }
+
+priv fn edit(path: str, status: domain.EffectStatus) -> domain.ToolEffect { .Edit { path: path.clone(), status } }
+
+priv fn read(path: str, status: domain.EffectStatus) -> domain.ToolEffect { .Read { path: path.clone(), status } }
+
+priv fn exec(summary: str, status: domain.EffectStatus) -> domain.ToolEffect { .Exec { summary: summary.clone(), status } }
+
+priv fn context(move workspace: Option<domain.WorkspaceSnapshot>) -> domain.PostCompactContext {
+    let trail = domain.ArtifactTrail.fold([
+        create("src/new.rs", .Attempted),
+        edit("src/edit_1.rs", .Attempted),
+        edit("src/edit_2.rs", .Attempted),
+        edit("src/edit_3.rs", .Attempted),
+        edit("src/edit_4.rs", .Confirmed),
+        read("docs/read_1.md", .Attempted),
+        read("docs/read_2.md", .Attempted),
+        read("docs/read_3.md", .Confirmed),
+        exec("cargo test case_1", .Attempted),
+        exec("cargo test case_2", .Attempted),
+        exec("cargo test case_3", .Confirmed),
+    ])
+    domain.PostCompactContext { trail, workspace }
+}
+
+test "the model gets this message after compaction" {
+    let nothing_done = domain.PostCompactContext { trail: domain.ArtifactTrail {}, workspace: .None }
+    assert post_compaction_message(nothing_done, domain.PostCompactLimits {}) == """
+        [ctxctl post-compaction state]
+        Earlier turns remain searchable in your session archive — use context_search and context_read instead of guessing.
+        """
+
+    let changed_paths: Vec<str> = []
+    for n in 1..=50 { changed_paths.push("$n.rs") }
+    let dirty = domain.WorkspaceSnapshot.Dirty {
+        branch: .Some("main"),
+        head: "abc1234",
+        changed_paths,
+        changed_count: .Some(300),
+    }
+    assert post_compaction_message(context(.Some(dirty)), domain.PostCompactLimits {}) == """
+        [ctxctl post-compaction state]
+        Session Artifact Trail (tool effects from this session only):
+        - create (Attempted) src/new.rs
+        - edit (Attempted) src/edit_1.rs
+        - edit (Attempted) src/edit_2.rs
+        - edit (Attempted) src/edit_3.rs
+        - edit (Confirmed) src/edit_4.rs
+        - read (Attempted) docs/read_1.md
+        - read (Attempted) docs/read_2.md
+        - read (Confirmed) docs/read_3.md
+        - exec (Attempted) cargo test case_1
+        - exec (Attempted) cargo test case_2
+        - exec (Confirmed) cargo test case_3
+        Workspace Snapshot (shared checkout, not attributed to this session): dirty (main @ abc1234, 300 changed: 1.rs, 2.rs, 3.rs, 4.rs, 5.rs, 6.rs, 7.rs, 8.rs)
+        Earlier turns remain searchable in your session archive — use context_search and context_read instead of guessing.
+        """
+}
+
+test "a message over its limits counts what it left out" {
+    let limits = domain.PostCompactLimits { max_bytes: 700, max_reads: 1, max_execs: 2 }
+    assert post_compaction_message(context(.Some(.Unavailable { reason: "git timed out" })), limits) == """
+        [ctxctl post-compaction state]
+        Session Artifact Trail (tool effects from this session only):
+        - edit (Attempted) src/edit_1.rs
+        - edit (Attempted) src/edit_2.rs
+        - edit (Attempted) src/edit_3.rs
+        - edit (Confirmed) src/edit_4.rs
+        - (+1 earlier edited/created files in archive)
+        - read (Confirmed) docs/read_3.md
+        - (+2 earlier read files in archive)
+        - exec (Attempted) cargo test case_2
+        - exec (Confirmed) cargo test case_3
+        - (+1 earlier exec commands in archive)
+        Workspace Snapshot (shared checkout, not attributed to this session): unavailable: git timed out
+        Earlier turns remain searchable in your session archive — use context_search and context_read instead of guessing.
+        """
+}
+
+test "each state of the workspace has its own words" {
+    let changed: Vec<str> = ["a.rs", "b.rs"]
+    let cases: Vec<(domain.WorkspaceSnapshot, str)> = [
+        (
+            .Dirty { branch: .Some("main"), head: "abc1234", changed_paths: changed, changed_count: .None },
+            "dirty (main @ abc1234, 2 changed: a.rs, b.rs)",
+        ),
+        (.Clean { branch: .Some("main"), head: "abc1234" }, "clean (main @ abc1234)"),
+        (.Clean { branch: .None, head: "abc1234" }, "clean (unknown @ abc1234)"),
+        (.Detached { head: "abc1234", dirty: true }, "detached @ abc1234 (dirty=true)"),
+        (.OperationInProgress { operation: "rebase" }, "git rebase in progress"),
+        (.NotARepo, "not a git repository"),
+    ]
+    for (snapshot, words) in cases { assert workspace(snapshot) == words }
+}
+
+test "the lines of a shortened trail count every entry it left out" (seed: u64) {
+    verify.property(seed: seed, trials: 100) { mut t =>
+        let effects: Vec<domain.ToolEffect> = []
+        for i in 0..t.pick(12) {
+            effects.push(match t.pick(3) {
+                0 => edit("$i.rs", .Confirmed),
+                1 => read("$i.rs", .Confirmed),
+                _ => exec("run $i", .Confirmed),
+            })
+        }
+        let trail = domain.ArtifactTrail.fold(move effects)
+        let lines = trail_lines(trail, t.pick(6), domain.PostCompactLimits { max_reads: t.pick(6), max_execs: t.pick(6) })
+        let accounted_for: u64 = 0
+        for line in lines {
+            let entries = if line.starts_with("- (+") { std.num.parse_u64(line[4..line.find_from(" ", 4)?])? } else { 1 }
+            if entries == 0 { return false }
+            accounted_for += entries
+        }
+        accounted_for == trail.entries.len()
+    }
+}
+
+test "a byte budget drops the earliest changes first" {
+    let effects: Vec<domain.ToolEffect> = []
+    for i in 100..200 { effects.push(edit("src/a/much/longer/path/than/the/reads/é$i.rs", .Confirmed)) }
+    for i in 0..10 { effects.push(read("$i.md", .Confirmed)) }
+    let trail = domain.ArtifactTrail.fold(move effects)
+    let limits = domain.PostCompactLimits {}
+    let all = trail_lines(trail, std.u64.MAX, limits)
+    assert trail_lines_within(trail, bytes_of(all) + 100, limits) == all
+
+    let lines = trail_lines_within(trail, 1_000, limits)
+    assert bytes_of(lines) <= 1_000
+    assert lines.contains("- edit (Confirmed) src/a/much/longer/path/than/the/reads/é199.rs")
+    assert !lines.contains("- edit (Confirmed) src/a/much/longer/path/than/the/reads/é100.rs")
+    assert lines.contains("- read (Confirmed) 0.md")
+}

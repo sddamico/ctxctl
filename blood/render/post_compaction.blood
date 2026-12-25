@@ -1,0 +1,93 @@
+/// What a session is told after its context is gone.
+namespace render
+
+priv const TITLE: str = "[ctxctl post-compaction state]"
+priv const TRAIL_HEADING: str = "Session Artifact Trail (tool effects from this session only):"
+priv const ADVICE: str = "Earlier turns remain searchable in your session archive — use context_search and context_read instead of guessing."
+
+/// How many of a dirty checkout's paths are named.
+priv const MAX_CHANGED_PATHS: u64 = 8
+
+/// What a hook tells the model after its harness compacts or clears a session.
+pub fn post_compaction_message(context: domain.PostCompactContext, limits: domain.PostCompactLimits) -> str {
+    let footer: Vec<str> = []
+    if context.workspace is .Some(snapshot) {
+        footer.push("Workspace Snapshot (shared checkout, not attributed to this session): ${workspace(snapshot)}")
+    }
+    footer.push(ADVICE.clone())
+
+    let lines: Vec<str> = [TITLE.clone()]
+    if !context.trail.entries.is_empty() {
+        lines.push(TRAIL_HEADING.clone())
+        let used = bytes_of(lines) + bytes_of(footer)
+        for line in move trail_lines_within(context.trail, limits.max_bytes.saturating_sub(used), limits) {
+            lines.push(line)
+        }
+    }
+    for line in move footer { lines.push(line) }
+    std.text.join(lines, "\n")
+}
+
+/// As many of the latest file changes as fit in `max_bytes` alongside the latest reads and execs.
+priv fn trail_lines_within(trail: domain.ArtifactTrail, max_bytes: u64, limits: domain.PostCompactLimits) -> Vec<str> {
+    let without_mutations = trail_lines(trail, 0, limits)
+    let left = max_bytes.saturating_sub(bytes_of(without_mutations))
+    let fitting = trail.count_fitting(mut left, .Mutation) { effect => line_bytes(bullet(effect)) }
+    trail_lines(trail, fitting, limits)
+}
+
+/// The latest entries as markdown bullets, with a count of each kind left out.
+priv fn trail_lines(trail: domain.ArtifactTrail, max_mutations: u64, limits: domain.PostCompactLimits) -> Vec<str> {
+    let (bounded, omitted) = trail.bounded(max_mutations, limits.max_reads, limits.max_execs)
+    let lines: Vec<str> = []
+    for (kind, left_out, what) in [
+        (domain.EffectKind.Mutation, omitted.mutations, "edited/created files"),
+        (.Read, omitted.reads, "read files"),
+        (.Exec, omitted.execs, "exec commands"),
+    ] {
+        for effect in bounded.entries {
+            if effect.kind() == kind { lines.push(bullet(effect)) }
+        }
+        if left_out > 0 { lines.push("- (+$left_out earlier $what in archive)") }
+    }
+    lines
+}
+
+priv fn bytes_of(lines: [str]) -> u64 {
+    let bytes: u64 = 0
+    for line in lines { bytes += line_bytes(line) }
+    bytes
+}
+
+/// The line and the newline after it.
+priv fn line_bytes(line: str) -> u64 { line.len() + 1 }
+
+priv fn bullet(effect: domain.ToolEffect) -> str {
+    match effect {
+        .Read { path, status } => "- read (${words_for(status)}) $path",
+        .Edit { path, status } => "- edit (${words_for(status)}) $path",
+        .Create { path, status } => "- create (${words_for(status)}) $path",
+        .Exec { summary, status } => "- exec (${words_for(status)}) $summary",
+    }
+}
+
+priv fn words_for(status: domain.EffectStatus) -> str {
+    match status {
+        .Attempted => "Attempted",
+        .Confirmed => "Confirmed",
+    }
+}
+
+priv fn workspace(snapshot: domain.WorkspaceSnapshot) -> str {
+    match snapshot {
+        .Clean { branch, head } => "clean (${branch ?? "unknown"} @ $head)",
+        .Dirty { branch, head, changed_paths, changed_count } => {
+            let named = std.text.join(changed_paths.slice(0, std.num.min(changed_paths.len(), MAX_CHANGED_PATHS)), ", ")
+            "dirty (${branch ?? "unknown"} @ $head, ${changed_count ?? changed_paths.len()} changed: $named)"
+        }
+        .Detached { head, dirty } => "detached @ $head (dirty=$dirty)",
+        .OperationInProgress { operation } => "git $operation in progress",
+        .NotARepo => "not a git repository",
+        .Unavailable { reason } => "unavailable: $reason",
+    }
+}

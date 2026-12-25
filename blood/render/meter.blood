@@ -1,0 +1,29 @@
+/// The meter's line.
+namespace render
+
+/// The one-line meter. It leaves out what isn't known.
+pub fn meter_line(m: domain.MeterSnapshot) -> str {
+    let line = "${domain.METER_PREFIX}turn ${m.turn} (last) | ${compact(m.context_tokens)}"
+    if m.capacity_tokens() is .Some(capacity) && m.used_percent() is .Some(percent) {
+        let measured_against = if m.compaction_limit is .Some(limit) { "limit in ${limit.set_in}" } else { "window" }
+        line.push("/${compact(capacity)} ($percent% of $measured_against)")
+    }
+    line.push(" | in ${compact(m.cumulative.total_input_tokens())}")
+    if m.cumulative.cache_hit_percent() is .Some(percent) { line.push(" (cache $percent%)") }
+    line.push(" out ${compact(m.cumulative.output_tokens)}")
+    if m.estimated_cost_usd is .Some(usd) { line.push(" | ~$$${fixed(usd, 2)} eq") }
+    line.push(" | ${fixed(m.elapsed_secs.to_f64() / 60.0, 1)}m")
+    line
+}
+
+priv fn compact(n: u64) -> str {
+    if n >= 1_000_000 {
+        "${fixed(n.to_f64() / 1_000_000.0, 1)}M"
+    } else if n >= 1_000 {
+        "${fixed(n.to_f64() / 1_000.0, 1)}k"
+    } else {
+        "$n"
+    }
+}
+
+priv fn fixed(x: f64, decimals: u64) -> str { std.text.fmt_f64_fixed_ties_even(x, decimals) }

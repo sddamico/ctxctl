@@ -1,0 +1,125 @@
+namespace store
+
+test "an ingest says why it started again and whether the last row is whole" {
+    provide { std.sys.Host, sqlite.Native } {
+        let s = test_session("${prompt_row("one")}${prompt_row("two")}{\"type\":")?
+        defer close_session(move s)
+        let first = ingest(s)?
+        assert first == IngestOutcome {
+            rebuilt: .None, tail_incomplete: true, indexed_through: .Some(domain.EventSeq { number: 2 }), new_events: 2,
+        }
+        write_rows(s, "${prompt_row("one")}${prompt_row("two")}${prompt_row("three")}")?
+        assert ingest(s)? == IngestOutcome {
+            rebuilt: .None, tail_incomplete: false, indexed_through: .Some(domain.EventSeq { number: 3 }), new_events: 1,
+        }
+        assert ingest(s)?.new_events == 0
+        write_rows(s, "${prompt_row("two")}${prompt_row("one")}${prompt_row("three")}")?
+        assert ingest(s)?.rebuilt == .Some(.TranscriptRewritten)
+        write_rows(s, prompt_row("one"))?
+        assert ingest(s)?.rebuilt == .Some(.TranscriptReplaced)
+        std.sys.Fs.remove(s.transcript_path)?
+        let is_missing = try { ingest(s)?; false } catch {
+            TranscriptNotFound { session } => session == "claude:session"
+            _ => ?
+        }
+        assert is_missing
+    }
+}
+
+test "an ingest that was stopped goes on where its last chunk ended" {
+    provide { std.sys.Host, sqlite.Native } {
+        let rows = std.sys.Fs.read_text("../tests/fixtures/transcripts/claude_every_row.jsonl")?
+        let whole = test_session(rows)?
+        defer close_session(move whole)
+        ingest(whole)?
+        for chunk_bytes in [1u64, 1_000, rows.len() / 2, rows.len()] {
+            let chunked = test_session(rows)?
+            defer close_session(move chunked)
+            ingest_in_chunks(chunked.store, chunked.key, chunked.transcript_path, chunk_bytes)?
+            assert all_in(chunked)? == all_in(whole)?
+        }
+    }
+}
+
+priv fn all_in(s: TestSession) -> str needs { Storage } fails { sqlite.Error } {
+    let conn = open_connection(archive_path(s.store, s.key))?
+    defer conn.close()
+    all_of(conn)?
+}
+
+test "a row is whole however many reads it takes" {
+    provide { std.sys.Host, sqlite.Native } {
+        let long = "x".repeat(READ_BYTES * 2)
+        // The newline of the second row is the last byte of a read.
+        let second = "y".repeat(READ_BYTES - prompt_row("").len())
+        let s = test_session("${prompt_row(second)}${prompt_row(long)}${prompt_row("the end")}")?
+        defer close_session(move s)
+        assert ingest(s)?.new_events == 3
+        assert search_at(s, literal("the end"), .Live)?.hits[0].event_seq.number == 3
+    }
+}
+
+test "an archive made by older code is replaced" {
+    provide { std.sys.Host, sqlite.Native } {
+        let s = test_session(prompt_row("one"))?
+        defer close_session(move s)
+        ingest(s)?
+        let archive = archive_path(s.store, s.key)
+        let prefix = std.path.join(s.store.sessions_dir, session_prefix(s.key.canonical_id()))
+        let (schema, parser, redactor) = (SCHEMA_VERSION, transcript.parser_version(.Claude), domain.REDACTOR_VERSION)
+        assert archive == "$prefix-$schema.$parser.$redactor.db"
+        for older in ["", "-${schema - 1}.$parser.$redactor", "-$schema.${parser - 1}.$redactor", "-$schema.$parser.${redactor - 1}"] {
+            std.sys.Fs.rename(archive, "$prefix$older.db")?
+            assert ingest(s)?.rebuilt == .Some(.OlderArchive)
+            assert !std.sys.Fs.exists("$prefix$older.db")?
+        }
+        let newer = "$prefix-${schema + 1}.$parser.$redactor.db"
+        std.sys.Fs.rename(archive, newer)?
+        assert ingest(s)?.rebuilt == .None
+        assert std.sys.Fs.exists(newer)?
+    }
+}
+
+test "the archive keeps no copy of what was said, nor of what a rebuild left out" {
+    provide { std.sys.Host, sqlite.Native } {
+        let s = test_session("${prompt_row("seven purple walruses juggle quietly")}${prompt_row("password: hunter2hunter2")}")?
+        defer close_session(move s)
+        ingest(s)?
+        assert search_at(s, words("walruses"), .Live)?.hits.len() == 1
+        assert !holds(std.sys.Fs.read(archive_path(s.store, s.key))?, "purple walruses")
+        assert holds(std.sys.Fs.read(archive_path(s.store, s.key))?, "walruses")
+        // SQLite leaves text in free pages too when it merges the segments of an index.
+        leave_in_free_pages(s, "freed walruses")?
+        write_rows(s, prompt_row("nothing"))?
+        ingest(s)?
+        for file in std.sys.Fs.list(s.store.sessions_dir)? {
+            let bytes = std.sys.Fs.read(std.path.join(s.store.sessions_dir, file.name))?
+            assert !holds(bytes, "walruses")
+            assert !holds(bytes, "hunter2")
+        }
+    }
+}
+
+priv fn holds(bytes: [u8], text: str) -> bool { std.bytes.find(bytes, 0, bytes.len(), text) < bytes.len() }
+
+priv fn leave_in_free_pages(s: TestSession, text: str) needs { Storage } fails { sqlite.Error } {
+    let conn = open_connection(archive_path(s.store, s.key))?
+    defer conn.close()
+    conn.run_script("CREATE TABLE merged AS SELECT '$text' FROM events; DROP TABLE merged")?
+}
+
+test "an archive lists only so many types of row that no parser knows" {
+    provide { std.sys.Host, sqlite.Native } {
+        let rows = ["{\"type\":\"new-$i\"}\n" for i in 0..MAX_UNRECOGNIZED_KINDS + 3]
+        let s = test_session("${std.text.join(rows, "")}{\"type\":\"new-0\"}\n[1]\n")?
+        defer close_session(move s)
+        ingest(s)?
+        let conn = open_connection(archive_path(s.store, s.key))?
+        defer conn.close()
+        let counted = conn.prepare("SELECT reason, count(*), sum(row_count) FROM skipped_rows GROUP BY reason ORDER BY reason")?
+        defer counted.finalize()
+        let counts: Vec<str> = []
+        while counted.step()? { counts.push("${counted.text(0)?} ${counted.u64(1)?} ${counted.u64(2)?}") }
+        assert std.text.join(counts, ", ") == "invalid 1 1, other_unrecognized 1 3, unrecognized 16 17"
+    }
+}

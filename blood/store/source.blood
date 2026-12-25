@@ -1,0 +1,66 @@
+/// Reads transcripts: their rows, and the one path from their text to `RedactedText`.
+namespace store
+
+/// How much of a transcript one read asks for.
+priv const READ_BYTES: u64 = 1024 * 1024
+
+/// A transcript's rows from an offset on. It reads one after another into the same memory.
+priv struct Rows {
+    /// Where the next read starts in the file.
+    file_at: u64,
+    buffer: std.bytes.Bytes = std.bytes.Bytes.new(),
+    /// Where the next row starts in the buffer.
+    next: u64 = 0,
+}
+
+@derive(Copy)
+priv enum NextRow {
+    /// Where it is in the buffer until the next read, without its newline.
+    Row { start: u64, end: u64 },
+    /// The harness is still writing it.
+    Unfinished,
+    End,
+}
+
+priv fn next_row(mut r: Rows, file: std.os.Fd) -> NextRow needs { std.sys.Fs } fails { std.sys.IoError } {
+    let searched = r.next
+    loop {
+        let filled = r.buffer.len()
+        let newline = std.bytes.find_byte(r.buffer, searched, filled, '\n')
+        if newline < filled {
+            let start = r.next
+            r.next = newline + 1
+            return .Row { start, end: newline }
+        }
+        r.buffer.consume(r.next)
+        r.next = 0
+        searched = r.buffer.len()
+        let read = std.sys.Fs.read_at(file, r.file_at, READ_BYTES, mut r.buffer)?
+        if read == 0 { return if searched == 0 { .End } else { .Unfinished } }
+        r.file_at += read
+    }
+}
+
+/// The one path from a transcript to what may be shown of it: reads an event's row again, parses it and
+/// redacts its text.
+priv fn read_redacted(
+    archive: SessionArchive,
+    seq: domain.EventSeq,
+    source_offset: u64,
+    source_len: u64,
+) -> domain.RedactedText needs { std.sys.Fs } fails { domain.ReadError } {
+    let file = std.sys.Fs.open(archive.transcript_path, .Read) catch {
+        std.sys.IoError { .. } => fail .Unreadable { seq, cause: .TranscriptUnavailable }
+    }
+    defer std.sys.close_quiet(move file)
+    let row = std.bytes.Bytes.new()
+    let read = std.sys.Fs.read_at(file, source_offset, source_len, mut row) ?? 0
+    let changed: domain.ReadError = .Unreadable { seq, cause: .TranscriptChanged }
+    if read != source_len { fail changed }
+    let line = row.into_str() catch { std.Malformed { .. } => fail changed }
+    let parser = transcript.Parser.new(archive.harness)
+    match parser.read(line) {
+        .Event { event, .. } => domain.redact(event.text),
+        .Facts { .. } | .Bookkeeping | .Unrecognized { .. } | .Invalid => fail changed,
+    }
+}

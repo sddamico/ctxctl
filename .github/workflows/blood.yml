@@ -1,0 +1,28 @@
+# Apart from CI, because a release of the Rust build doesn't wait for this.
+name: Blood
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: blood
+    env:
+      SOURCE_DATE_EPOCH: 0
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jdx/mise-action@v5
+        with:
+          working_directory: blood
+          install_args: github:anomalyco/blood
+      - run: blood check
+      - run: blood lint
+      - run: blood test
+      - run: blood test --release

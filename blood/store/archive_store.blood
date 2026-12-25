@@ -1,0 +1,16 @@
+/// Where ctxctl keeps its archives.
+namespace store
+
+/// Manages `registry.db` and the sessions' archives in a state directory.
+pub struct ArchiveStore { priv sessions_dir: str, priv registry_path: str }
+
+pub fn ArchiveStore.open(state_dir: str) -> ArchiveStore needs { Storage } fails { std.sys.IoError, sqlite.Error } {
+    let store = ArchiveStore {
+        sessions_dir: std.path.join(state_dir, "sessions"),
+        registry_path: std.path.join(state_dir, "registry.db"),
+    }
+    ensure_private_dir(state_dir)?
+    ensure_private_dir(store.sessions_dir)?
+    migrate_registry(store)?
+    store
+}

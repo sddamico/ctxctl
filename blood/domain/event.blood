@@ -36,6 +36,11 @@ pub fn Provenance.as_str(p: Provenance) -> str {
     }
 }
 
+/// `.None` for a name that no provenance has.
+pub fn Provenance.from_name(name: str) -> Option<Provenance> {
+    (try std.json.decode<Provenance>(std.json.encode(name))).ok()
+}
+
 @derive(Copy, Eq, Show, std.Json)
 @std.Json(rename_all: "snake_case")
 pub enum EffectStatus { Attempted, Confirmed }

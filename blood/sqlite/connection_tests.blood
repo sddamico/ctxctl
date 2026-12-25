@@ -1,0 +1,79 @@
+namespace sqlite
+
+test "values come back as they went in" {
+    provide { std.sys.Host, Native } {
+        let dir = std.r#test.TempDir.with_prefix("sqlite-values")?
+        defer dir.close()?
+        let conn = Connection.open(dir.join("a.db")?)?
+        defer conn.close()
+        conn.run_script("CREATE TABLE t (n INTEGER, s TEXT); CREATE TABLE u (n INTEGER) -- two at once")?
+
+        let insert = conn.prepare("INSERT INTO t (n, s) VALUES (?1, ?2)")?
+        defer insert.finalize()
+        insert.bind_i64(1, std.i64.MIN)?
+        insert.bind_text(2, "naïve \0 text")?
+        insert.run()?
+        insert.bind_null(1)?
+        insert.bind_text(2, "")?
+        insert.run()?
+
+        let rows = conn.prepare("SELECT n, s FROM t ORDER BY rowid")?
+        defer rows.finalize()
+        assert rows.step()?
+        assert rows.i64(0)? == std.i64.MIN
+        assert (try rows.u64(0)) == .Err(.Mismatch)
+        assert (try rows.text(0)) == .Err(.Mismatch)
+        assert rows.text(1)? == "naïve \0 text"
+        assert rows.step()?
+        assert rows.is_null(0)
+        assert (try rows.i64(0)) == .Err(.Mismatch)
+        assert rows.text(1)? == ""
+        assert !rows.step()?
+        assert (try insert.bind_u64(1, std.u64.MAX)) == .Err(.Mismatch)
+    }
+}
+
+priv fn open_and_close(path: str) needs { Native } fails { Error } {
+    let conn = Connection.open(path)?
+    conn.close()
+}
+
+test "a failure says what SQLite said" {
+    provide { std.sys.Host, Native } {
+        let dir = std.r#test.TempDir.with_prefix("sqlite-failures")?
+        defer dir.close()?
+        assert (try open_and_close(dir.join("none/a.db")?)) is .Err(.Failed { .. })
+        let conn = Connection.open(dir.join("a.db")?)?
+        defer conn.close()
+        assert (try conn.run_script("SELECT 1; SELECT * FROM none"))
+            == .Err(.Failed { code: 1, message: "no such table: none" })
+        assert (try conn.run_script("CREATE TABLE t (n INTEGER PRIMARY KEY); INSERT INTO t VALUES (1), (1)"))
+            is .Err(.Failed { .. })
+    }
+}
+
+test "a connection waits only as long as it was told to for a lock" {
+    provide { std.sys.Host, Native } {
+        let dir = std.r#test.TempDir.with_prefix("sqlite-busy")?
+        defer dir.close()?
+        let holder = Connection.open(dir.join("a.db")?)?
+        defer holder.close()
+        holder.run_script("BEGIN IMMEDIATE")?
+        let waiting = Connection.open(dir.join("a.db")?)?
+        defer waiting.close()
+        waiting.set_busy_timeout(1)?
+        assert (try waiting.run_script("BEGIN IMMEDIATE")) == .Err(.Busy)
+        holder.run_script("COMMIT")?
+        waiting.run_script("BEGIN IMMEDIATE; COMMIT")?
+    }
+}
+
+test "only its owner can read a new file" {
+    provide { std.sys.Host, Native } {
+        let dir = std.r#test.TempDir.with_prefix("sqlite-mode")?
+        defer dir.close()?
+        let path = dir.join("a.db")?
+        open_and_close(path)?
+        assert std.sys.Fs.stat(path)?.mode.to_u32() & 0o777 == 0o600
+    }
+}

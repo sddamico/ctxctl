@@ -1,0 +1,56 @@
+/// What is asked of a session's archive, and what it answers.
+namespace domain
+
+/// How far into a session an archive may be read, so a replay can't read its own future. What the rows
+/// between two events say, such as their usage, belongs to the first of them.
+@derive(Copy, Eq, Show)
+pub enum ReadCutoff { Live, At(EventSeq) }
+
+/// How a search matches. The query's punctuation never decides it.
+@derive(Copy, Eq, Show)
+pub enum SearchMode { Literal, Fts }
+
+pub struct SearchQuery {
+    pub query: str,
+    pub mode: SearchMode,
+    /// Only events from these, or from anyone.
+    pub provenance: Option<Vec<Provenance>> = .None,
+    pub limit: u64,
+}
+
+@derive(Eq)
+pub struct SearchHit {
+    pub event_seq: EventSeq,
+    pub provenance: Provenance,
+    pub tool_name: Option<RedactedName>,
+    pub snippet: RedactedText,
+    pub redacted_char_len: u64,
+}
+
+@derive(Eq)
+pub struct SearchResults {
+    pub hits: Vec<SearchHit> = [],
+    /// Events that match in the index, but that the transcript no longer gives back.
+    pub unreadable: u64 = 0,
+}
+
+/// The shortest text that a literal search can look up.
+pub const LITERAL_MIN_CHARS: u64 = 3
+/// How much of an event a hit shows on each side of its match.
+pub const SNIPPET_RADIUS_CHARS: u64 = 200
+
+@derive(Copy, Eq, Show)
+pub enum SearchError {
+    /// `fts` finds shorter words.
+    LiteralQueryTooShort,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ReadError { Unreadable { seq: EventSeq, cause: UnreadableCause } }
+
+/// Why a transcript no longer gives an event that was indexed from it.
+@derive(Copy, Eq, Show)
+pub enum UnreadableCause { TranscriptUnavailable, TranscriptChanged }
+
+/// Rough token estimate (~4 bytes per token) used only when provider usage is absent.
+pub fn estimate_tokens(char_len: u64) -> u64 { (char_len + 3) / 4 }

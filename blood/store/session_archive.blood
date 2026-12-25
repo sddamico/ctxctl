@@ -1,0 +1,206 @@
+/// One session's file in `sessions/`: its name, its schema and the open file.
+namespace store
+
+/// Version of an archive's tables and of what an ingest puts in them. Raise it when either changes, so
+/// archives made by the old code are replaced.
+pub const SCHEMA_VERSION: u32 = 3
+
+/// The code that made an archive, the oldest first.
+@derive(Copy, Eq, Ord, Show)
+priv struct MadeBy { schema: u32 = 0, parser: u32 = 0, redactor: u32 = 0 }
+
+priv fn MadeBy.this_build(harness: domain.Harness) -> MadeBy {
+    MadeBy {
+        schema: SCHEMA_VERSION,
+        parser: transcript.parser_version(harness),
+        redactor: domain.REDACTOR_VERSION,
+    }
+}
+
+/// An upgrade leaves the MCP servers of open sessions running the old code while their hooks run the
+/// new. With the versions in its name, each has an archive of its own, and neither rebuilds the other's.
+priv fn MadeBy.file_name(m: MadeBy, canonical_id: str) -> str {
+    "${session_prefix(canonical_id)}-${m.schema}.${m.parser}.${m.redactor}.db"
+}
+
+/// `.None` for a file that this build can't tell the age of.
+priv fn MadeBy.from_file_name(name: str, canonical_id: str) -> Option<MadeBy> {
+    let rest = (try std.text.strip_prefix(name, session_prefix(canonical_id))).ok()?
+    let stem = (try std.text.split_once(rest, ".db")).ok()?.before
+    // 0.1.14 and earlier put no versions in the name.
+    if stem.is_empty() { return .Some(MadeBy {}) }
+    let versions: Vec<u32> = []
+    for version in (try std.text.strip_prefix(stem, "-")).ok()?.split(".") {
+        versions.push((try std.num.parse_u32(version)).ok()?)
+    }
+    if versions.len() != 3 { return .None }
+    .Some(MadeBy { schema: versions[0], parser: versions[1], redactor: versions[2] })
+}
+
+/// What the names of all of a session's files start with.
+priv fn session_prefix(canonical_id: str) -> str { as_hex(std.hash.fnv1a(canonical_id)) }
+
+priv fn as_hex(hash: u64) -> str {
+    let digits = std.bytes.Bytes.new()
+    digits.push_hex(hash, 16, .Lower)
+    digits.into_str_lossy()
+}
+
+/// A session's archive as it was at a cutoff, opened once for all that one call reads from it.
+pub linear struct SessionArchive {
+    priv harness: domain.Harness,
+    priv transcript_path: str,
+    /// Its views hide what came after the cutoff, so a query can't forget to.
+    priv conn: sqlite.Connection,
+}
+
+pub fn SessionArchive.close(move archive: SessionArchive) needs { sqlite.Native } {
+    let SessionArchive { conn, .. } = move archive
+    conn.close()
+}
+
+/// `.None` for a session that was never registered, or whose first rows no ingest has committed yet.
+pub fn ArchiveStore.archive_at(
+    store: ArchiveStore,
+    key: domain.SessionKey,
+    cutoff: domain.ReadCutoff,
+) -> Option<SessionArchive> needs { Storage } fails { std.sys.IoError, sqlite.Error } {
+    let .Some(transcript_path) = transcript_of(store, key)? else { return .None }
+    let path = archive_path(store, key)
+    if !std.sys.Fs.exists(path)? { return .None }
+    let conn = open_connection(path)?
+    errdefer conn.close()
+    if !has_archive(conn)? {
+        conn.close()
+        return .None
+    }
+    hide_after(conn, cutoff)?
+    .Some(SessionArchive { harness: key.harness(), transcript_path, conn })
+}
+
+priv fn has_archive(conn: sqlite.Connection) -> bool needs { sqlite.Native } fails { sqlite.Error } {
+    let query = conn.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'ingest_meta'")?
+    defer query.finalize()
+    query.step()?
+}
+
+priv fn archive_path(store: ArchiveStore, key: domain.SessionKey) -> str {
+    std.path.join(store.sessions_dir, MadeBy.this_build(key.harness()).file_name(key.canonical_id()))
+}
+
+/// Deletes the archives that older versions of ctxctl made of the session, and returns whether there
+/// were any. It leaves a newer version's alone, because that version may still be in use.
+priv fn remove_older_archives(
+    store: ArchiveStore,
+    key: domain.SessionKey,
+) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let canonical_id = key.canonical_id()
+    let this_build = MadeBy.this_build(key.harness())
+    let found = false
+    for file in std.sys.Fs.list(store.sessions_dir)? {
+        let .Some(made_by) = MadeBy.from_file_name(file.name, canonical_id) else { continue }
+        if made_by >= this_build { continue }
+        let removed = try std.sys.Fs.remove(std.path.join(store.sessions_dir, file.name))
+        // SQLite removes the files beside a database when its last connection closes.
+        if removed is .Err(e) && !(e.kind is .NotFound) { fail e }
+        found = true
+    }
+    found
+}
+
+/// SQLite looks a name up among the temporary views first, so each of these takes its table's place.
+priv fn hide_after(
+    conn: sqlite.Connection,
+    cutoff: domain.ReadCutoff,
+) needs { sqlite.Native } fails { sqlite.Error } {
+    let last = match cutoff {
+        .Live => std.i64.MAX.to_u64(),
+        .At(seq) => std.num.min(seq.number, std.i64.MAX.to_u64()),
+    }
+    conn.run_script(
+        """
+        CREATE TEMP VIEW events AS SELECT * FROM main.events WHERE seq <= $last;
+        CREATE TEMP VIEW replies AS SELECT * FROM main.replies WHERE seq <= $last;
+        CREATE TEMP VIEW skipped_rows AS SELECT * FROM main.skipped_rows WHERE seq <= $last;
+        CREATE TEMP VIEW model_changes AS SELECT * FROM main.model_changes WHERE seq <= $last;
+        CREATE TEMP VIEW tool_calls AS
+            SELECT call_id, event_seq, effect_idx, iif(confirmed_seq <= $last, confirmed_seq, NULL) AS confirmed_seq
+            FROM main.tool_calls WHERE event_seq <= $last;
+        """
+    )?
+}
+
+/// `seq` is the event that a row came with, or the one before it if the row holds none.
+priv const CREATE_ARCHIVE: str =
+    """
+    CREATE TABLE IF NOT EXISTS ingest_meta (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        transcript_path TEXT NOT NULL,
+        file_dev INTEGER NOT NULL,
+        file_ino INTEGER NOT NULL,
+        byte_offset INTEGER NOT NULL,
+        pre_offset_hash TEXT NOT NULL,
+        last_seq INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS events (
+        seq INTEGER PRIMARY KEY,
+        source_offset INTEGER NOT NULL,
+        source_len INTEGER NOT NULL,
+        provenance TEXT NOT NULL,
+        tool_name TEXT,
+        est_tokens INTEGER NOT NULL,
+        redacted_char_len INTEGER NOT NULL,
+        is_compaction_boundary INTEGER NOT NULL DEFAULT 0,
+        payload_kind TEXT NOT NULL,
+        effect_json TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS tool_calls (
+        call_id TEXT NOT NULL,
+        event_seq INTEGER NOT NULL,
+        effect_idx INTEGER NOT NULL,
+        confirmed_seq INTEGER,
+        PRIMARY KEY (call_id, event_seq, effect_idx)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS model_changes (
+        id INTEGER PRIMARY KEY,
+        seq INTEGER NOT NULL,
+        model TEXT,
+        context_window INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS replies (
+        id INTEGER PRIMARY KEY,
+        seq INTEGER NOT NULL,
+        reply_id TEXT NOT NULL,
+        model TEXT,
+        usage_json TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS skipped_rows (
+        reason TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        row_count INTEGER NOT NULL,
+        PRIMARY KEY (reason, kind, seq)
+    ) WITHOUT ROWID;
+    CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(content, tokenize='unicode61', content='');
+    CREATE VIRTUAL TABLE IF NOT EXISTS events_trigram USING fts5(content, tokenize='trigram', content='');
+    """
+
+/// Empties the archive and erases its text from the file. `VACUUM` would also erase it, but can't run in
+/// the transaction that rebuilds the archive.
+priv const ERASE_ARCHIVE: str =
+    """
+    PRAGMA secure_delete = ON;
+    -- secure_delete zeroes only the pages freed from here on, so fill those already free.
+    CREATE TABLE free_pages (filler BLOB);
+    INSERT INTO free_pages
+        SELECT zeroblob(freelist_count * page_size) FROM pragma_freelist_count, pragma_page_size;
+    DROP TABLE free_pages;
+    DROP TABLE IF EXISTS events_fts;
+    DROP TABLE IF EXISTS events_trigram;
+    DROP TABLE IF EXISTS tool_calls;
+    DROP TABLE IF EXISTS model_changes;
+    DROP TABLE IF EXISTS replies;
+    DROP TABLE IF EXISTS skipped_rows;
+    DROP TABLE IF EXISTS events;
+    DROP TABLE IF EXISTS ingest_meta;
+    """

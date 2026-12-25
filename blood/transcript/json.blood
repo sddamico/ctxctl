@@ -8,7 +8,7 @@ priv fn str_at(object: std.json.DocNode, key: str) -> Option<str> { object.get(k
 priv fn type_of(object: std.json.DocNode) -> str { str_at(object, "type") ?? "" }
 
 /// Writes `node` with every object's keys in order, so that a value has one text however its harness wrote it.
-priv fn push_sorted(mut out: std.bytes.Bytes, node: std.json.DocNode) {
+pub fn push_sorted(mut out: std.bytes.Bytes, node: std.json.DocNode) {
     match node.kind() {
         .Object => {
             let fields: Vec<std.json.DocField> = []

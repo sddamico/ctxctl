@@ -1,0 +1,12 @@
+/// SQLite archive storage (`registry.db` and a file per session in `sessions/`), the one path from a
+/// transcript to `RedactedText`, and the word and trigram indexes, which keep no copy of the text.
+Package {
+    name: "store"
+    deps: [
+        Dep { name: "domain" }
+        Dep { name: "transcript" }
+        Dep { name: "sqlite", allow_ffi: true }
+    ]
+    caps: [.Clock, .Fs]
+    test_caps: [.Clock, .Env, .Fs]
+}

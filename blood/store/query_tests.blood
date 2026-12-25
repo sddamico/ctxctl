@@ -1,0 +1,68 @@
+namespace store
+
+test "a search finds words in any order and a literal text as it is" {
+    provide { std.sys.Host, sqlite.Native } {
+        let s = test_session("${prompt_row("run cargo fmt on ci")}${reply_row("the CI ran, and cargo-fmt failed")}")?
+        defer close_session(move s)
+        ingest(s)?
+        assert found(search_at(s, words("ci cargo!"), .Live)?) == "1 2"
+        assert found(search_at(s, words("?!"), .Live)?) == ""
+        assert found(search_at(s, literal("CARGO FMT"), .Live)?) == "1"
+        assert found(search_at(s, literal("cargo-fmt"), .Live)?) == "2"
+        let too_short = try { search_at(s, literal("ci"), .Live)?; false } catch {
+            domain.SearchError.LiteralQueryTooShort => true
+            _ => ?
+        }
+        assert too_short
+        let from_human = domain.SearchQuery { query: "cargo", mode: .Literal, provenance: .Some([.Human]), limit: 10 }
+        assert found(search_at(s, from_human, .Live)?) == "1"
+        let one = domain.SearchQuery { query: "cargo", mode: .Literal, limit: 1 }
+        assert found(search_at(s, one, .Live)?) == "2"
+    }
+}
+
+/// The events of the hits, in the order of their numbers.
+priv fn found(results: domain.SearchResults) -> str {
+    let numbers = [hit.event_seq.number for hit in results.hits]
+    numbers.sort()
+    std.text.join(["$number" for number in numbers], " ")
+}
+
+test "a search leaves out what came after the cutoff, and counts what it can't read back" {
+    provide { std.sys.Host, sqlite.Native } {
+        let s = test_session("${prompt_row("cargo one")}${prompt_row("cargo two")}")?
+        defer close_session(move s)
+        ingest(s)?
+        assert found(search_at(s, literal("cargo"), .At(domain.EventSeq { number: 1 }))?) == "1"
+        write_rows(s, "${prompt_row("cargo one")}{")?
+        let results = search_at(s, literal("cargo"), .Live)?
+        assert found(results) == "1"
+        assert results.unreadable == 1
+    }
+}
+
+test "a secret is hidden in what a search returns, and can't be searched for" {
+    provide { std.sys.Host, sqlite.Native } {
+        let s = test_session(prompt_row("use password=hunter2hunter2 for the staging port"))?
+        defer close_session(move s)
+        ingest(s)?
+        assert search_at(s, literal("staging"), .Live)?.hits[0].snippet.as_str()
+            == "use password=${domain.REDACTED_MARKER} for the staging port"
+        assert search_at(s, literal("hunter2"), .Live)?.hits.is_empty()
+    }
+}
+
+priv fn cut(text: str, query: str) -> str {
+    let redacted = domain.redact(text)
+    snippet(redacted, redacted.to_ascii_lower(), query).into_str()
+}
+
+test "a snippet is centered on the match and marks where it is cut" {
+    assert cut("the staging port", "staging") == "the staging port"
+    let (before, after) = ("é".repeat(300), "ü".repeat(300))
+    let radius = domain.SNIPPET_RADIUS_CHARS
+    assert cut("${before}Needle$after", "needle") == "…${"é".repeat(radius)}Needle${"ü".repeat(radius)}…"
+    assert cut("${before}Needle$after", "a needle") == "…${"é".repeat(radius)}Needle${"ü".repeat(radius + 2)}…"
+    let query = "x".repeat(3 * radius)
+    assert cut("$before$query$after", query) == "…${"é".repeat(radius)}${"x".repeat(2 * radius)}…"
+}

@@ -1,0 +1,45 @@
+/// Opens SQLite files that only their owner can read.
+namespace store
+
+/// What the store does its I/O with.
+pub bundle Storage = { std.sys.Clock, std.sys.Fs, sqlite.Native }
+
+/// How long a connection waits for a lock that another process holds.
+priv const BUSY_TIMEOUT_MS: i32 = 5_000
+priv const OWNER_ONLY: u32 = 0o700
+
+priv fn open_connection(path: str) -> sqlite.Connection needs { std.sys.Clock, sqlite.Native } fails { sqlite.Error } {
+    let conn = sqlite.Connection.open(path)?
+    errdefer conn.close()
+    conn.set_busy_timeout(BUSY_TIMEOUT_MS)?
+    switch_to_wal(conn)?
+    conn.run_script("PRAGMA synchronous = NORMAL")?
+    conn
+}
+
+/// Connections that switch a new file to WAL together block each other, and SQLite then returns
+/// `SQLITE_BUSY` at once, without waiting for the busy timeout.
+priv fn switch_to_wal(conn: sqlite.Connection) needs { std.sys.Clock, sqlite.Native } fails { sqlite.Error } {
+    let deadline = std.sys.Clock.now() + BUSY_TIMEOUT_MS.to_u64() * 1_000_000
+    while (try conn.run_script("PRAGMA journal_mode = WAL")) is .Err(e) {
+        if !(e is .Busy) || std.sys.Clock.now() >= deadline { fail e }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+}
+
+/// Locks the file before the first read, so what the transaction reads stays true until it commits.
+/// Closing the connection first rolls it back.
+priv fn begin_write(conn: sqlite.Connection) needs { sqlite.Native } fails { sqlite.Error } {
+    conn.run_script("BEGIN IMMEDIATE")?
+}
+
+priv fn commit(conn: sqlite.Connection) needs { sqlite.Native } fails { sqlite.Error } {
+    conn.run_script("COMMIT")?
+}
+
+priv fn ensure_private_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(path)?
+    let dir = std.sys.Fs.open(path, .Read)?
+    defer std.sys.close_quiet(move dir)
+    std.sys.set_file_mode(dir, OWNER_ONLY)?
+}

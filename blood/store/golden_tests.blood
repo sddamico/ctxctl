@@ -1,0 +1,135 @@
+/// Both builds use the same archives, so this one must make those that the tests of the Rust build recorded.
+namespace store
+
+/// The rows of a table as JSON objects. Lists and usage are stored as JSON text.
+priv fn rows_of(
+    conn: sqlite.Connection,
+    table: str,
+    columns: [str],
+) -> str needs { sqlite.Native } fails { sqlite.Error } {
+    let fields = [
+        "'$column', iif(typeof($column) = 'text' AND json_valid($column) AND substr($column, 1, 1) IN ('[', '{'), json($column), json_quote($column))"
+        for column in columns
+    ]
+    let query = conn.prepare("SELECT json_group_array(json_object(${std.text.join(fields, ", ")})) FROM $table")?
+    defer query.finalize()
+    let _ = query.step()?
+    query.text(0)?
+}
+
+/// Every statement that made the archive, but not those of the tables that FTS5 makes for itself.
+priv fn schema_of(conn: sqlite.Connection) -> str needs { sqlite.Native } fails { sqlite.Error } {
+    let query = conn.prepare(
+        """
+        SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL
+        AND name NOT IN (SELECT name FROM pragma_table_list WHERE type = 'shadow') ORDER BY name
+        """
+    )?
+    defer query.finalize()
+    let statements: Vec<str> = []
+    while query.step()? { statements.push(std.text.join(std.text.split_whitespace(query.text(0)?), " ")) }
+    std.json.encode(statements)
+}
+
+/// The terms that a search index holds for each event. The index keeps no copy of the text.
+priv fn terms_of(
+    conn: sqlite.Connection,
+    index: str,
+) -> std.BTreeMap<u64, Vec<str>> needs { sqlite.Native } fails { sqlite.Error } {
+    conn.run_script("CREATE VIRTUAL TABLE temp.${index}_terms USING fts5vocab(main, $index, instance)")?
+    let query = conn.prepare("SELECT doc, term FROM temp.${index}_terms ORDER BY doc, offset")?
+    defer query.finalize()
+    let documents = std.BTreeMap.new<u64, Vec<str>>()
+    while query.step()? {
+        let terms = documents.remove(query.u64(0)?) ?? []
+        terms.push(query.text(1)?)
+        documents.insert(query.u64(0)?, terms)
+    }
+    documents
+}
+
+/// Each trigram starts one character after the one before it.
+priv fn text_of(trigrams: Vec<str>) -> str {
+    let text = ""
+    for trigram in trigrams { text.push(trigram[..std.text.decode_char(trigram, 0).len]) }
+    let last = trigrams[trigrams.len() - 1]
+    text.push(last[std.text.decode_char(last, 0).len..])
+    text
+}
+
+priv fn all_of(conn: sqlite.Connection) -> str needs { sqlite.Native } fails { sqlite.Error } {
+    let session = rows_of(conn, "ingest_meta", ["id", "byte_offset", "pre_offset_hash", "last_seq"])?
+    let events = rows_of(
+        conn, "events",
+        ["seq", "source_offset", "source_len", "provenance", "tool_name", "est_tokens", "redacted_char_len",
+            "is_compaction_boundary", "payload_kind", "effect_json"],
+    )?
+    let tool_calls = rows_of(conn, "tool_calls", ["call_id", "event_seq", "effect_idx", "confirmed_seq"])?
+    let model_changes = rows_of(conn, "model_changes", ["id", "seq", "model", "context_window"])?
+    let replies = rows_of(conn, "replies", ["id", "seq", "reply_id", "model", "usage_json"])?
+    let skipped_rows = rows_of(conn, "skipped_rows", ["reason", "kind", "seq", "row_count"])?
+    let words: Vec<str> = []
+    terms_of(conn, "events_fts")?.for_each { event, terms =>
+        words.push("\"$event\":${std.json.encode(std.text.join(terms, " "))}")
+    }
+    let trigrams: Vec<str> = []
+    terms_of(conn, "events_trigram")?.for_each { event, terms =>
+        trigrams.push("\"$event\":${std.json.encode(text_of(terms))}")
+    }
+    std.text.join([
+        "{\"schema\":${schema_of(conn)?}",
+        "\"session\":$session",
+        "\"events\":$events",
+        "\"tool_calls\":$tool_calls",
+        "\"model_changes\":$model_changes",
+        "\"replies\":$replies",
+        "\"skipped_rows\":$skipped_rows",
+        "\"words\":{${std.text.join(words, ",")}}",
+        "\"trigrams\":{${std.text.join(trigrams, ",")}}}",
+    ], ",")
+}
+
+priv fn sorted(node: std.json.DocNode) -> str {
+    let out = std.bytes.Bytes.new()
+    transcript.push_sorted(mut out, node)
+    out.into_str_lossy()
+}
+
+/// A transcript of these rows. JSON can't record a byte that isn't UTF-8, so U+FFFD stands for one.
+priv fn transcript_of_rows(rows: std.json.DocNode) -> Vec<u8> {
+    let text = ""
+    for i in 0..rows.len() {
+        if rows.at(i) is .Some(row) && row.as_str() is .Some(line) { text.push(line) }
+    }
+    let bytes = std.bytes.Bytes.new()
+    let parts = text.split("\u{FFFD}")
+    for i in 0..parts.len() {
+        if i > 0 { bytes.push_byte(255) }
+        bytes.push_str(parts[i])
+    }
+    bytes.into_vec()
+}
+
+test "a session of Claude Code is archived as the Rust build does" {
+    provide { std.sys.Host, sqlite.Native } {
+        let golden = std.json.Doc.parse(std.sys.Fs.read_text("../tests/golden/claude_archive.json")?)?
+        let .Some(cases) = golden.root().get("cases") else { fail std.NotFound {} }
+        assert cases.len() > 0
+        for i in 0..cases.len() {
+            let .Some(case) = cases.at(i) else { fail std.NotFound {} }
+            let .Some(input) = case.get("input") else { fail std.NotFound {} }
+            let .Some(output) = case.get("output") else { fail std.NotFound {} }
+            let dir = std.r#test.TempDir.with_prefix("store-golden")?
+            defer dir.close()?
+            let path = dir.join("transcript.jsonl")?
+            std.sys.Fs.write(path, transcript_of_rows(input))?
+            let store = ArchiveStore.open(dir.join("state")?)?
+            let key: domain.SessionKey = .Claude { session_id: "session", agent_id: .None }
+            store.ingest_session(key, path)?
+            let conn = open_connection(archive_path(store, key))?
+            defer conn.close()
+            let archived = std.json.Doc.parse(all_of(conn)?)?
+            assert sorted(archived.root()) == sorted(output)
+        }
+    }
+}

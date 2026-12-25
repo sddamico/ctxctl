@@ -15,7 +15,7 @@ pub fn Harness.as_str(h: Harness) -> str {
 }
 
 /// Globally unique session identifier scoped by harness.
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub enum SessionKey {
     Claude { session_id: str, agent_id: Option<str> },
     Codex { thread_id: str },

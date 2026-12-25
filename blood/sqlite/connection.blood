@@ -1,0 +1,170 @@
+/// A SQLite connection and its prepared statements. Both are linear, so neither can be left open.
+namespace sqlite
+
+/// SQLite's C library, through `shim.c`. A function that reaches it says so in its `needs`.
+pub extern service Native {
+    priv fn open(path: [u8], mut db: u64) -> i32 = "ctxctl_sqlite_open"
+    priv fn close(db: u64) -> i32 = "ctxctl_sqlite_close"
+    priv fn busy_timeout(db: u64, ms: i32) -> i32 = "ctxctl_sqlite_busy_timeout"
+    priv fn prepare(db: u64, sql: [u8], mut stmt: u64) -> i32 = "ctxctl_sqlite_prepare"
+    priv fn run_script(db: u64, sql: [u8]) -> i32 = "ctxctl_sqlite_run_script"
+    priv fn bind_null(stmt: u64, index: i32) -> i32 = "ctxctl_sqlite_bind_null"
+    priv fn bind_i64(stmt: u64, index: i32, value: i64) -> i32 = "ctxctl_sqlite_bind_i64"
+    priv fn bind_text(stmt: u64, index: i32, text: [u8]) -> i32 = "ctxctl_sqlite_bind_text"
+    priv fn step(stmt: u64) -> i32 = "ctxctl_sqlite_step"
+    priv fn reset(stmt: u64) -> i32 = "ctxctl_sqlite_reset"
+    priv fn finalize(stmt: u64) -> i32 = "ctxctl_sqlite_finalize"
+    priv fn column_type(stmt: u64, column: i32) -> i32 = "ctxctl_sqlite_column_type"
+    priv fn column_i64(stmt: u64, column: i32) -> i64 = "ctxctl_sqlite_column_i64"
+    priv fn column_len(stmt: u64, column: i32) -> u64 = "ctxctl_sqlite_column_len"
+    priv fn column_text(stmt: u64, column: i32, mut out: [u8]) = "ctxctl_sqlite_column_text"
+    priv fn error(db: u64, mut out: [u8]) -> u64 = "ctxctl_sqlite_error"
+    priv fn statement_error(stmt: u64, mut out: [u8]) -> u64 = "ctxctl_sqlite_statement_error"
+    priv fn describe(code: i32, mut out: [u8]) -> u64 = "ctxctl_sqlite_describe"
+}
+
+@derive(Eq, Show)
+pub enum Error {
+    /// Another connection kept its lock for longer than the busy timeout.
+    Busy,
+    Failed { code: i32, message: str },
+    /// A column holds something else than what was asked for, or a number doesn't fit.
+    Mismatch,
+}
+
+priv const OK: i32 = 0
+priv const BUSY: i32 = 5
+priv const ROW: i32 = 100
+priv const DONE: i32 = 101
+priv const MAX_MESSAGE_BYTES: u64 = 512
+
+/// The low byte says what went wrong, and the rest says more about it.
+priv fn is_busy(code: i32) -> bool { code & 255 == BUSY }
+
+priv fn message(bytes: Vec<u8>, len: u64) -> str { std.text.from_utf8_lossy(bytes[..len]) }
+
+pub linear struct Connection { priv db: u64 }
+
+/// Opens a file. A new one is made so that only its owner can read it.
+pub fn Connection.open(path: str) -> Connection needs { Native } fails { Error } {
+    let db: u64 = 0
+    let code = Native.open(path, mut db)
+    if code != OK {
+        if is_busy(code) { fail .Busy }
+        let text = Vec.filled<u8>(MAX_MESSAGE_BYTES, 0)
+        let len = Native.describe(code, mut text)
+        fail .Failed { code, message: message(text, len) }
+    }
+    Connection { db }
+}
+
+/// A transaction that is still open is rolled back.
+pub fn Connection.close(move conn: Connection) needs { Native } {
+    let Connection { db } = move conn
+    let _ = Native.close(db)
+}
+
+priv fn Connection.check(conn: Connection, code: i32) needs { Native } fails { Error } {
+    if code == OK { return }
+    if is_busy(code) { fail .Busy }
+    let text = Vec.filled<u8>(MAX_MESSAGE_BYTES, 0)
+    let len = Native.error(conn.db, mut text)
+    fail .Failed { code, message: message(text, len) }
+}
+
+/// How long a statement waits for a lock that another connection holds.
+pub fn Connection.set_busy_timeout(conn: Connection, ms: i32) needs { Native } fails { Error } {
+    conn.check(Native.busy_timeout(conn.db, ms))?
+}
+
+/// Runs statements that take no parameters, and drops the rows they return.
+pub fn Connection.run_script(conn: Connection, sql: str) needs { Native } fails { Error } {
+    conn.check(Native.run_script(conn.db, sql))?
+}
+
+pub fn Connection.prepare(conn: Connection, sql: str) -> Statement needs { Native } fails { Error } {
+    let stmt: u64 = 0
+    conn.check(Native.prepare(conn.db, sql, mut stmt))?
+    Statement { stmt }
+}
+
+/// Must be finalized before its connection closes.
+pub linear struct Statement { priv stmt: u64 }
+
+pub fn Statement.finalize(move s: Statement) needs { Native } {
+    let Statement { stmt } = move s
+    // It repeats the last step's error, which that step returned.
+    let _ = Native.finalize(stmt)
+}
+
+priv fn Statement.check(s: Statement, code: i32) needs { Native } fails { Error } {
+    if code == OK || code == ROW || code == DONE { return }
+    if is_busy(code) { fail .Busy }
+    let text = Vec.filled<u8>(MAX_MESSAGE_BYTES, 0)
+    let len = Native.statement_error(s.stmt, mut text)
+    fail .Failed { code, message: message(text, len) }
+}
+
+/// Sets the parameter `?index`, which counts from 1. It keeps its value when the statement runs again.
+pub fn Statement.bind_i64(mut s: Statement, index: i32, value: i64) needs { Native } fails { Error } {
+    s.check(Native.bind_i64(s.stmt, index, value))?
+}
+
+pub fn Statement.bind_u64(mut s: Statement, index: i32, value: u64) needs { Native } fails { Error } {
+    if value > std.i64.MAX.to_u64() { fail .Mismatch }
+    s.bind_i64(index, value.to_i64())?
+}
+
+pub fn Statement.bind_text(mut s: Statement, index: i32, value: str) needs { Native } fails { Error } {
+    s.check(Native.bind_text(s.stmt, index, value))?
+}
+
+pub fn Statement.bind_null(mut s: Statement, index: i32) needs { Native } fails { Error } {
+    s.check(Native.bind_null(s.stmt, index))?
+}
+
+/// Goes to the next row, and returns whether there is one.
+pub fn Statement.step(mut s: Statement) -> bool needs { Native } fails { Error } {
+    let code = Native.step(s.stmt)
+    s.check(code)?
+    code == ROW
+}
+
+/// Runs a statement that returns no rows, and makes it ready to run again.
+pub fn Statement.run(mut s: Statement) needs { Native } fails { Error } {
+    let _ = s.step()?
+    s.reset()
+}
+
+/// Makes it ready to run again.
+pub fn Statement.reset(mut s: Statement) needs { Native } {
+    // It repeats the last step's error, which that step returned.
+    let _ = Native.reset(s.stmt)
+}
+
+priv const INTEGER: i32 = 1
+priv const TEXT: i32 = 3
+priv const NULL: i32 = 5
+
+/// Whether the current row has NULL in a column. They count from 0.
+pub fn Statement.is_null(s: Statement, column: i32) -> bool needs { Native } {
+    Native.column_type(s.stmt, column) == NULL
+}
+
+pub fn Statement.i64(s: Statement, column: i32) -> i64 needs { Native } fails { Error } {
+    if Native.column_type(s.stmt, column) != INTEGER { fail .Mismatch }
+    Native.column_i64(s.stmt, column)
+}
+
+pub fn Statement.u64(s: Statement, column: i32) -> u64 needs { Native } fails { Error } {
+    let value = s.i64(column)?
+    if value < 0 { fail .Mismatch }
+    value.to_u64()
+}
+
+pub fn Statement.text(s: Statement, column: i32) -> str needs { Native } fails { Error } {
+    if Native.column_type(s.stmt, column) != TEXT { fail .Mismatch }
+    let bytes: Vec<u8> = Vec.filled(Native.column_len(s.stmt, column), 0)
+    Native.column_text(s.stmt, column, mut bytes)
+    bytes.into_str() catch { std.Malformed { .. } => fail .Mismatch }
+}

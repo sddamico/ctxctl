@@ -1,0 +1,60 @@
+/// A session of Claude Code in a directory of its own, for the tests.
+namespace store
+
+priv linear struct TestSession {
+    dir: std.r#test.TempDir,
+    store: ArchiveStore,
+    key: domain.SessionKey,
+    transcript_path: str,
+}
+
+priv fn test_session(
+    rows: str,
+) -> TestSession needs { Storage, std.sys.Env } fails { std.sys.IoError, sqlite.Error } {
+    let dir = std.r#test.TempDir.with_prefix("ctxctl-store")?
+    errdefer dir.close_quiet()
+    let transcript_path = dir.join("transcript.jsonl")?
+    std.sys.write_text(transcript_path, rows)?
+    let store = ArchiveStore.open(dir.join("state")?)?
+    TestSession { dir, store, key: .Claude { session_id: "session", agent_id: .None }, transcript_path }
+}
+
+priv fn close_session(move s: TestSession) needs { std.sys.Fs } {
+    let TestSession { dir, .. } = move s
+    dir.close_quiet()
+}
+
+/// Writes other rows into the same file, as a harness does. `std.sys.write_text` makes a new one.
+priv fn write_rows(s: TestSession, rows: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(s.transcript_path, .Truncate)?
+    defer std.sys.close_quiet(move file)
+    std.sys.Fs.write_all(file, rows)?
+}
+
+priv fn ingest(
+    s: TestSession,
+) -> IngestOutcome needs { Storage } fails { TranscriptNotFound, std.sys.IoError, sqlite.Error } {
+    s.store.ingest_session(s.key, s.transcript_path)?
+}
+
+priv fn search_at(
+    s: TestSession,
+    query: domain.SearchQuery,
+    cutoff: domain.ReadCutoff,
+) -> domain.SearchResults needs { Storage } fails { domain.SearchError, std.sys.IoError, sqlite.Error, std.NotFound } {
+    let .Some(archive) = s.store.archive_at(s.key, cutoff)? else { fail std.NotFound {} }
+    defer archive.close()
+    archive.search(query)?
+}
+
+priv fn literal(query: str) -> domain.SearchQuery { domain.SearchQuery { query: query.clone(), mode: .Literal, limit: 10 } }
+
+priv fn words(query: str) -> domain.SearchQuery { domain.SearchQuery { query: query.clone(), mode: .Fts, limit: 10 } }
+
+priv fn prompt_row(text: str) -> str {
+    "{\"type\":\"user\",\"origin\":{\"kind\":\"human\"},\"message\":{\"role\":\"user\",\"content\":${std.json.encode(text)}}}\n"
+}
+
+priv fn reply_row(text: str) -> str {
+    "{\"type\":\"assistant\",\"message\":{\"id\":\"m\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}]}}\n"
+}

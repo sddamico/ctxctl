@@ -37,6 +37,9 @@ pub fn RedactedText.as_str(t: RedactedText) -> view str { t.text }
 
 pub fn RedactedText.into_str(move t: RedactedText) -> str { t.text }
 
+/// Finds the places that match in either case. A byte offset in it is one in the text too.
+pub fn RedactedText.to_ascii_lower(t: RedactedText) -> str { std.text.ascii_lower_str(t.text) }
+
 pub fn RedactedText.char_len(t: RedactedText) -> u64 { t.text.char_count() }
 
 /// Up to `max_chars` characters from `char_offset` on, and the offset after them if the text goes on there.
@@ -60,6 +63,8 @@ pub fn RedactedText.on_one_line(t: RedactedText) -> RedactedText {
 }
 
 pub fn RedactedName.as_str(n: RedactedName) -> view str { n.text }
+
+pub fn RedactedName.into_str(move n: RedactedName) -> str { n.text }
 
 /// The first `max_chars` characters, with a `…` for the rest.
 pub fn RedactedName.shortened(move n: RedactedName, max_chars: u64) -> RedactedName {

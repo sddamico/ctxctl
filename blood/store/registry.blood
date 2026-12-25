@@ -1,0 +1,127 @@
+/// `registry.db`: which sessions there are, and which transcript each one's archive reads.
+namespace store
+
+/// What brings `registry.db` from each `user_version` to the next, the first from 0, which is a new file
+/// or one that 0.1.14 made. A step may only add to it: after an upgrade, open sessions still use the
+/// file with the old code. Never change a step that was released.
+priv const MIGRATIONS: [str; 2] = [
+    """
+    CREATE TABLE IF NOT EXISTS sessions (
+        canonical_id TEXT PRIMARY KEY,
+        harness TEXT NOT NULL,
+        session_key_json TEXT NOT NULL,
+        db_file TEXT NOT NULL,
+        transcript_path TEXT NOT NULL,
+        started_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        last_meter_turn INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS call_bindings (
+        tool_use_id TEXT PRIMARY KEY,
+        canonical_id TEXT NOT NULL,
+        session_key_json TEXT NOT NULL,
+        transcript_path TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS workspace_snapshots (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        canonical_id TEXT NOT NULL,
+        captured_at INTEGER NOT NULL,
+        snapshot_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_ws_session_time
+        ON workspace_snapshots(canonical_id, captured_at DESC);
+    """,
+    """
+    ALTER TABLE sessions ADD COLUMN reported_window_json TEXT;
+    ALTER TABLE call_bindings ADD COLUMN reported_window_json TEXT;
+    """,
+]
+
+priv fn migrate_registry(store: ArchiveStore) needs { Storage } fails { sqlite.Error } {
+    let conn = open_connection(store.registry_path)?
+    defer conn.close()
+    if registry_version(conn)? >= MIGRATIONS.len() { return }
+    begin_write(conn)?
+    // Another process can have migrated it while this one waited for the lock.
+    let migrated = registry_version(conn)?
+    if migrated < MIGRATIONS.len() {
+        for step in MIGRATIONS[migrated..] { conn.run_script(step)? }
+        conn.run_script("PRAGMA user_version = ${MIGRATIONS.len()}")?
+    }
+    commit(conn)?
+}
+
+priv fn registry_version(conn: sqlite.Connection) -> u64 needs { sqlite.Native } fails { sqlite.Error } {
+    let version = conn.prepare("PRAGMA user_version")?
+    defer version.finalize()
+    let _ = version.step()?
+    version.u64(0)?
+}
+
+/// Records which transcript the session's archive now reads. A new or rebuilt archive counts its turns
+/// again from the start.
+priv fn register_archive(
+    store: ArchiveStore,
+    key: domain.SessionKey,
+    transcript_path: str,
+    from_the_start: bool,
+) needs { Storage } fails { sqlite.Error } {
+    let conn = open_connection(store.registry_path)?
+    defer conn.close()
+    begin_write(conn)?
+    register_session(conn, key, transcript_path)?
+    let update = conn.prepare(
+        """
+        UPDATE sessions SET transcript_path = ?2, last_meter_turn = iif(?3, 0, last_meter_turn)
+        WHERE canonical_id = ?1
+        """
+    )?
+    defer update.finalize()
+    update.bind_text(1, key.canonical_id())?
+    update.bind_text(2, transcript_path)?
+    update.bind_i64(3, if from_the_start { 1 } else { 0 })?
+    update.run()?
+    commit(conn)?
+}
+
+/// Every row about a session comes with this one, which `purge` and `ctxctl inspect` find it by. It
+/// leaves a known session's transcript alone, because the archive's offsets are into that file.
+priv fn register_session(
+    conn: sqlite.Connection,
+    key: domain.SessionKey,
+    transcript_path: str,
+) needs { std.sys.Clock, sqlite.Native } fails { sqlite.Error } {
+    let canonical_id = key.canonical_id()
+    let insert = conn.prepare(
+        """
+        INSERT INTO sessions (canonical_id, harness, session_key_json, db_file, transcript_path, started_at, last_seen_at)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+        ON CONFLICT(canonical_id) DO UPDATE SET last_seen_at = excluded.last_seen_at
+        """
+    )?
+    defer insert.finalize()
+    insert.bind_text(1, canonical_id)?
+    insert.bind_text(2, key.harness().as_str())?
+    insert.bind_text(3, std.json.encode(key))?
+    // Only 0.1.14 and earlier read `db_file`. Their archive has another name than this build's.
+    insert.bind_text(4, "${session_prefix(canonical_id)}.db")?
+    insert.bind_text(5, transcript_path)?
+    insert.bind_i64(6, std.sys.Clock.wall().ns / 1_000_000_000)?
+    insert.run()?
+}
+
+/// The transcript that the session's archive was made from. `.None` for a session that was never
+/// registered.
+priv fn transcript_of(
+    store: ArchiveStore,
+    key: domain.SessionKey,
+) -> Option<str> needs { Storage } fails { sqlite.Error } {
+    let conn = open_connection(store.registry_path)?
+    defer conn.close()
+    let query = conn.prepare("SELECT transcript_path FROM sessions WHERE canonical_id = ?1")?
+    defer query.finalize()
+    query.bind_text(1, key.canonical_id())?
+    if !query.step()? { return .None }
+    .Some(query.text(0)?)
+}

@@ -1,0 +1,24 @@
+/// SQLite's own C source, and the few of its functions that ctxctl needs.
+Package {
+    name: "sqlite"
+    caps: []
+    test_caps: [.Env, .Fs]
+    ffi: Ffi {
+        symbols: ["ctxctl_sqlite_*"]
+        common: Link {
+            c_sources: ["vendor/sqlite3.c", "shim.c"]
+            include_dirs: ["vendor"]
+            c_flags: [
+                "-O2"
+                "-DSQLITE_ENABLE_FTS5"
+                "-DSQLITE_ENABLE_API_ARMOR"
+                "-DSQLITE_OMIT_LOAD_EXTENSION"
+                "-DSQLITE_DQS=0"
+                "-DSQLITE_DEFAULT_MEMSTATUS=0"
+                "-DSQLITE_THREADSAFE=2"
+                "-DSQLITE_DEFAULT_FILE_PERMISSIONS=0600"
+                "-DHAVE_USLEEP=1"
+            ]
+        }
+    }
+}

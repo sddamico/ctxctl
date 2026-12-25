@@ -1,0 +1,126 @@
+/// What an archive holds: searches of its events.
+namespace store
+
+priv struct Candidate {
+    seq: domain.EventSeq,
+    source_offset: u64,
+    source_len: u64,
+    provenance: domain.Provenance,
+    tool_name: Option<str>,
+    redacted_char_len: u64,
+}
+
+/// How many more matches the index is asked for than there may be hits, because some are left out.
+priv const CANDIDATES_PER_HIT: u64 = 4
+
+/// The best matches first.
+pub fn SessionArchive.search(
+    archive: SessionArchive,
+    query: domain.SearchQuery,
+) -> domain.SearchResults needs { std.sys.Fs, sqlite.Native } fails { domain.SearchError, sqlite.Error } {
+    let results = domain.SearchResults {}
+    let (index, order, matching) = match query.mode {
+        .Fts => ("events_fts", "bm25(events_fts)", words_of(query.query)),
+        .Literal => {
+            if query.query.char_count() < domain.LITERAL_MIN_CHARS { fail .LiteralQueryTooShort }
+            ("events_trigram", "seq DESC", quoted(query.query))
+        }
+    }
+    if matching.is_empty() { return results }
+    // `CROSS JOIN` makes SQLite search the index first. The index has no view that ends at the cutoff, but
+    // `events` is one.
+    let candidates = archive.conn.prepare(
+        """
+        SELECT seq, source_offset, source_len, provenance, tool_name, redacted_char_len
+        FROM $index CROSS JOIN events ON seq = $index.rowid
+        WHERE $index MATCH ?1 ORDER BY $order LIMIT ?2
+        """
+    )?
+    defer candidates.finalize()
+    candidates.bind_text(1, matching)?
+    let most = std.num.max(query.limit, 1).saturating_mul(CANDIDATES_PER_HIT)
+    candidates.bind_u64(2, std.num.min(most, std.i64.MAX.to_u64()))?
+
+    while results.hits.len() < query.limit && candidates.step()? {
+        let candidate = Candidate.read(candidates)?
+        if query.provenance is .Some(allowed) && !allowed.contains(candidate.provenance) { continue }
+        let text = read_redacted(archive, candidate.seq, candidate.source_offset, candidate.source_len) catch {
+            domain.ReadError.Unreadable { .. } => {
+                results.unreadable += 1
+                continue
+            }
+        }
+        if hit(move candidate, text, query) is .Some(found) { results.hits.push(found) }
+    }
+    results
+}
+
+/// `.None` if the text doesn't hold a literal query, because the trigram index finds more than it should.
+priv fn hit(
+    move candidate: Candidate,
+    text: domain.RedactedText,
+    query: domain.SearchQuery,
+) -> Option<domain.SearchHit> {
+    let lowered = text.to_ascii_lower()
+    if query.mode == .Literal && !lowered.contains(std.text.ascii_lower_str(query.query)) { return .None }
+    .Some(domain.SearchHit {
+        event_seq: candidate.seq,
+        provenance: candidate.provenance,
+        tool_name: candidate.tool_name.map { move name => domain.redact_name(name) },
+        snippet: snippet(text, lowered, query.query),
+        redacted_char_len: candidate.redacted_char_len,
+    })
+}
+
+priv fn Candidate.read(row: sqlite.Statement) -> Candidate needs { sqlite.Native } fails { sqlite.Error } {
+    let .Some(provenance) = domain.Provenance.from_name(row.text(3)?) else { fail .Mismatch }
+    Candidate {
+        seq: domain.EventSeq { number: row.u64(0)? },
+        source_offset: row.u64(1)?,
+        source_len: row.u64(2)?,
+        provenance,
+        tool_name: optional_text(row, 4)?,
+        redacted_char_len: row.u64(5)?,
+    }
+}
+
+/// A phrase in FTS5's query syntax.
+priv fn quoted(text: str) -> str { "\"${text.replace("\"", "\"\"")}\"" }
+
+/// The query's words, all of which an event must have. It is empty if there are none.
+priv fn words_of(query: str) -> str {
+    let words = ""
+    let start: u64 = 0
+    while start < query.len() {
+        let end = start
+        while end < query.len() {
+            let decoded = std.text.decode_char(query, end)
+            if !std.text.is_alphanumeric(decoded.c) && query.byte(end) != '_' { break }
+            end += decoded.len
+        }
+        if end == start {
+            start += std.text.decode_char(query, start).len
+            continue
+        }
+        if !words.is_empty() { words.push(" ") }
+        words.push(quoted(query[start..end]))
+        start = end
+    }
+    words
+}
+
+/// The part of an event around its first match of the whole query, or else of one of its words. It stays
+/// short however long the query is. `lowered` is the text in lower case.
+priv fn snippet(text: domain.RedactedText, lowered: str, query: str) -> domain.RedactedText {
+    let at = (try lowered.find(std.text.ascii_lower_str(query))).ok() ?? first_word_in(lowered, query) ?? 0
+    let center = lowered[..at].char_count()
+    let shown = std.num.min(query.char_count(), domain.SNIPPET_RADIUS_CHARS)
+    text.excerpt(center.saturating_sub(domain.SNIPPET_RADIUS_CHARS), center + shown + domain.SNIPPET_RADIUS_CHARS)
+}
+
+priv fn first_word_in(lowered: str, query: str) -> Option<u64> {
+    for word in std.text.split_whitespace(query) {
+        if (try lowered.find(std.text.ascii_lower_str(word))) is .Ok(at) { return .Some(at) }
+    }
+    .None
+}

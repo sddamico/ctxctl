@@ -1,0 +1,412 @@
+/// Indexes a transcript's new rows into its session's archive.
+namespace store
+
+/// How many types of unrecognized row an archive lists. With the length of each, it bounds what a
+/// transcript can add to an answer.
+priv const MAX_UNRECOGNIZED_KINDS: u64 = 16
+priv const MAX_KIND_CHARS: u64 = 64
+
+/// How much of a transcript one transaction indexes, which takes well under a second. A harness stops a
+/// hook after a few seconds, and what is committed by then is what the next hook doesn't have to do again.
+priv const CHUNK_BYTES: u64 = 16 * 1024 * 1024
+
+/// The shortest text that the trigram index can hold.
+priv const TRIGRAM_CHARS: u64 = 3
+
+@derive(Copy, Eq, Show)
+pub struct IngestOutcome {
+    pub rebuilt: Option<RebuildReason>,
+    /// The harness was still writing the last row, which the next ingest reads.
+    pub tail_incomplete: bool,
+    pub indexed_through: Option<domain.EventSeq>,
+    pub new_events: u64,
+}
+
+/// The session has no transcript at the path that its harness gave.
+@derive(Eq, Show)
+pub struct TranscriptNotFound { pub session: str }
+
+/// Indexes the rows that the transcript has gained since the last ingest.
+pub fn ArchiveStore.ingest_session(
+    store: ArchiveStore,
+    key: domain.SessionKey,
+    transcript_path: str,
+) -> IngestOutcome needs { Storage } fails { TranscriptNotFound, std.sys.IoError, sqlite.Error } {
+    ingest_in_chunks(store, key, transcript_path, CHUNK_BYTES)?
+}
+
+priv fn ingest_in_chunks(
+    store: ArchiveStore,
+    key: domain.SessionKey,
+    transcript_path: str,
+    chunk_bytes: u64,
+) -> IngestOutcome needs { Storage } fails { TranscriptNotFound, std.sys.IoError, sqlite.Error } {
+    let file = std.sys.Fs.open(transcript_path, .Read) catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail TranscriptNotFound { session: key.canonical_id() }
+        e => fail e
+    }
+    defer std.sys.close_quiet(move file)
+    let conn = open_connection(archive_path(store, key))?
+    defer conn.close()
+    let parser = transcript.Parser.new(key.harness())
+    let rebuilt: Option<RebuildReason> = .None
+    let new_events: u64 = 0
+    loop {
+        let chunk = store.ingest_chunk(conn, file, mut parser, key, transcript_path, chunk_bytes)?
+        if rebuilt is .None { rebuilt = chunk.outcome.rebuilt }
+        new_events += chunk.outcome.new_events
+        if chunk.reached_the_end { return IngestOutcome { rebuilt, new_events, ..chunk.outcome } }
+    }
+}
+
+@derive(Copy)
+priv struct Chunk { outcome: IngestOutcome, reached_the_end: bool }
+
+/// Indexes the next rows, up to the one that reaches `chunk_bytes`, and commits them with the place where
+/// they end.
+priv fn ArchiveStore.ingest_chunk(
+    store: ArchiveStore,
+    conn: sqlite.Connection,
+    file: std.os.Fd,
+    mut parser: transcript.Parser,
+    key: domain.SessionKey,
+    transcript_path: str,
+    chunk_bytes: u64,
+) -> Chunk needs { Storage } fails { std.sys.IoError, sqlite.Error } {
+    // Lock before reading the checkpoint or the transcript's length: an ingest that waits here must
+    // continue from what the one before it wrote.
+    begin_write(conn)?
+    conn.run_script(CREATE_ARCHIVE)?
+    let stat = std.sys.Fs.stat_fd(file)?
+    let stored = load_checkpoint(conn)?
+    let is_new = stored is .None
+    let rebuilt: Option<RebuildReason> = .None
+    let start: u64 = 0
+    let last_seq: u64 = 0
+    if stored is .Some(checkpoint) {
+        rebuilt = outdated_by(checkpoint, file, stat, transcript_path)?
+        if rebuilt is .None {
+            start = checkpoint.byte_offset
+            last_seq = checkpoint.last_seq
+        } else {
+            conn.run_script(ERASE_ARCHIVE)?
+            conn.run_script(CREATE_ARCHIVE)?
+        }
+    }
+
+    let writer = Writer.open(conn, last_seq)?
+    defer writer.close()
+    let rows = Rows { file_at: start }
+    let end = start
+    let ended_with: Option<NextRow> = .None
+    while end - start < chunk_bytes {
+        let row = next_row(mut rows, file)?
+        let .Row { start: row_start, end: row_end } = row else {
+            ended_with = .Some(row)
+            break
+        }
+        writer.index(mut parser, rows.buffer.view_of()[row_start..row_end], end)?
+        end += row_end - row_start + 1
+    }
+
+    let checkpoint = Checkpoint {
+        transcript_path: transcript_path.clone(),
+        device: stat.dev,
+        inode: stat.inode,
+        byte_offset: end,
+        pre_offset_hash: hash_before(file, end)?,
+        last_seq: writer.last_seq,
+    }
+    save_checkpoint(checkpoint, conn)?
+    // Before the archive commits: if this fails, the archive must stay as it was, or the meter would
+    // measure a rebuilt one against the old one's turns and stay silent.
+    register_archive(store, key, transcript_path, is_new || rebuilt is .Some(_))?
+    // Not on every ingest, because an older ctxctl that still runs makes its archive again.
+    if is_new && remove_older_archives(store, key)? { rebuilt = .Some(.OlderArchive) }
+    commit(conn)?
+
+    let outcome = IngestOutcome {
+        rebuilt,
+        tail_incomplete: ended_with is .Some(.Unfinished),
+        indexed_through: if writer.last_seq > 0 { .Some(domain.EventSeq { number: writer.last_seq }) } else { .None },
+        new_events: writer.last_seq - last_seq,
+    }
+    Chunk { outcome, reached_the_end: ended_with is .Some(_) }
+}
+
+/// Why a row left nothing in the archive but a count.
+@derive(Copy)
+priv enum SkipReason {
+    Unrecognized,
+    /// Of a type that came after the archive had as many as it lists.
+    OtherUnrecognized,
+    Invalid,
+}
+
+priv fn SkipReason.as_str(r: SkipReason) -> str {
+    match r {
+        .Unrecognized => "unrecognized",
+        .OtherUnrecognized => "other_unrecognized",
+        .Invalid => "invalid",
+    }
+}
+
+/// Puts rows in the archive, and holds what the next one is compared with.
+priv linear struct Writer {
+    last_seq: u64,
+    latest: LatestFacts,
+    /// The types of unrecognized row that the archive lists: the first ones to come, so a session read as
+    /// it grows lists the same ones as one read at the end.
+    listed_kinds: std.BTreeSet<str>,
+    insert_event: sqlite.Statement,
+    insert_tool_call: sqlite.Statement,
+    insert_words: sqlite.Statement,
+    insert_trigrams: sqlite.Statement,
+    confirm_tool_call: sqlite.Statement,
+    insert_model_change: sqlite.Statement,
+    insert_reply: sqlite.Statement,
+    count_skipped: sqlite.Statement,
+}
+
+priv fn Writer.open(conn: sqlite.Connection, last_seq: u64) -> Writer needs { sqlite.Native } fails { sqlite.Error } {
+    let latest = LatestFacts.load(conn)?
+    let listed_kinds = load_listed_kinds(conn)?
+    let insert_event = conn.prepare(
+        """
+        INSERT INTO events (seq, source_offset, source_len, provenance, tool_name, est_tokens, redacted_char_len,
+            is_compaction_boundary, payload_kind, effect_json)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+        """
+    )?
+    errdefer insert_event.finalize()
+    let insert_tool_call = conn.prepare("INSERT INTO tool_calls (call_id, event_seq, effect_idx) VALUES (?1, ?2, ?3)")?
+    errdefer insert_tool_call.finalize()
+    let insert_words = conn.prepare("INSERT INTO events_fts (rowid, content) VALUES (?1, ?2)")?
+    errdefer insert_words.finalize()
+    let insert_trigrams = conn.prepare("INSERT INTO events_trigram (rowid, content) VALUES (?1, ?2)")?
+    errdefer insert_trigrams.finalize()
+    // It confirms every effect of the call. A call ID that turns up again means its latest event.
+    let confirm_tool_call = conn.prepare(
+        """
+        UPDATE tool_calls SET confirmed_seq = ?2 WHERE call_id = ?1 AND confirmed_seq IS NULL
+        AND event_seq = (SELECT MAX(event_seq) FROM tool_calls WHERE call_id = ?1)
+        """
+    )?
+    errdefer confirm_tool_call.finalize()
+    let insert_model_change = conn.prepare("INSERT INTO model_changes (seq, model, context_window) VALUES (?1, ?2, ?3)")?
+    errdefer insert_model_change.finalize()
+    let insert_reply = conn.prepare("INSERT INTO replies (seq, reply_id, model, usage_json) VALUES (?1, ?2, ?3, ?4)")?
+    errdefer insert_reply.finalize()
+    let count_skipped = conn.prepare(
+        """
+        INSERT INTO skipped_rows (reason, kind, seq, row_count) VALUES (?1, ?2, ?3, 1)
+        ON CONFLICT DO UPDATE SET row_count = row_count + 1
+        """
+    )?
+    Writer {
+        last_seq, latest, listed_kinds,
+        insert_event, insert_tool_call, insert_words, insert_trigrams,
+        confirm_tool_call, insert_model_change, insert_reply, count_skipped,
+    }
+}
+
+priv fn Writer.close(move w: Writer) needs { sqlite.Native } {
+    let Writer {
+        insert_event, insert_tool_call, insert_words, insert_trigrams,
+        confirm_tool_call, insert_model_change, insert_reply, count_skipped, ..
+    } = move w
+    insert_event.finalize()
+    insert_tool_call.finalize()
+    insert_words.finalize()
+    insert_trigrams.finalize()
+    confirm_tool_call.finalize()
+    insert_model_change.finalize()
+    insert_reply.finalize()
+    count_skipped.finalize()
+}
+
+priv fn load_listed_kinds(conn: sqlite.Connection) -> std.BTreeSet<str> needs { sqlite.Native } fails { sqlite.Error } {
+    let kinds = std.BTreeSet.new<str>()
+    let query = conn.prepare("SELECT DISTINCT kind FROM skipped_rows WHERE reason = ?1")?
+    defer query.finalize()
+    query.bind_text(1, SkipReason.Unrecognized.as_str())?
+    while query.step()? { let _ = kinds.insert(query.text(0)?) }
+    kinds
+}
+
+/// `offset` is where the row starts in the transcript.
+priv fn Writer.index(
+    mut w: Writer,
+    mut parser: transcript.Parser,
+    row: [u8],
+    offset: u64,
+) needs { sqlite.Native } fails { sqlite.Error } {
+    let line = std.text.from_utf8_slice(row) catch { std.Malformed { .. } => return w.skip(.Invalid, "")? }
+    match parser.read(line) {
+        .Event { event, facts } => {
+            w.last_seq += 1
+            w.record(move facts)?
+            w.insert(move event, offset, row.len())?
+        }
+        .Facts { facts } => w.record(move facts)?,
+        .Bookkeeping => {}
+        .Unrecognized { kind } => {
+            let kind = domain.redact_name(kind).shortened(MAX_KIND_CHARS).into_str()
+            if w.lists(kind) { w.skip(.Unrecognized, kind)? } else { w.skip(.OtherUnrecognized, "")? }
+        }
+        .Invalid => w.skip(.Invalid, "")?,
+    }
+}
+
+/// Whether the archive lists this type, which it does from now on if there is room.
+priv fn Writer.lists(mut w: Writer, kind: str) -> bool {
+    if w.listed_kinds.contains(kind) { return true }
+    if w.listed_kinds.len() >= MAX_UNRECOGNIZED_KINDS { return false }
+    w.listed_kinds.insert(kind.clone())
+}
+
+priv fn Writer.skip(mut w: Writer, reason: SkipReason, kind: str) needs { sqlite.Native } fails { sqlite.Error } {
+    w.count_skipped.bind_text(1, reason.as_str())?
+    w.count_skipped.bind_text(2, kind)?
+    w.count_skipped.bind_u64(3, w.last_seq)?
+    w.count_skipped.run()?
+}
+
+priv fn Writer.insert(
+    mut w: Writer,
+    move event: transcript.ParsedEvent,
+    offset: u64,
+    len: u64,
+) needs { sqlite.Native } fails { sqlite.Error } {
+    let text = domain.redact(event.text).into_str()
+    let char_len = text.char_count()
+    let effects: Vec<domain.ToolEffect> = []
+    for parsed in event.tool_effects {
+        if parsed.call_id is .Some(call_id) {
+            w.insert_tool_call.bind_text(1, call_id)?
+            w.insert_tool_call.bind_u64(2, w.last_seq)?
+            w.insert_tool_call.bind_u64(3, effects.len())?
+            w.insert_tool_call.run()?
+        }
+        effects.push(parsed.effect.redacted())
+    }
+
+    w.insert_event.bind_u64(1, w.last_seq)?
+    w.insert_event.bind_u64(2, offset)?
+    w.insert_event.bind_u64(3, len)?
+    w.insert_event.bind_text(4, event.provenance.as_str())?
+    bind_optional_text(mut w.insert_event, 5, event.tool_name)?
+    w.insert_event.bind_u64(6, domain.estimate_tokens(char_len))?
+    w.insert_event.bind_u64(7, char_len)?
+    w.insert_event.bind_i64(8, if event.is_compaction_boundary { 1 } else { 0 })?
+    w.insert_event.bind_text(9, payload_kind(event.payload))?
+    w.insert_event.bind_text(10, std.json.encode(effects))?
+    w.insert_event.run()?
+
+    if char_len == 0 { return }
+    w.insert_words.bind_u64(1, w.last_seq)?
+    w.insert_words.bind_text(2, text)?
+    w.insert_words.run()?
+    if char_len < TRIGRAM_CHARS { return }
+    w.insert_trigrams.bind_u64(1, w.last_seq)?
+    w.insert_trigrams.bind_text(2, text)?
+    w.insert_trigrams.run()?
+}
+
+priv fn payload_kind(payload: transcript.EventPayload) -> str {
+    match payload {
+        .Text => "text",
+        .Image { .. } => "image",
+        .Truncated { .. } => "truncated",
+    }
+}
+
+priv fn bind_optional_text(
+    mut statement: sqlite.Statement,
+    index: i32,
+    value: Option<str>,
+) needs { sqlite.Native } fails { sqlite.Error } {
+    match value {
+        .Some(text) => statement.bind_text(index, text)?,
+        .None => statement.bind_null(index)?,
+    }
+}
+
+/// What the rows so far say about the model and its replies, to tell what a new row changes.
+priv struct LatestFacts {
+    model: Option<str> = .None,
+    context_window: Option<u64> = .None,
+    reply: Option<ModelReply> = .None,
+}
+
+/// A reply, with the model it came from.
+@derive(Eq)
+priv struct ModelReply { model: Option<str>, reply: domain.ReplyUsage }
+
+priv fn LatestFacts.load(conn: sqlite.Connection) -> LatestFacts needs { sqlite.Native } fails { sqlite.Error } {
+    let latest = LatestFacts {}
+    let change = conn.prepare("SELECT model, context_window FROM model_changes ORDER BY id DESC LIMIT 1")?
+    defer change.finalize()
+    if change.step()? {
+        latest.model = optional_text(change, 0)?
+        latest.context_window = if change.is_null(1) { .None } else { .Some(change.u64(1)?) }
+    }
+    let reply = conn.prepare("SELECT model, reply_id, usage_json FROM replies ORDER BY id DESC LIMIT 1")?
+    defer reply.finalize()
+    if reply.step()? {
+        let json = reply.text(2)?
+        let usage = std.json.decode<domain.UsageSnapshot>(json) catch { std.json.Bad { .. } => fail .Mismatch }
+        latest.reply = .Some(ModelReply {
+            model: optional_text(reply, 0)?,
+            reply: domain.ReplyUsage { reply_id: reply.text(1)?, usage },
+        })
+    }
+    latest
+}
+
+priv fn optional_text(
+    row: sqlite.Statement,
+    column: i32,
+) -> Option<str> needs { sqlite.Native } fails { sqlite.Error } {
+    if row.is_null(column) { .None } else { .Some(row.text(column)?) }
+}
+
+/// Stores what differs from the row before. Most rows of a reply only repeat its usage.
+priv fn Writer.record(mut w: Writer, move facts: transcript.Facts) needs { sqlite.Native } fails { sqlite.Error } {
+    let transcript.Facts { model, usage, context_window, confirmations } = move facts
+    for confirmation in confirmations {
+        match confirmation.outcome {
+            .Succeeded => {
+                w.confirm_tool_call.bind_text(1, confirmation.call_id)?
+                w.confirm_tool_call.bind_u64(2, w.last_seq)?
+                w.confirm_tool_call.run()?
+            }
+            .Failed | .Unknown => {}
+        }
+    }
+
+    let changes_model = model is .Some(_) && model != w.latest.model
+    let changes_window = context_window is .Some(_) && context_window != w.latest.context_window
+    if changes_model { w.latest.model = model }
+    if changes_window { w.latest.context_window = context_window }
+    if changes_model || changes_window {
+        w.insert_model_change.bind_u64(1, w.last_seq)?
+        bind_optional_text(mut w.insert_model_change, 2, w.latest.model)?
+        match w.latest.context_window {
+            .Some(tokens) => w.insert_model_change.bind_u64(3, tokens)?,
+            .None => w.insert_model_change.bind_null(3)?,
+        }
+        w.insert_model_change.run()?
+    }
+
+    let .Some(reply) = usage else { return }
+    let reply: Option<ModelReply> = .Some(ModelReply { model: w.latest.model.clone(), reply })
+    if reply == w.latest.reply { return }
+    w.latest.reply = reply
+    let .Some(latest) = w.latest.reply else { return }
+    w.insert_reply.bind_u64(1, w.last_seq)?
+    w.insert_reply.bind_text(2, latest.reply.reply_id)?
+    bind_optional_text(mut w.insert_reply, 3, latest.model)?
+    w.insert_reply.bind_text(4, std.json.encode(latest.reply.usage))?
+    w.insert_reply.run()?
+}

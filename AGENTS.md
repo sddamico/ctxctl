@@ -14,9 +14,9 @@ ctxctl-domain       Pure types, Provenance, ArtifactTrail fold, redaction,
        │
   ┌────┴────────────────┐
 ctxctl-transcript   ctxctl-store
-(pure harness       (registry.db + a file per session, SourceReader -> RedactedText,
+(pure harness       (registry.db + a file per session, transcript -> RedactedText,
  JSONL parsers ->    contentless word+trigram FTS5, IngestOutcome, ReadCutoff)
- SourceEvent +
+ ParsedEvent +
  ToolEffect)
   ▲    ▲
   └──┬─┘
@@ -83,7 +83,7 @@ Review has to catch the rest: a rule in a handler, a handler that binds its sess
 - **Keep hook output under 10,000 bytes**: past that, Claude Code and Codex save it to a file and show the agent only a preview. `PolicyLimits::post_compact_max_bytes` covers the whole post-compaction message
 - **MCP tools stay read-only**: keep their `readOnlyHint` annotations, or Codex asks for approval on every call
 
-What fails when a rule is broken:
+What fails when a rule is broken (`the_checks_that_the_guide_names_exist` fails if one of these tests is gone):
 
 | Rule | Check |
 |---|---|
@@ -172,9 +172,9 @@ Schemas and `_meta` keys come from live captures in [docs/phase0-verification.md
 
 ## Property tests
 
-`tests/properties.rs` in `ctxctl-domain` and `ctxctl-store` use `proptest` to check rules that hold for any input: a planted secret never gets out, a session read as it grows matches one read at the end, a reply counts once, and pages join up to the whole event.
+`tests/properties.rs` in `ctxctl-domain`, `ctxctl-transcript` and `ctxctl-store`, and the tests in `ctxctl`'s `mcp`, use `proptest` to check rules that hold for any input: a planted secret never gets out, a session read as it grows matches one read at the end, a reply counts once, a command that only quotes text names no file, and pages join up to the whole event.
 
-- When a secret can be written a new way, add it to `tests/support/planted_secret.rs`. Both crates use it
+- When a secret can be written a new way, add it to `tests/support/planted_secret.rs`. `ctxctl-domain` and `ctxctl-store` both use it
 - Turn a failure's shrunk input into a plain example test with the fix, and commit the `.proptest-regressions` file it leaves
 - After changing the redactor, search harder: `PROPTEST_CASES` doesn't override a test's own `cases`, so raise that number for one release-mode run
 
@@ -184,6 +184,7 @@ Schemas and `_meta` keys come from live captures in [docs/phase0-verification.md
 - Open every archive that a replay reads with `ReadCutoff::At(t_cut)`, so it can't read its own future
 - A window is only for the build that made it, because another parser numbers events differently and moves its cutoff. `replay run` refuses a window with other versions, or with none, and a `ctxctl` that isn't the eval's own build. Run `replay extract` again after a version changes. Two builds with the same versions look the same, so also extract again after changing how a window or the post-compaction message is made
 - Never count missing data as zero: a probe without a readable answer is `Failed`, a mean with no scores and a cost that nobody reported are `None`, and a gate that needs one of them is `Inconclusive`
+- Read what `replay extract` prints before a run. It counts the compactions and the repeated questions that it left out, and names the sessions that share events, whose scores aren't independent
 - Give intervals from the session-cluster bootstrap, and state the sample size when it's small
 - A coding benchmark only tests recall if its sessions compact. Check the compaction count before drawing a conclusion
 - The corpus and raw results contain private transcripts. They stay in `$XDG_STATE_HOME/ctxctl/eval-corpus/`, never in git

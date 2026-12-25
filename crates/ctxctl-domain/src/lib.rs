@@ -132,7 +132,7 @@ impl FromStr for SessionKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct EventSeq(pub u64);
 
-/// Authoritative provenance of a SourceEvent.
+/// Where an event came from.
 /// Only an explicit human origin becomes `Human`, and only `Human` is quoted as a user instruction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -144,13 +144,12 @@ pub enum Provenance {
     Reminder,
     HookInjected,
     CompactSummary,
-    Checkpoint,
     Peer,
     Unattributed,
 }
 
 impl Provenance {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 9] = [
         Self::Human,
         Self::Assistant,
         Self::ToolResult,
@@ -158,7 +157,6 @@ impl Provenance {
         Self::Reminder,
         Self::HookInjected,
         Self::CompactSummary,
-        Self::Checkpoint,
         Self::Peer,
         Self::Unattributed,
     ];
@@ -172,14 +170,23 @@ impl Provenance {
             Provenance::Reminder => "reminder",
             Provenance::HookInjected => "hook_injected",
             Provenance::CompactSummary => "compact_summary",
-            Provenance::Checkpoint => "checkpoint",
             Provenance::Peer => "peer",
             Provenance::Unattributed => "unattributed",
         }
     }
+}
 
-    pub fn parse(s: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|provenance| provenance.as_str() == s)
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("unknown provenance `{0}`")]
+pub struct UnknownProvenance(String);
+
+impl FromStr for Provenance {
+    type Err = UnknownProvenance;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        let mut all = Self::ALL.into_iter();
+        all.find(|provenance| provenance.as_str() == name)
+            .ok_or_else(|| UnknownProvenance(name.into()))
     }
 }
 
@@ -706,7 +713,7 @@ mod tests {
             assert_eq!(harness.as_str().parse(), Ok(harness));
         }
         for provenance in Provenance::ALL {
-            assert_eq!(Provenance::parse(provenance.as_str()), Some(provenance));
+            assert_eq!(provenance.as_str().parse(), Ok(provenance));
         }
     }
 }

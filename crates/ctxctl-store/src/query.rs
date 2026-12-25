@@ -8,7 +8,8 @@ use ctxctl_domain::{
     ReplyUsage, SearchError, SearchHit, SearchMode, SearchQuery, SearchResults, SessionUsage, SkippedRows, ToolEffect,
     UnrecognizedRows,
 };
-use rusqlite::{OptionalExtension, params};
+use rusqlite::types::Type;
+use rusqlite::{OptionalExtension, Row, params};
 
 use crate::StoreError;
 use crate::ingest::SkipReason;
@@ -70,7 +71,7 @@ impl SessionArchive {
                 r.get::<_, u64>(0)?,
                 r.get::<_, u64>(1)?,
                 r.get::<_, u64>(2)?,
-                r.get::<_, String>(3)?,
+                provenance(r, 3)?,
                 r.get::<_, Option<String>>(4)?,
                 r.get::<_, usize>(5)?,
             ))
@@ -81,10 +82,9 @@ impl SessionArchive {
             if results.hits.len() >= query.limit {
                 break;
             }
-            let (seq, off, len, prov_s, tool_name, char_len) = candidate?;
-            let prov = Provenance::parse(&prov_s).unwrap_or(Provenance::Unattributed);
+            let (seq, off, len, provenance, tool_name, char_len) = candidate?;
             if let Some(allowed) = &query.provenance
-                && !allowed.contains(&prov)
+                && !allowed.contains(&provenance)
             {
                 continue;
             }
@@ -99,7 +99,7 @@ impl SessionArchive {
             let snippet = extract_snippet(&redacted, &query.query, limits.snippet_radius_chars);
             results.hits.push(SearchHit {
                 event_seq: EventSeq(seq),
-                provenance: prov,
+                provenance,
                 tool_name: redact_name(tool_name),
                 snippet,
                 redacted_char_len: char_len,
@@ -118,7 +118,7 @@ impl SessionArchive {
                     Ok((
                         r.get::<_, u64>(0)?,
                         r.get::<_, u64>(1)?,
-                        r.get::<_, String>(2)?,
+                        provenance(r, 2)?,
                         r.get::<_, Option<String>>(3)?,
                     ))
                 },
@@ -130,8 +130,7 @@ impl SessionArchive {
             Some(c) => ReadCursor::decode(c, REDACTOR_VERSION)?.char_offset,
             None => 0,
         };
-        let (off, len, prov_s, tool_name) = row;
-        let provenance = Provenance::parse(&prov_s).unwrap_or(Provenance::Unattributed);
+        let (off, len, provenance, tool_name) = row;
         let (redacted, kind) = read_redacted_event(&self.record, seq, off, len)?;
         if char_offset > 0 && char_offset >= redacted.char_len() {
             return Err(ReadError::InvalidCursor.into());
@@ -225,20 +224,20 @@ impl SessionArchive {
                 r.get::<_, u64>(0)?,
                 r.get::<_, u64>(1)?,
                 r.get::<_, u64>(2)?,
-                r.get::<_, String>(3)?,
+                provenance(r, 3)?,
                 r.get::<_, Option<String>>(4)?,
                 r.get::<_, u64>(5)?,
             ))
         })?;
         rows.map(|row| {
-            let (seq, off, len, prov_s, tool_name, est_tokens) = row?;
+            let (seq, off, len, provenance, tool_name, est_tokens) = row?;
             let preview = match read_redacted_event(&self.record, EventSeq(seq), off, len) {
                 Ok((text, _)) => EventPreview::Text(text.slice_chars(0, preview_chars).0.on_one_line()),
                 Err(_) => EventPreview::SourceUnavailable,
             };
             Ok(EventSummary {
                 event_seq: EventSeq(seq),
-                provenance: Provenance::parse(&prov_s).unwrap_or(Provenance::Unattributed),
+                provenance,
                 tool_name: redact_name(tool_name),
                 est_tokens,
                 preview,
@@ -277,19 +276,18 @@ impl SessionArchive {
                 r.get::<_, u64>(0)?,
                 r.get::<_, u64>(1)?,
                 r.get::<_, u64>(2)?,
-                r.get::<_, String>(3)?,
+                provenance(r, 3)?,
                 r.get::<_, i64>(4)? != 0,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (seq, off, len, prov_s, is_compact) = row?;
-            let prov = Provenance::parse(&prov_s).unwrap_or(Provenance::Unattributed);
+            let (seq, off, len, provenance, is_compact) = row?;
             let seq = EventSeq(seq);
             let (text, _) = read_redacted_event(&self.record, seq, off, len)?;
             out.push(ArchivedEvent {
                 seq,
-                provenance: prov,
+                provenance,
                 text,
                 is_compaction_boundary: is_compact,
             });
@@ -350,6 +348,12 @@ impl SessionArchive {
             invalid: total(count(SkipReason::Invalid)?),
         })
     }
+}
+
+fn provenance(row: &Row<'_>, column: usize) -> rusqlite::Result<Provenance> {
+    let name: String = row.get(column)?;
+    name.parse()
+        .map_err(|unknown| rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(unknown)))
 }
 
 fn sql_limit(limit: usize) -> i64 {
@@ -586,6 +590,29 @@ mod tests {
             };
             let hits = search(&store, &key, &asked);
             assert_eq!(hits.iter().map(|hit| hit.provenance).collect::<Vec<_>>(), [provenance]);
+        }
+    }
+
+    #[test]
+    fn a_stored_provenance_that_this_build_does_not_know_is_an_error_and_not_another_one() {
+        let tmp = TempDir::new().unwrap();
+        let (store, key) = ingested(&tmp, "session", &prompt_row("which port?"));
+        let archive = live(&store, &key);
+        archive
+            .conn
+            .execute("UPDATE main.events SET provenance = 'checkpoint'", [])
+            .unwrap();
+
+        let limits = PolicyLimits::default();
+        let answers = [
+            archive.search(&query("port", SearchMode::Literal), limits).err(),
+            archive.read_event(EventSeq(1), None, 100).err(),
+            archive.list_events(EventOrder::Oldest, 10, 100).err(),
+            archive.load_redacted_events().err(),
+        ];
+        for refused in answers {
+            let refused = refused.unwrap().to_string();
+            assert!(refused.contains("checkpoint"), "{refused}");
         }
     }
 

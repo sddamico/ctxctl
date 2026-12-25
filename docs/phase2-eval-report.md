@@ -4,7 +4,7 @@ Decision record for the Stage 1 (`ProxyFree`) vs. Stage 2 (`ResetProxy`) archite
 
 ## Methodology
 
-- **Arms** (paired on every probe, isolated single-turn runs with an MCP `EvalLock` ceiling strictly at `t_cut`, one event before each compaction boundary):
+- **Arms** (paired on every probe, isolated single-turn runs with an MCP server that reads nothing after `t_cut`, one event before each compaction boundary):
   1. `native-compact`: harness compaction summary only, no archive tools
   2. `native+lookup` (Stage 1): harness compaction summary + Stage 1 post-compaction `ArtifactTrail` injection + `context_inspect`/`context_search`/`context_read`
   3. `clear-no-lookup`: shared domain checkpoint (`build_checkpoint` with confirmed `ArtifactTrail` + verbatim human quotes), no archive tools

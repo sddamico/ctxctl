@@ -2,7 +2,7 @@
 
 Context meter and post-compaction transcript archive for Claude Code, Codex, and Antigravity (`agy`).
 
-When a long coding session compacts, native compaction summaries drop exact file paths, identifiers, and earlier decisions. `ctxctl` builds a local, redacted SQLite FTS5 index for each session's transcript and exposes three read-only MCP tools (`context_inspect`, `context_search`, `context_read`) scoped to the calling session. Lifecycle hooks emit a one-line `[ctx]` meter (active window %, cache read rate, and estimated API-equivalent cost, without manual `/context` checks) and carry the session's confirmed `ArtifactTrail` across compactions. It runs through hooks and a stdio MCP server with no HTTP proxy or `ANTHROPIC_BASE_URL` override, so prompt caching stays intact.
+When a long coding session compacts, native compaction summaries drop exact file paths, identifiers, and earlier decisions. `ctxctl` builds a local, redacted SQLite FTS5 index for each session's transcript and exposes three read-only MCP tools (`context_inspect`, `context_search`, `context_read`) scoped to the calling session. Lifecycle hooks emit a one-line `[ctx]` meter (active window %, cache read rate, and estimated API-equivalent cost, without manual `/context` checks) and carry the session's `ArtifactTrail` across compactions. It runs through hooks and a stdio MCP server with no HTTP proxy or `ANTHROPIC_BASE_URL` override, so prompt caching stays intact.
 
 ## Benchmark
 
@@ -24,7 +24,7 @@ See [docs/phase2-eval-report.md](docs/phase2-eval-report.md) for the full 4-arm 
 
 ### MCP tools (`ctxctl mcp`)
 
-- `context_inspect`: current token usage, compaction count, heaviest archived events (`detail: "largest"` | `"turns"` | `"summary"`), or a confirmed `ArtifactTrail` (edits and writes first, including files that shell commands write) plus a separate shared `WorkspaceSnapshot` (`detail: "trail"`)
+- `context_inspect`: current token usage and compaction count, with the heaviest archived events (`detail: "largest"`), the session's events in order from its first (`"turns"`), the transcript rows that `ctxctl` couldn't read (`"summary"`), or the `ArtifactTrail` (edits and writes first, including files that shell commands write, each `attempted` or `confirmed`) plus a separate shared `WorkspaceSnapshot` (`"trail"`)
 - `context_search`: `mode: "literal"` (the default: trigram substring search for exact paths, ticket keys, and SHAs) or `mode: "fts"` (BM25 full-text search), with an optional `provenance` filter
 - `context_read`: cursor-paginated slice of any archived event by `event_seq`
 
@@ -36,7 +36,7 @@ Every retrieved snippet and event slice is redacted on read and wrapped in `<arc
 
 #### Claude Code
 
-`PreToolUse` binds `tool_use_id -> (session_id, agent_id, transcript_path)` so concurrent sessions and in-process teammates sharing one `cwd` stay isolated. `PostToolBatch` and `UserPromptSubmit` emit the `[ctx]` meter at most once per turn. `PreCompact` plus `SessionStart` (`compact` / `clear`) inject the session's confirmed `ArtifactTrail`, `WorkspaceSnapshot`, and archive lookup pointer.
+`PreToolUse` binds `tool_use_id -> (session_id, agent_id, transcript_path)` so concurrent sessions and in-process teammates sharing one `cwd` stay isolated. `PostToolBatch` and `UserPromptSubmit` emit the `[ctx]` meter at most once per turn. `PreCompact` indexes the session and captures its `WorkspaceSnapshot`, and `SessionStart` (`compact` / `clear`) injects the `ArtifactTrail`, `WorkspaceSnapshot`, and archive lookup pointer.
 
 #### Codex
 

@@ -1,5 +1,5 @@
 //! SQLite archive storage (`registry.db` + a file per session in `sessions/`),
-//! single redacted `SourceReader` path, and contentless word + trigram FTS5 indexes.
+//! the one path from a transcript to `RedactedText`, and contentless word + trigram FTS5 indexes.
 
 #![deny(
     clippy::print_stderr,

@@ -126,7 +126,7 @@ fn write_or_check<P: AsRef<Path> + Display>(
 fn build_plugin_files() -> BTreeMap<&'static str, String> {
     let mut files = BTreeMap::new();
     let version = VERSION;
-    let description = "Cross-harness context metering, confirmed session Artifact Trail, and post-compaction archive search for Claude Code, Codex, and Antigravity";
+    let description = "Cross-harness context metering, session Artifact Trail, and post-compaction archive search for Claude Code, Codex, and Antigravity";
     let repo = "https://github.com/sddamico/ctxctl";
     let author = json!({
         "name": "Stephen D'Amico",
@@ -313,7 +313,7 @@ description: Inspect context usage, search earlier or compacted turns, and read 
 # ctxctl\n\
 \n\
 Use these read-only archive tools to inspect session context or recover exact details dropped by compaction:\n\
-- `context_inspect`: view last observed context usage, compaction count, heaviest events (`detail: \"largest\"` | `\"turns\"` | `\"summary\"`), or the confirmed session Artifact Trail + shared Workspace Snapshot (`detail: \"trail\"`). `trail_omitted` counts the earlier entries that a long trail leaves out; find them with `context_search`\n\
+- `context_inspect`: view last observed context usage, compaction count, and by `detail` the heaviest events (`\"largest\"`), the session's events in order from its first (`\"turns\"`), the rows that ctxctl couldn't read (`\"summary\"`), or the session's Artifact Trail + shared Workspace Snapshot (`\"trail\"`). `trail_omitted` counts the earlier entries that a long trail leaves out; find them with `context_search`\n\
 - `context_search`: search earlier or compacted events (`mode: \"literal\"`, the default, for exact paths/ticket keys/SHAs, `\"fts\"` for keywords). `hits_omitted` counts hits that didn't fit; narrow the query to see them\n\
 - `context_read`: retrieve a slice of any archived event by `event_seq`. A page can be shorter than `max_chars`; pass its `next_cursor` as `cursor` to read on\n\
 \n\
@@ -334,5 +334,35 @@ mod tests {
             let refused = check_readme_pin(&wrong).unwrap_err();
             assert!(refused.contains(VERSION), "{refused}");
         }
+    }
+
+    #[test]
+    fn the_checks_that_the_guide_names_exist() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let guide = fs::read_to_string(root.join("AGENTS.md")).unwrap();
+        let (_, table) = guide.split_once("What fails when a rule is broken").unwrap();
+        let (table, _) = table.split_once("\n## ").unwrap();
+        let is_function = |name: &&str| {
+            name.starts_with(|c: char| c.is_ascii_lowercase())
+                && name.contains('_')
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        };
+        let named: Vec<&str> = table.split('`').skip(1).step_by(2).filter(is_function).collect();
+        assert!(!named.is_empty());
+
+        let mut code = String::new();
+        let mut unread = vec![root.join("crates"), root.join("xtask")];
+        while let Some(path) = unread.pop() {
+            if path.is_dir() {
+                unread.extend(fs::read_dir(path).unwrap().map(|entry| entry.unwrap().path()));
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                code += &fs::read_to_string(path).unwrap();
+            }
+        }
+        let gone: Vec<&str> = named
+            .into_iter()
+            .filter(|name| !code.contains(&format!("fn {name}(")))
+            .collect();
+        assert_eq!(gone, [""; 0], "AGENTS.md names these, and no code has them");
     }
 }

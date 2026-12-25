@@ -130,7 +130,7 @@ fn tools(limits: PolicyLimits) -> [Tool; 3] {
         Tool {
             kind: Kind::Inspect,
             name: "context_inspect",
-            description: "Inspect this session's current context usage, compaction count, heaviest archived events, or Artifact Trail + Workspace Snapshot. `items_omitted` and `trail_omitted` count what was left out to keep the answer short.",
+            description: "Inspect this session's current context usage and compaction count, with what `detail` names: `largest` lists the heaviest archived events, `turns` the archived events in order from the session's first, `trail` the Artifact Trail + Workspace Snapshot, and `summary` counts the transcript rows that ctxctl couldn't read. `items_omitted` and `trail_omitted` count what was left out to keep the answer short.",
             arguments: vec![
                 argument(
                     "detail",

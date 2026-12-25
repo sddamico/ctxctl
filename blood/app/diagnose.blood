@@ -1,0 +1,288 @@
+/// What `ctxctl doctor` looks at. It only reads, and it never opens the archive, because opening one
+/// repairs the permissions that this checks.
+namespace app
+
+@derive(Copy, Eq, Show)
+pub enum Severity {
+    Ok,
+    Info,
+    Warn,
+    /// ctxctl or its harness doesn't work, or another user can read the archive.
+    Fail,
+}
+
+/// One thing that `diagnose` found, good or bad.
+@derive(Eq, Show)
+pub enum Finding {
+    /// Only its owner can read the archive.
+    ArchivePrivate { state_dir: str },
+    /// Nothing has been archived yet.
+    NoArchive { state_dir: str },
+    /// Other users have access to a file or directory of the archive.
+    ArchiveExposed { path: str, mode: u16, private_mode: u16 },
+    ArchiveUnreadable { path: str, kind: std.sys.IoKind },
+    HarnessRuns { harness: domain.Harness, version: str },
+    HarnessNotFound { harness: domain.Harness },
+    HarnessNotRun { harness: domain.Harness, kind: std.sys.IoKind },
+    HarnessFailed { harness: domain.Harness, status: std.sys.Exit },
+    /// A file of the harness's that could have changed the other findings.
+    ConfigUnreadable { path: str, why: SettingsError },
+    NoBaseUrl,
+    BaseUrl { set_in: SetIn },
+    ToolSearch { value: str, set_in: SetIn },
+    PluginOn { plugin: str, path: str },
+    PluginOff { plugin: str, path: str },
+    /// The harness's settings turn the plugin on, but it has no record of installing it.
+    PluginNotInstalled { plugin: str, path: str },
+    NoPlugin { harness: domain.Harness },
+    /// Codex's config has ctxctl's MCP server without the plugin that brings the hooks.
+    OnlyCodexServer { path: str },
+    /// The user trusted every hook of the plugin. The hooks can have changed since.
+    CodexHooksTrusted,
+    /// Codex doesn't run a hook that the user hasn't trusted or has turned off.
+    CodexHooksNotRun { events: Vec<str> },
+}
+
+@derive(Eq, Show)
+pub enum SetIn { Environment, File { path: str } }
+
+pub fn Finding.severity(finding: Finding) -> Severity {
+    match finding {
+        .ArchivePrivate { .. } | .HarnessRuns { .. } | .NoBaseUrl | .PluginOn { .. } | .CodexHooksTrusted => .Ok,
+        .NoArchive { .. } | .ToolSearch { .. } | .OnlyCodexServer { .. } => .Info,
+        .ConfigUnreadable { .. }
+        | .BaseUrl { .. }
+        | .PluginOff { .. }
+        | .PluginNotInstalled { .. }
+        | .NoPlugin { .. }
+        | .CodexHooksNotRun { .. } => .Warn,
+        .ArchiveExposed { .. }
+        | .ArchiveUnreadable { .. }
+        | .HarnessNotFound { .. }
+        | .HarnessNotRun { .. }
+        | .HarnessFailed { .. } => .Fail,
+    }
+}
+
+/// Checks the archive's permissions, the harness, and how ctxctl is set up in it.
+pub fn diagnose(config: Config, harness: domain.Harness) -> Vec<Finding> needs { std.sys.Fs, std.sys.Process } {
+    let findings = check_archive(config.state_dir)
+    findings.push(check_harness(harness))
+    findings.append_move(match harness {
+        .Claude => check_claude(config),
+        .Codex => check_codex(config.codex_home),
+        .Agy => check_agy(config.agy_config_dir),
+    })
+    findings
+}
+
+priv const PRIVATE_DIR: u16 = 0o700
+priv const PRIVATE_FILE: u16 = 0o600
+
+/// The bits of a mode that let anyone but the owner in.
+priv const OTHERS: u16 = 0o077
+
+priv fn check_archive(state_dir: str) -> Vec<Finding> needs { std.sys.Fs } {
+    if !is_there(state_dir) { return [.NoArchive { state_dir: state_dir.clone() }] }
+    let sessions = std.path.join(state_dir, "sessions")
+    let problems: Vec<Finding> = []
+    push_exposed(state_dir, PRIVATE_DIR, mut problems)
+    push_exposed(sessions, PRIVATE_DIR, mut problems)
+    // SQLite keeps recent writes in files beside the database.
+    for name in ["registry.db", "registry.db-wal", "registry.db-shm"] {
+        push_exposed(std.path.join(state_dir, name), PRIVATE_FILE, mut problems)
+    }
+    for entry in std.sys.Fs.list(sessions) ?? [] {
+        push_exposed(std.path.join(sessions, entry.name), PRIVATE_FILE, mut problems)
+    }
+    if problems.is_empty() { [.ArchivePrivate { state_dir: state_dir.clone() }] } else { problems }
+}
+
+priv fn push_exposed(path: str, private_mode: u16, mut problems: Vec<Finding>) needs { std.sys.Fs } {
+    let mode = mode_of(path) catch {
+        // SQLite removes its extra files when the last connection closes.
+        std.sys.IoError { kind: .NotFound, .. } => return
+        std.sys.IoError { kind, .. } => {
+            problems.push(.ArchiveUnreadable { path: path.clone(), kind })
+            return
+        }
+    }
+    if mode & OTHERS != 0 { problems.push(.ArchiveExposed { path: path.clone(), mode, private_mode }) }
+}
+
+/// The permissions of a file that its owner can open.
+priv fn mode_of(path: str) -> u16 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Read)?
+    defer std.sys.close_quiet(move file)
+    std.sys.Fs.stat_fd(file)?.mode & 0o777
+}
+
+priv fn check_harness(harness: domain.Harness) -> Finding needs { std.sys.Process } {
+    let command = std.sys.command(harness.name())
+    command.args = ["--version"]
+    command.stderr = .Null
+    let output = std.sys.Process.run_status(command) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .HarnessNotFound { harness }
+        std.sys.IoError { kind, .. } => return .HarnessNotRun { harness, kind }
+    }
+    if output.status != (std.sys.Exit.Code { code: 0 }) { return .HarnessFailed { harness, status: output.status } }
+    let lines = output.stdout.lines()
+    .HarnessRuns { harness, version: if lines.is_empty() { "" } else { lines[0].clone() } }
+}
+
+/// Whether this is ctxctl's `<plugin>@<marketplace>`, whatever its marketplace is called.
+priv fn is_ctxctl(plugin: str) -> bool { plugin.starts_with("ctxctl@") }
+
+/// A settings file that could be read.
+priv struct ReadSettings { path: str, content: std.json.Value }
+
+priv fn read_claude_settings(
+    files: [SettingsFile],
+    mut findings: Vec<Finding>,
+) -> Vec<ReadSettings> needs { std.sys.Fs } {
+    let settings: Vec<ReadSettings> = []
+    for file in files {
+        try {
+            if read_json(file.path)? is .Some(content) { settings.push(ReadSettings { path: file.path.clone(), content }) }
+        } catch {
+            e => findings.push(.ConfigUnreadable { path: file.path.clone(), why: e })
+        }
+    }
+    settings
+}
+
+priv fn check_claude(config: Config) -> Vec<Finding> needs { std.sys.Fs } {
+    let findings: Vec<Finding> = []
+    let settings = read_claude_settings(config.context_limits.claude_settings, mut findings)
+    let read_all = findings.is_empty()
+
+    if variable_in(settings, "ANTHROPIC_BASE_URL") is .Some((_, path)) {
+        findings.push(.BaseUrl { set_in: .File { path } })
+    } else if config.anthropic_base_url {
+        findings.push(.BaseUrl { set_in: .Environment })
+    } else if read_all {
+        findings.push(.NoBaseUrl)
+    }
+    if variable_in(settings, "ENABLE_TOOL_SEARCH") is .Some((value, path)) {
+        findings.push(.ToolSearch { value, set_in: .File { path } })
+    } else if config.enable_tool_search is .Some(value) {
+        findings.push(.ToolSearch { value: value.clone(), set_in: .Environment })
+    }
+
+    let .Some((plugin, path, is_on)) = claude_plugin(settings) else {
+        if read_all { findings.push(.NoPlugin { harness: .Claude }) }
+        return findings
+    }
+    if !is_on {
+        findings.push(.PluginOff { plugin, path })
+        return findings
+    }
+    let record_path = std.path.join(config.claude_config_dir, "plugins/installed_plugins.json")
+    let record = read_json(record_path) catch {
+        e => {
+            findings.push(.ConfigUnreadable { path: record_path, why: e })
+            return findings
+        }
+    }
+    findings.push(if is_recorded(record, plugin) { .PluginOn { plugin, path } } else { .PluginNotInstalled { plugin, path } })
+    findings
+}
+
+/// The value that Claude Code's settings give an environment variable, and the file that does.
+priv fn variable_in(settings: [ReadSettings], name: str) -> Option<(str, str)> {
+    for file in settings {
+        let .Some(env) = file.content.get_view("env") else { continue }
+        let .Some(value) = env.get_view(name) else { continue }
+        let text = value.as_str() ?? value.encode()
+        if !text.is_empty() { return .Some((text, file.path.clone())) }
+    }
+    .None
+}
+
+/// The plugin's full name, the file that decides about it, and whether it is on there.
+priv fn claude_plugin(settings: [ReadSettings]) -> Option<(str, str, bool)> {
+    for file in settings {
+        let .Some(plugins) = file.content.get_view("enabledPlugins") else { continue }
+        let .Object { keys, values } = plugins else { continue }
+        for i in 0..keys.len() {
+            if is_ctxctl(keys[i]) { return .Some((keys[i].clone(), file.path.clone(), values[i].as_bool() != .Some(false))) }
+        }
+    }
+    .None
+}
+
+priv fn is_recorded(record: Option<std.json.Value>, plugin: str) -> bool {
+    let .Some(content) = record else { return false }
+    let .Some(plugins) = content.get_view("plugins") else { return false }
+    plugins.get_view(plugin) is .Some(_)
+}
+
+/// The hooks that the plugin gives Codex, as Codex names them in its config.
+priv const CODEX_HOOKS: [str; 2] = ["session_start", "user_prompt_submit"]
+
+priv fn check_codex(codex_home: str) -> Vec<Finding> needs { std.sys.Fs } {
+    let path = std.path.join(codex_home, "config.toml")
+    let read = read_toml(path) catch { e => return [.ConfigUnreadable { path, why: e }] }
+    let settings = read ?? .Table { entries: [] }
+    let .Some((plugin, is_plugin_on)) = codex_plugin(settings) else {
+        let servers = settings.get("mcp_servers") ?? .Table { entries: [] }
+        return if servers.get("ctxctl") is .Some(_) { [.OnlyCodexServer { path }] } else { [.NoPlugin { harness: .Codex }] }
+    }
+    if !is_plugin_on { return [.PluginOff { plugin, path }] }
+    let hooks = toml.Value.select(settings, ["hooks", "state"]) ?? .Table { entries: [] }
+    let not_run: Vec<str> = []
+    for event in CODEX_HOOKS {
+        let hook = hooks.get("$plugin:codex/hooks.json:$event:0:0") ?? .Table { entries: [] }
+        if hook.get("trusted_hash") is .None || !is_enabled(hook) { not_run.push(event.clone()) }
+    }
+    [
+        .PluginOn { plugin, path },
+        if not_run.is_empty() { .CodexHooksTrusted } else { .CodexHooksNotRun { events: not_run } },
+    ]
+}
+
+/// The plugin's full name, and whether it is on.
+priv fn codex_plugin(settings: toml.Value) -> Option<(str, bool)> {
+    let .Table { entries } = settings.get("plugins")? else { return .None }
+    for entry in entries {
+        if is_ctxctl(entry.key) { return .Some((entry.key.clone(), is_enabled(entry.value))) }
+    }
+    .None
+}
+
+priv fn is_enabled(entry: toml.Value) -> bool { entry.get_bool("enabled") != .Some(false) }
+
+priv fn check_agy(agy_config_dir: str) -> Vec<Finding> needs { std.sys.Fs } {
+    let dir = std.path.join(agy_config_dir, "plugins/ctxctl")
+    let settings_path = std.path.join(agy_config_dir, "config.json")
+    let findings: Vec<Finding> = []
+    let is_installed = true
+    let is_off = false
+    for path in [std.path.join(dir, "mcp_config.json"), std.path.join(dir, "hooks.json"), settings_path.clone()] {
+        let content = read_json(path) catch {
+            e => {
+                findings.push(.ConfigUnreadable { path: path.clone(), why: e })
+                continue
+            }
+        }
+        if path == settings_path { is_off = is_off_in_agy(content) } else if content is .None { is_installed = false }
+    }
+    let read_all = findings.is_empty()
+    if !is_installed {
+        findings.push(.NoPlugin { harness: .Agy })
+    } else if is_off {
+        findings.push(.PluginOff { plugin: "ctxctl", path: settings_path })
+    } else if read_all {
+        findings.push(.PluginOn { plugin: "ctxctl", path: dir })
+    }
+    findings
+}
+
+priv fn is_off_in_agy(settings: Option<std.json.Value>) -> bool {
+    let .Some(content) = settings else { return false }
+    agy_switch(content) == .Some(false)
+}
+
+priv fn agy_switch(settings: std.json.Value) -> Option<bool> {
+    settings.get_view("plugins")?.get_view("ctxctl")?.get_view("enabled")?.as_bool()
+}

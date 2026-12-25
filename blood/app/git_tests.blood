@@ -1,0 +1,74 @@
+namespace app
+
+priv fn run_git(repo: str, args: [str]) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let command = std.sys.command("git")
+    command.args = ["-C", repo.clone(), "-c", "user.name=Test", "-c", "user.email=test@example.com"]
+    for arg in args { command.args.push(arg.clone()) }
+    let _ = std.sys.Process.run(command)?
+}
+
+/// Makes `repo` a checkout of `main` with one commit, which holds `Cargo.lock`.
+priv fn check_out(repo: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    write("$repo/Cargo.lock", "v1\n")?
+    run_git(repo, ["init", "-b", "main"])?
+    run_git(repo, ["add", "Cargo.lock"])?
+    run_git(repo, ["commit", "-m", "init"])?
+}
+
+test "a snapshot says what is checked out" {
+    provide { std.sys.Host } {
+        let dir = test_dir()?
+        defer dir.close_quiet()
+        check_out(dir.path())?
+        let .Clean { branch, head } = observe_workspace(dir.path()) else { fail std.NotFound {} }
+        assert branch == .Some("main")
+
+        write(dir.join("Cargo.lock")?, "v2\n")?
+        assert observe_workspace(dir.path()) == .Dirty {
+            branch: .Some("main"),
+            head: head.clone(),
+            changed_paths: ["Cargo.lock"],
+            changed_count: .Some(1),
+        }
+        run_git(dir.path(), ["checkout", "--detach"])?
+        assert observe_workspace(dir.path()) == .Detached { head, dirty: true }
+        write(dir.join(".git/MERGE_HEAD")?, "")?
+        assert observe_workspace(dir.path()) == .OperationInProgress { operation: "merge" }
+    }
+}
+
+test "a checkout that git can't read is unavailable" {
+    provide { std.sys.Host } {
+        for file in ["index", "config"] {
+            let dir = test_dir()?
+            defer dir.close_quiet()
+            check_out(dir.path())?
+            write(dir.join(".git/$file")?, "[broken")?
+            let .Unavailable { reason } = observe_workspace(dir.path()) else { fail std.NotFound {} }
+            assert reason.contains(file)
+        }
+    }
+}
+
+test "a folder outside any checkout is not a failure" {
+    provide { std.sys.Host } {
+        let dir = test_dir()?
+        defer dir.close_quiet()
+        assert observe_workspace(dir.path()) == .NotARepo
+        run_git(dir.path(), ["init", "-b", "main"])?
+        assert observe_workspace(dir.path()) == .Clean { branch: .None, head: "unborn" }
+        assert observe_workspace(dir.join("gone")?) == .Unavailable { reason: "working directory does not exist" }
+    }
+}
+
+test "every changed path is counted and only the first are listed" {
+    provide { std.sys.Host } {
+        let dir = test_dir()?
+        defer dir.close_quiet()
+        check_out(dir.path())?
+        for n in 0..300 { write(dir.join("$n.rs")?, "")? }
+        let .Dirty { changed_paths, changed_count, .. } = observe_workspace(dir.path()) else { fail std.NotFound {} }
+        assert changed_count == .Some(300)
+        assert changed_paths.len() == MAX_LISTED_PATHS
+    }
+}

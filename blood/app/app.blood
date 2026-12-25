@@ -1,0 +1,76 @@
+/// The use cases that read an archive or clear it.
+namespace app
+
+pub struct CtxApp { priv config: Config, priv archives: store.ArchiveStore }
+
+pub fn CtxApp.open(move config: Config) -> CtxApp needs { store.Storage } fails { ArchiveError } {
+    let archives = store.ArchiveStore.open(config.state_dir) catch {
+        std.sys.IoError { path, kind } => fail .File { path, kind }
+        e => fail sqlite_error(e)
+    }
+    CtxApp { config, archives }
+}
+
+pub struct SearchRequest {
+    pub query: str,
+    pub mode: domain.SearchMode,
+    pub provenance: Option<Vec<domain.Provenance>> = .None,
+    pub limit: Option<u64> = .None,
+}
+
+pub fn CtxApp.search(
+    app: CtxApp,
+    move session: BoundSession,
+    move request: SearchRequest,
+) -> domain.SearchResults needs { store.Storage } fails { ArchiveError, domain.TranscriptNotFound, domain.SearchError } {
+    let BoundSession { key, transcript_path, .. } = move session
+    let SearchRequest { query, mode, provenance, limit } = move request
+    try {
+        let archive = up_to_date_archive(app, key, transcript_path)?
+        defer archive.close()
+        archive.search(domain.SearchQuery { query, mode, provenance, limit: limit ?? domain.DEFAULT_SEARCH_LIMIT })?
+    } catch {
+        std.sys.IoError { path, kind } => fail ArchiveError.File { path, kind }
+        sqlite.Error.Busy => fail ArchiveError.Busy
+        sqlite.Error.Failed { code, message } => fail ArchiveError.Sqlite { code, message }
+        sqlite.Error.Mismatch => fail ArchiveError.Malformed
+        _ => ?
+    }
+}
+
+pub struct ReadRequest {
+    pub event_seq: domain.EventSeq,
+    pub cursor: Option<str> = .None,
+    pub max_chars: Option<u64> = .None,
+}
+
+pub fn CtxApp.read(
+    app: CtxApp,
+    move session: BoundSession,
+    request: ReadRequest,
+) -> domain.ReadPage needs { store.Storage } fails { ArchiveError, domain.TranscriptNotFound, domain.ReadError, domain.Unreadable } {
+    let BoundSession { key, transcript_path, .. } = move session
+    try {
+        let archive = up_to_date_archive(app, key, transcript_path)?
+        defer archive.close()
+        archive.read_event(request.event_seq, request.cursor, request.max_chars ?? domain.DEFAULT_READ_MAX_CHARS)?
+    } catch {
+        std.sys.IoError { path, kind } => fail ArchiveError.File { path, kind }
+        sqlite.Error.Busy => fail ArchiveError.Busy
+        sqlite.Error.Failed { code, message } => fail ArchiveError.Sqlite { code, message }
+        sqlite.Error.Mismatch => fail ArchiveError.Malformed
+        _ => ?
+    }
+}
+
+/// Indexes the session's new rows and opens its archive.
+priv fn up_to_date_archive(
+    app: CtxApp,
+    key: domain.SessionKey,
+    transcript_path: str,
+) -> store.SessionArchive needs { store.Storage } fails { domain.TranscriptNotFound, std.sys.IoError, sqlite.Error } {
+    let _ = app.archives.ingest_session(key, transcript_path)?
+    // Only another process that purged it just now leaves none.
+    let .Some(archive) = app.archives.archive_at(key, .Live)? else { fail sqlite.Error.Busy }
+    archive
+}

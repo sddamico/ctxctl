@@ -1,0 +1,163 @@
+namespace app
+
+priv const THREADS: [str; 4] = [
+    "01a2a64c-1165-72c3-bb37-9a739ee1177b",
+    "01a2a64c-1cca-7a93-a801-77a3e15cebac",
+    "01a2a64c-2222-7a93-a801-77a3e15cebac",
+    "01a2a64c-3333-7a93-a801-77a3e15cebac",
+]
+
+/// The session and transcript that something was bound to.
+priv fn bound(move session: BoundSession) -> str {
+    let BoundSession { key, transcript_path, .. } = move session
+    "${key.canonical_id()} $transcript_path"
+}
+
+priv fn claude_call(id: str) -> CallIdentity { .ClaudeToolUse { tool_use_id: id.clone() } }
+
+priv fn codex_call(id: str) -> CallIdentity { .CodexThread { thread_id: id.clone() } }
+
+priv fn agy_call(id: str, move artifacts_dir: Option<str>) -> CallIdentity {
+    .AgyConversation { conversation_id: id.clone(), artifacts_dir }
+}
+
+test "every hook in a Claude subagent leads to the transcript it names when it stops" {
+    provide { std.sys.Host } {
+        let hooks = std.sys.Fs.read_text("../tests/fixtures/claude_subagent_hooks.jsonl")?.lines()
+        // Only `SubagentStop`, which ctxctl doesn't register, says where the subagent's transcript is.
+        let own = ""
+        let bound_to: Vec<str> = []
+        for line in hooks {
+            let doc = std.json.Doc.parse(line)?
+            let hook = doc.root()
+            if hook.get("agent_transcript_path") is .Some(path) { own = path.as_str() ?? "" }
+            let agent_id = hook.get("agent_id").and_then { move id => id.as_str() }
+            let main_transcript = hook.get("transcript_path").and_then { move path => path.as_str() } ?? ""
+            let BoundSession { transcript_path, .. } = claude_hook("s1", agent_id, main_transcript).bind()?
+            bound_to.push(transcript_path)
+        }
+        assert !own.is_empty() && !bound_to.is_empty()
+        for path in bound_to { assert path == own }
+    }
+}
+
+test "a Claude tool call binds to the agent that made it" {
+    provide { std.sys.Host, sqlite.Native } {
+        let t = test_app()?
+        defer close_app(move t)
+        for (call, agent_id, expected) in [
+            ("toolu_main", Option<str>.None, "claude:s1 /t/s1.jsonl"),
+            ("toolu_blank", .Some(""), "claude:s1 /t/s1.jsonl"),
+            ("toolu_sub", .Some("2"), "claude:s1:2 /t/s1/subagents/agent-2.jsonl"),
+        ] {
+            t.app.bind_claude_tool_call(call, claude_hook("s1", agent_id.clone(), "/t/s1.jsonl").bind()?)?
+            assert bound(t.app.bind_call(claude_call(call))?) == expected
+        }
+        let refused = try { bound(t.app.bind_call(claude_call("toolu_other"))?) } catch {
+            domain.SessionBindingError.UnregisteredToolCall { tool_use_id } => tool_use_id
+            _ => ?
+        }
+        assert refused == "toolu_other"
+    }
+}
+
+test "interleaved MCP calls across harnesses and teammates stay strictly isolated" {
+    provide { std.sys.Host, sqlite.Native } {
+        let t = test_app()?
+        defer close_app(move t)
+        // Two Claude Code sessions, one of them the other's teammate.
+        let parent = t.dir.join("s1.jsonl")?
+        for (path, agent_id, call, prompt) in [
+            (parent.clone(), Option<str>.None, "toolu_parent", "parent secret alpha"),
+            (t.dir.join("s1/subagents/agent-2.jsonl")?, .Some("2"), "toolu_mate", "teammate secret beta"),
+        ] {
+            write(path, "{\"type\":\"user\",\"origin\":{\"kind\":\"human\"},\"message\":{\"role\":\"user\",\"content\":\"$prompt\"}}\n")?
+            t.app.bind_claude_tool_call(call, claude_hook("s1", agent_id.clone(), parent).bind()?)?
+        }
+        write(t.dir.join("codex/sessions/2026/12/16/rollout-2026-12-16T10-00-00-${THREADS[0]}.jsonl")?, sample("codex_sample")?)?
+        let artifacts_dir = t.dir.join("agy/brain/conv-xyz")?
+        write("$artifacts_dir/.system_generated/logs/transcript_full.jsonl", sample("agy_sample")?)?
+
+        // The last two calls are from the same session.
+        for (text, said_in) in [("secret alpha", "0"), ("secret beta", "1"), ("src/client.rs", "2"), ("panic paths", "34")] {
+            let calls: Vec<CallIdentity> = [
+                claude_call("toolu_parent"),
+                claude_call("toolu_mate"),
+                codex_call(THREADS[0]),
+                agy_call("conv-xyz", .Some(artifacts_dir.clone())),
+                agy_call("conv-xyz", .None),
+            ]
+            let found_in = ""
+            let at: u64 = 0
+            for call in move calls {
+                let request = SearchRequest { query: text.clone(), mode: .Literal }
+                if !t.app.search(t.app.bind_call(call)?, request)?.hits.is_empty() { found_in.push("$at") }
+                at += 1
+            }
+            assert found_in == said_in
+        }
+    }
+}
+
+test "a Codex call reads only the rollout of its own thread" {
+    provide { std.sys.Host, sqlite.Native } {
+        let t = test_app()?
+        defer close_app(move t)
+        let day = t.dir.join("codex/sessions/2026/12/16")?
+        let rollouts = ["$day/rollout-2026-12-16T10-00-00-${id}.jsonl" for id in THREADS]
+        write(rollouts[0], "")?
+        write(rollouts[1], "")?
+        write("${rollouts[2]}.zst", "")?
+        // Named after a thread without being its rollout.
+        write("$day/${THREADS[3]}-notes.jsonl", "")?
+        for i in 0..2 {
+            let called = bound(t.app.bind_call(codex_call(THREADS[i]))?)
+            assert called == "codex:${THREADS[i]} ${rollouts[i]}"
+            assert bound(HookIdentity.Codex { rollout: rollouts[i].clone() }.bind()?) == called
+        }
+        for i in 2..4 {
+            let missing = try { bound(t.app.bind_call(codex_call(THREADS[i]))?) } catch {
+                domain.TranscriptNotFound { session } => session
+                _ => ?
+            }
+            assert missing == "codex:${THREADS[i]}"
+        }
+        let unnamed = try { bound(HookIdentity.Codex { rollout: "/t/rollout.jsonl" }.bind()?) } catch {
+            domain.SessionBindingError.UnnamedRollout { rollout } => rollout
+            _ => ?
+        }
+        assert unnamed == "/t/rollout.jsonl"
+    }
+}
+
+test "a Codex call goes to the rollout that its last hook named" {
+    provide { std.sys.Host, sqlite.Native } {
+        let t = test_app()?
+        defer close_app(move t)
+        let rollout = t.dir.join("elsewhere/rollout-2026-12-16T10-00-00-${THREADS[0]}.jsonl")?
+        write(rollout, sample("codex_sample")?)?
+        let _ = t.app.turn_started(HookIdentity.Codex { rollout: rollout.clone() }.bind()?)?
+        assert bound(t.app.bind_call(codex_call(THREADS[0]))?) == "codex:${THREADS[0]} $rollout"
+    }
+}
+
+test "an agy hook and call read the same transcript" {
+    provide { std.sys.Host, sqlite.Native } {
+        let t = test_app()?
+        defer close_app(move t)
+        let artifacts_dir = t.dir.join("agy/brain/c1")?
+        let logs = "$artifacts_dir/.system_generated/logs"
+        let hook = HookIdentity.Agy { conversation_id: "c1", artifacts_dir: artifacts_dir.clone() }
+        assert bound(hook.clone().bind()?) == "agy:c1 $logs/transcript_full.jsonl"
+        let missing = try { bound(t.app.bind_call(agy_call("c1", .Some(artifacts_dir.clone())))?) } catch {
+            domain.TranscriptNotFound { session } => session
+            _ => ?
+        }
+        assert missing == "agy:c1"
+        for name in ["transcript.jsonl", "transcript_full.jsonl"] {
+            write("$logs/$name", "")?
+            assert bound(hook.clone().bind()?) == "agy:c1 $logs/$name"
+            assert bound(t.app.bind_call(agy_call("c1", .Some(artifacts_dir.clone())))?) == "agy:c1 $logs/$name"
+        }
+    }
+}

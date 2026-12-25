@@ -1,0 +1,22 @@
+/// What a caller is told when the archive fails.
+namespace app
+
+/// Why the archive gave no answer.
+@derive(Eq, Show)
+pub enum ArchiveError {
+    /// Another ctxctl process kept its lock on the archive for too long.
+    Busy,
+    /// This cause and those below are for a person and not for the agent. They quote SQLite and name files.
+    File { path: str, kind: std.sys.IoKind },
+    Sqlite { code: i32, message: str },
+    /// A row holds something that this version of ctxctl doesn't write.
+    Malformed,
+}
+
+priv fn sqlite_error(move error: sqlite.Error) -> ArchiveError {
+    match move error {
+        .Busy => .Busy,
+        .Failed { code, message } => .Sqlite { code, message },
+        .Mismatch => .Malformed,
+    }
+}

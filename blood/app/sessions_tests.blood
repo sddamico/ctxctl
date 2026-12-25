@@ -1,0 +1,34 @@
+namespace app
+
+test "an archive that can't be read doesn't stop the others from being listed" {
+    provide { std.sys.Host, sqlite.Native } {
+        let t = test_app()?
+        defer close_app(move t)
+        let sessions = t.dir.join("state/sessions")?
+        for id in ["bad", "good"] {
+            let path = t.dir.join("$id.jsonl")?
+            write(path, "{\"type\":\"new-type\"}\n")?
+            assert t.app.before_compaction(claude_session(id, path)?, .None).is_empty()
+            if id == "bad" {
+                for file in std.sys.Fs.list(sessions)? { write("$sessions/${file.name}", "not a database".repeat(100))? }
+            }
+        }
+        assert t.app.before_compaction(claude_session("unwritten", "/t/unwritten.jsonl")?, .Some("/")).is_empty()
+        let states: Vec<str> = []
+        for session in t.app.list_sessions()? {
+            let state = match session.archive {
+                .NotIndexed => "not indexed",
+                .Indexed { skipped } => "${skipped.all_unrecognized()} unrecognized",
+                .Unusable { .. } => "unusable",
+            }
+            states.push("${session.key.canonical_id()}: $state")
+        }
+        states.sort()
+        assert states == ["claude:bad: unusable", "claude:good: 1 unrecognized", "claude:unwritten: not indexed"]
+
+        assert t.app.purge_session("claude:bad")? && !t.app.purge_session("claude:bad")?
+        assert t.app.purge_older_than(1)? == 0
+        assert t.app.purge_all()? == 2
+        assert t.app.list_sessions()?.is_empty()
+    }
+}

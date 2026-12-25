@@ -1,0 +1,68 @@
+/// The sessions that ctxctl has archived, for a person at the command line.
+namespace app
+
+/// What the registry knows about an indexed session, and what its archive left out.
+pub struct SessionSummary {
+    pub key: domain.SessionKey,
+    pub transcript_path: str,
+    pub started_at: u64,
+    pub last_seen_at: u64,
+    pub last_meter_turn: u64,
+    pub archive: ArchiveState,
+}
+
+pub enum ArchiveState {
+    /// This version of ctxctl hasn't indexed the session yet.
+    NotIndexed,
+    Indexed { skipped: domain.SkippedRows },
+    /// One archive that can't be read doesn't stop the others from being listed.
+    Unusable { why: ArchiveError },
+}
+
+pub fn CtxApp.list_sessions(app: CtxApp) -> Vec<SessionSummary> needs { store.Storage } fails { ArchiveError } {
+    let summaries: Vec<SessionSummary> = []
+    for session in move app.archives.sessions() catch { e => fail sqlite_error(e) } {
+        let archive = app.archive_state(session.key)
+        let store.SessionRecord { key, transcript_path, started_at, last_seen_at, last_meter_turn } = session
+        summaries.push(SessionSummary { key, transcript_path, started_at, last_seen_at, last_meter_turn, archive })
+    }
+    summaries
+}
+
+priv fn CtxApp.archive_state(app: CtxApp, key: domain.SessionKey) -> ArchiveState needs { store.Storage } {
+    try {
+        let .Some(archive) = app.archives.archive_at(key, .Live)? else { return .NotIndexed }
+        defer archive.close()
+        .Indexed { skipped: archive.skipped_rows()? }
+    } catch {
+        std.sys.IoError { path, kind } => .Unusable { why: .File { path, kind } }
+        e => .Unusable { why: sqlite_error(e) }
+    }
+}
+
+/// Whether there was such a session.
+pub fn CtxApp.purge_session(
+    app: CtxApp,
+    canonical_id: str,
+) -> bool needs { store.Storage } fails { ArchiveError } {
+    app.archives.purge_session(canonical_id) catch {
+        std.sys.IoError { path, kind } => fail .File { path, kind }
+        e => fail sqlite_error(e)
+    }
+}
+
+/// How many sessions there were.
+pub fn CtxApp.purge_older_than(app: CtxApp, days: u64) -> u64 needs { store.Storage } fails { ArchiveError } {
+    app.archives.purge_older_than(days) catch {
+        std.sys.IoError { path, kind } => fail .File { path, kind }
+        e => fail sqlite_error(e)
+    }
+}
+
+/// How many sessions there were.
+pub fn CtxApp.purge_all(app: CtxApp) -> u64 needs { store.Storage } fails { ArchiveError } {
+    app.archives.purge_all() catch {
+        std.sys.IoError { path, kind } => fail .File { path, kind }
+        e => fail sqlite_error(e)
+    }
+}

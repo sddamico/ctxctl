@@ -1,0 +1,41 @@
+/// The files that harnesses keep their settings in.
+namespace app
+
+/// Why a harness's file can't be used. It never quotes the file, which can hold a credential.
+@derive(Copy, Eq, Show)
+pub enum SettingsError {
+    Unreadable { kind: std.sys.IoKind },
+    /// It isn't valid at this place. Both count from 1.
+    Malformed { line: u64, column: u64 },
+}
+
+/// A harness's JSON file, or `.None` if there isn't one, which is how its defaults look.
+priv fn read_json(path: str) -> Option<std.json.Value> needs { std.sys.Fs } fails { SettingsError } {
+    let .Some(text) = read_settings(path)? else { return .None }
+    .Some(std.json.Value.parse(text) catch { e => fail malformed_at(text, e.at) })
+}
+
+/// As `read_json`, for TOML.
+priv fn read_toml(path: str) -> Option<toml.Value> needs { std.sys.Fs } fails { SettingsError } {
+    let .Some(text) = read_settings(path)? else { return .None }
+    .Some(toml.parse(text) catch { e => fail .Malformed { line: e.line, column: e.col } })
+}
+
+priv fn read_settings(path: str) -> Option<str> needs { std.sys.Fs } fails { SettingsError } {
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None
+        std.sys.IoError { kind, .. } => fail .Unreadable { kind }
+    }
+    .Some(std.text.from_utf8_lossy(bytes))
+}
+
+/// The place of the byte `at`.
+priv fn malformed_at(text: str, at: u64) -> SettingsError {
+    let line: u64 = 1
+    let column: u64 = 1
+    for (offset, c) in text.char_indices() {
+        if offset >= at { break }
+        if c == '\n' { line += 1; column = 1 } else { column += 1 }
+    }
+    .Malformed { line, column }
+}

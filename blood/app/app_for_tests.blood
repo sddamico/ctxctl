@@ -1,0 +1,56 @@
+/// An app with every directory under one of its own, for the tests.
+namespace app
+
+priv linear struct TestApp { dir: std.r#test.TempDir, app: CtxApp }
+
+/// Settings that see nothing of the machine that the tests run on.
+priv fn test_config(dir: str) -> Config {
+    Config {
+        state_dir: std.path.join(dir, "state"),
+        claude_config_dir: std.path.join(dir, "claude"),
+        codex_home: std.path.join(dir, "codex"),
+        agy_data_dir: std.path.join(dir, "agy"),
+        agy_config_dir: std.path.join(dir, "agy-config"),
+        anthropic_base_url: false,
+        enable_tool_search: .None,
+        agy_meter: true,
+        context_limits: ContextLimits {},
+    }
+}
+
+priv fn test_dir() -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    std.r#test.TempDir.with_prefix("ctxctl-app")?
+}
+
+priv fn test_app() -> TestApp needs { store.Storage, std.sys.Env } fails { std.sys.IoError, ArchiveError } {
+    let dir = test_dir()?
+    errdefer dir.close_quiet()
+    let app = CtxApp.open(test_config(dir.path()))?
+    TestApp { dir, app }
+}
+
+priv fn close_app(move t: TestApp) needs { std.sys.Fs } {
+    let TestApp { dir, .. } = move t
+    dir.close_quiet()
+}
+
+/// Writes a file, and the directories above it if they are missing.
+priv fn write(path: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.write_text(path, content)?
+}
+
+priv fn claude_session(
+    id: str,
+    main_transcript: str,
+) -> BoundSession needs { std.sys.Fs } fails { domain.SessionBindingError } {
+    claude_hook(id, .None, main_transcript).bind()?
+}
+
+priv fn claude_hook(id: str, move agent_id: Option<str>, main_transcript: str) -> HookIdentity {
+    .Claude { session_id: id.clone(), agent_id, main_transcript: main_transcript.clone(), window: .None }
+}
+
+priv fn sample(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../tests/fixtures/transcripts/$name.jsonl")?
+}

@@ -1,0 +1,14 @@
+/// What ctxctl does: a use case for each command, MCP tool and hook event, and the settings they follow.
+/// It takes and returns types, and leaves the words to its caller.
+Package {
+    name: "app"
+    deps: [
+        Dep { name: "domain" }
+        Dep { name: "transcript" }
+        Dep { name: "sqlite", allow_ffi: true }
+        Dep { name: "store", allow_ffi: true, caps: [.Clock, .Fs] }
+        Dep { name: "toml", source: .Blood }
+    ]
+    caps: [.Clock, .Env, .Fs, .Process]
+    test_caps: [.Clock, .Env, .Fs, .Process]
+}

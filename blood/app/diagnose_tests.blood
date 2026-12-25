@@ -1,0 +1,186 @@
+namespace app
+
+priv fn exposed(path: str, mode: u16, private_mode: u16) -> Finding {
+    .ArchiveExposed { path: path.clone(), mode, private_mode }
+}
+
+test "whatever others can open in a real archive is reported" {
+    provide { std.sys.Host, sqlite.Native } {
+        let dir = test_dir()?
+        defer dir.close_quiet()
+        let state_dir = dir.join("state")?
+        assert check_archive(state_dir) == [.NoArchive { state_dir: state_dir.clone() }]
+
+        let app = CtxApp.open(test_config(dir.path()))?
+        write(dir.join("s1.jsonl")?, "")?
+        assert app.before_compaction(claude_session("s1", dir.join("s1.jsonl")?)?, .None).is_empty()
+        // An eval keeps its corpus here too, and that isn't the archive.
+        write("$state_dir/eval-corpus/manifest.json", "{}")?
+        assert check_archive(state_dir) == [.ArchivePrivate { state_dir: state_dir.clone() }]
+
+        let archive = "$state_dir/sessions/${std.sys.Fs.list("$state_dir/sessions")?[0].name}"
+        for (path, private_mode, mode) in [
+            (state_dir.clone(), 0o700u16, 0o750u16),
+            ("$state_dir/sessions", 0o700, 0o701),
+            ("$state_dir/registry.db", 0o600, 0o644),
+            (archive, 0o600, 0o620),
+        ] {
+            chmod(path, mode)?
+            let found = check_archive(state_dir)
+            chmod(path, private_mode)?
+            assert found == [exposed(path, mode, private_mode)]
+        }
+        chmod("$state_dir/registry.db", 0o000)?
+        assert check_archive(state_dir) == [.ArchiveUnreadable { path: "$state_dir/registry.db", kind: .Denied }]
+    }
+}
+
+priv fn chmod(path: str, mode: u16) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let command = std.sys.command("chmod")
+    let digits = "${mode >> 6}${(mode >> 3) & 7}${mode & 7}"
+    command.args = [digits, path.clone()]
+    let _ = std.sys.Process.run(command)?
+}
+
+/// Claude Code's setup, with its settings in `project.json` and then `user.json`.
+priv fn claude_config(dir: str) -> Config {
+    let config = test_config(dir)
+    config.context_limits.claude_settings = [
+        SettingsFile { name: "settings.json", path: "$dir/project.json" },
+        SettingsFile { name: "settings.json", path: "$dir/user.json" },
+    ]
+    config
+}
+
+test "a Claude plugin is on only if the deciding file turns it on and it is installed" {
+    provide { std.sys.Host } {
+        let dir = test_dir()?
+        defer dir.close_quiet()
+        let config = claude_config(dir.path())
+        let (project, user) = (dir.join("project.json")?, dir.join("user.json")?)
+        let plugin = "ctxctl@ctxctl"
+        assert check_claude(config) == [.NoBaseUrl, .NoPlugin { harness: .Claude }]
+        write(user, "{\"enabledPlugins\":{\"other@ctxctl\":true}}")?
+        assert check_claude(config) == [.NoBaseUrl, .NoPlugin { harness: .Claude }]
+        write(user, "{\"enabledPlugins\":{\"other@ctxctl\":true,\"ctxctl@ctxctl\":true}}")?
+        assert check_claude(config) == [.NoBaseUrl, .PluginNotInstalled { plugin: plugin.clone(), path: user.clone() }]
+        write(dir.join("claude/plugins/installed_plugins.json")?, "{\"version\":2,\"plugins\":{\"ctxctl@ctxctl\":[]}}")?
+        assert check_claude(config) == [.NoBaseUrl, .PluginOn { plugin: plugin.clone(), path: user }]
+        write(project, "{\"enabledPlugins\":{\"ctxctl@ctxctl\":false}}")?
+        assert check_claude(config) == [.NoBaseUrl, .PluginOff { plugin, path: project }]
+    }
+}
+
+test "a Claude settings file that can't be read rules nothing out" {
+    provide { std.sys.Host } {
+        let dir = test_dir()?
+        defer dir.close_quiet()
+        let user = dir.join("user.json")?
+        write(user, "{\n\"a\": oops}")?
+        assert check_claude(claude_config(dir.path())) == [
+            .ConfigUnreadable { path: user, why: .Malformed { line: 2, column: 6 } },
+        ]
+    }
+}
+
+test "a base URL is reported where it is set and without its value" {
+    provide { std.sys.Host } {
+        let dir = test_dir()?
+        defer dir.close_quiet()
+        let config = claude_config(dir.path())
+        config.anthropic_base_url = true
+        assert check_claude(config).contains(.BaseUrl { set_in: .Environment })
+        let user = dir.join("user.json")?
+        write(user, "{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://user:pass@gateway\"}}")?
+        let findings = check_claude(config)
+        assert findings.contains(.BaseUrl { set_in: .File { path: user } })
+        assert !std.text.show(findings).contains("gateway")
+    }
+}
+
+test "Codex has the plugin only where its config says so" {
+    provide { std.sys.Host } {
+        let dir = test_dir()?
+        defer dir.close_quiet()
+        let path = dir.join("config.toml")?
+        let on = Finding.PluginOn { plugin: "ctxctl@ctxctl", path: path.clone() }
+        let enabled = "[plugins.\"ctxctl@ctxctl\"]\nenabled = true\n"
+        let hooks = ["[hooks.state.\"ctxctl@ctxctl:codex/hooks.json:$event:0:0\"]\ntrusted_hash = \"sha256:0\"\n" for event in CODEX_HOOKS]
+        assert check_codex(dir.path()) == [.NoPlugin { harness: .Codex }]
+        // A project and a comment that only mention them.
+        write(path, "[projects.\"/work/ctxctl\"]\ntrust_level = \"trusted\" # its hooks\n")?
+        assert check_codex(dir.path()) == [.NoPlugin { harness: .Codex }]
+        write(path, "[mcp_servers.ctxctl]\ncommand = \"ctxctl\"\n")?
+        assert check_codex(dir.path()) == [.OnlyCodexServer { path: path.clone() }]
+        write(path, enabled.replace("true", "false"))?
+        assert check_codex(dir.path()) == [.PluginOff { plugin: "ctxctl@ctxctl", path: path.clone() }]
+        write(path, "$enabled${hooks[0]}")?
+        assert check_codex(dir.path()) == [on.clone(), .CodexHooksNotRun { events: ["user_prompt_submit"] }]
+        write(path, "$enabled${hooks[0]}enabled = false\n${hooks[1]}")?
+        assert check_codex(dir.path()) == [on.clone(), .CodexHooksNotRun { events: ["session_start"] }]
+        write(path, "$enabled${hooks[0]}${hooks[1]}")?
+        assert check_codex(dir.path()) == [on, .CodexHooksTrusted]
+        write(path, "api_key = \"hunter2\" oops")?
+        assert check_codex(dir.path()) == [.ConfigUnreadable { path, why: .Malformed { line: 1, column: 21 } }]
+    }
+}
+
+test "the hooks that Codex must trust are the plugin's" {
+    provide { std.sys.Host } {
+        let doc = std.json.Doc.parse(std.sys.Fs.read_text("../plugin/codex/hooks.json")?)?
+        let .Some(hooks) = doc.root().get("hooks") else { fail std.NotFound {} }
+        let events: Vec<str> = []
+        let each = hooks.fields()
+        while each.next(hooks) is .Some(field) {
+            // One group for each event, with one hook.
+            assert field.value.len() == 1
+            let .Some(group) = field.value.at(0) else { fail std.NotFound {} }
+            let .Some(commands) = group.get("hooks") else { fail std.NotFound {} }
+            assert commands.len() == 1
+            events.push(std.text.ascii_lower_str(field.key_str()))
+        }
+        events.sort()
+        assert events == [event.replace("_", "") for event in CODEX_HOOKS]
+    }
+}
+
+test "an agy plugin is on with both manifests unless agy turned it off" {
+    provide { std.sys.Host } {
+        let dir = test_dir()?
+        defer dir.close_quiet()
+        let plugin = dir.join("plugins/ctxctl")?
+        let settings = dir.join("config.json")?
+        write("$plugin/mcp_config.json", "{}")?
+        assert check_agy(dir.path()) == [.NoPlugin { harness: .Agy }]
+        write("$plugin/hooks.json", "{}")?
+        assert check_agy(dir.path()) == [.PluginOn { plugin: "ctxctl", path: plugin }]
+        write(settings, "{\"plugins\":{\"ctxctl\":{\"enabled\":false}}}")?
+        assert check_agy(dir.path()) == [.PluginOff { plugin: "ctxctl", path: settings.clone() }]
+        write(settings, "{")?
+        let findings = check_agy(dir.path())
+        assert findings.len() == 1 && findings[0].severity() == .Warn
+    }
+}
+
+/// A machine where every program ends like this, or isn't there.
+priv layer EveryProgram(status: Option<std.sys.Exit>): std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let .Some(status) = status else { fail std.sys.IoError { path: cmd.program.clone(), kind: .NotFound } }
+        std.sys.Output { status, stdout: "2.1.0\nmore\n", stderr: "" }
+    }
+    fn self_path() -> str { "" }
+    fn pid() -> u32 { 1 }
+    fn kill(_pid: u64, _sig: i32) {}
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+test "a harness that isn't there is told from one that fails" {
+    for (status, expected) in [
+        (Option<std.sys.Exit>.Some(.Code { code: 0 }), Finding.HarnessRuns { harness: .Codex, version: "2.1.0" }),
+        (.Some(.Code { code: 3 }), .HarnessFailed { harness: .Codex, status: .Code { code: 3 } }),
+        (.None, .HarnessNotFound { harness: .Codex }),
+    ] {
+        provide { EveryProgram(status) } { assert check_harness(.Codex) == expected }
+    }
+}

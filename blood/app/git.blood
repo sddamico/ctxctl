@@ -1,0 +1,102 @@
+/// What git says about the checkout that a session works in.
+namespace app
+
+priv const MAX_LISTED_PATHS: u64 = 50
+priv const MAX_REASON_CHARS: u64 = 200
+
+/// What git leaves in its directory while it is in the middle of something.
+priv const OPERATIONS: [(str, str); 6] = [
+    ("rebase-merge", "rebase"),
+    ("rebase-apply", "rebase"),
+    ("MERGE_HEAD", "merge"),
+    ("CHERRY_PICK_HEAD", "cherry-pick"),
+    ("REVERT_HEAD", "revert"),
+    ("BISECT_LOG", "bisect"),
+]
+
+@derive(Eq, Show)
+priv enum GitFailure {
+    NotARepo,
+    NoDirectory,
+    NotRun { kind: std.sys.IoKind },
+    Failed { command: str, status: std.sys.Exit, said: str },
+}
+
+/// Capture a timestamped shared-checkout git observation (never merged into per-session `ArtifactTrail`).
+priv fn observe_workspace(cwd: str) -> domain.WorkspaceSnapshot needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    observe(cwd) catch {
+        GitFailure.NotARepo => .NotARepo
+        GitFailure.NoDirectory => .Unavailable { reason: "working directory does not exist" }
+        GitFailure.NotRun { kind } => .Unavailable { reason: "git invocation failed: $kind" }
+        GitFailure.Failed { command, said, .. } => .Unavailable { reason: "git $command failed: $said" }
+    }
+}
+
+priv fn observe(
+    cwd: str,
+) -> domain.WorkspaceSnapshot needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { GitFailure } {
+    if !is_there(cwd) { fail .NoDirectory }
+    // `join` keeps an absolute path as it is.
+    let git_dir = std.path.join(cwd, git(cwd, ["rev-parse", "--git-dir"])?.trim())
+    for (marker, operation) in OPERATIONS {
+        if is_there(std.path.join(git_dir, marker)) { return .OperationInProgress { operation: operation.clone() } }
+    }
+
+    let commit = head_commit(cwd)?
+    let branch: Option<str> = .None
+    if commit is .Some(_) { branch = .Some(git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"])?.trim()) }
+    let head = commit ?? "unborn"
+
+    let changed_paths: Vec<str> = []
+    let changed_count: u64 = 0
+    for line in git(cwd, ["status", "--porcelain"])?.lines() {
+        // Two columns of status and a space come before the path.
+        if line.len() <= 3 { continue }
+        changed_count += 1
+        if changed_paths.len() < MAX_LISTED_PATHS { changed_paths.push(line[3..].trim()) }
+    }
+    if branch == .Some("HEAD") {
+        .Detached { head, dirty: changed_count > 0 }
+    } else if changed_count == 0 {
+        .Clean { branch, head }
+    } else {
+        .Dirty { branch, head, changed_paths, changed_count: .Some(changed_count) }
+    }
+}
+
+/// `.None` if there is no commit yet.
+priv fn head_commit(cwd: str) -> Option<str> needs { std.sys.Env, std.sys.Process } fails { GitFailure } {
+    let printed = git(cwd, ["rev-parse", "--quiet", "--verify", "--short", "HEAD"]) catch {
+        // With `--quiet --verify`, that is all this means.
+        GitFailure.Failed { status: .Code { code: 1 }, .. } => return .None
+        _ => ?
+    }
+    .Some(printed.trim())
+}
+
+/// What git prints.
+priv fn git(cwd: str, args: [str]) -> str needs { std.sys.Env, std.sys.Process } fails { GitFailure } {
+    let command = std.sys.command("git")
+    command.args = ["-C", cwd.clone()]
+    for arg in args { command.args.push(arg.clone()) }
+    command.env = .Some(untranslated_env())
+    let output = std.sys.Process.run_status(command) catch { e => fail .NotRun { kind: e.kind } }
+    if output.status == (std.sys.Exit.Code { code: 0 }) { return output.stdout }
+    // A linked worktree whose repository is gone gets the same message with a path instead of this.
+    if output.stderr.starts_with("fatal: not a git repository (or any") { fail .NotARepo }
+    let said = "no error message"
+    for line in output.stderr.lines() {
+        if line.starts_with("fatal:") { said = line; break }
+    }
+    let (start, _) = domain.redact(said).slice_chars(0, MAX_REASON_CHARS)
+    fail .Failed { command: args[0].clone(), status: output.status, said: start.into_str() }
+}
+
+/// Only git's message tells a folder outside any checkout from one that git can't read, so git may not translate it.
+priv fn untranslated_env() -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = ["LC_ALL=C"]
+    for (name, value) in std.sys.Env.vars() {
+        if name != "LC_ALL" { env.push("$name=$value") }
+    }
+    env
+}

@@ -1,0 +1,294 @@
+/// How full a session gets before its harness compacts it, as far as the user's settings say.
+namespace app
+
+/// The smallest compaction window that Claude Code accepts. It raises a lower one to this in
+/// the environment, and ignores it in a settings file.
+priv const LEAST_CLAUDE_COMPACT: u64 = 100_000
+
+/// Where each harness keeps what the user set about how full a session gets before it compacts.
+///
+/// No harness reports the limit it settled on, so this follows its documented precedence. Files are
+/// read each time, because `ctxctl mcp` outlives a change such as Claude Code's `/autocompact`.
+priv struct ContextLimits {
+    /// `CLAUDE_CODE_MAX_CONTEXT_TOKENS`: the window of a model that Claude Code doesn't
+    /// recognize, such as a gateway alias or a local model. It ignores this for the others.
+    claude_unknown_model_window: Option<u64> = .None,
+    /// `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, which overrides every settings file.
+    claude_compact: Option<u64> = .None,
+    /// `DISABLE_AUTO_COMPACT` or `DISABLE_COMPACT`.
+    claude_never_compacts: bool = false,
+    /// Claude Code's settings files, highest precedence first.
+    claude_settings: Vec<SettingsFile> = [],
+    codex_home: str = "",
+    /// The directory that the session runs in.
+    cwd: Option<str> = .None,
+    /// `AGY_CLI_AUTO_COMPACT_OVERRIDE`.
+    agy_compact: Option<CompactAt> = .None,
+}
+
+priv struct SettingsFile {
+    /// What the meter calls it.
+    name: str,
+    path: str,
+}
+
+@derive(Copy, Eq, Show)
+priv enum CompactAt { Tokens { tokens: u64 }, PercentOfWindow { percent: f64 } }
+
+priv fn context_limits_from_env(
+    claude_config_dir: str,
+    codex_home: str,
+) -> ContextLimits needs { std.sys.Env, std.sys.Fs } {
+    let cwd = (try std.sys.Fs.resolve(".")).ok()
+    // Claude Code sets it for what it starts. In a shell, the project is the one that `cwd` is in.
+    let claude_project: Option<str> = match std.sys.Env.var("CLAUDE_PROJECT_DIR") {
+        .Some(dir) => .Some(dir),
+        .None => cwd.clone(),
+    }
+    let claude_compact = std.sys.Env.var("CLAUDE_CODE_AUTO_COMPACT_WINDOW").and_then { move v => parse_tokens(v) }
+    ContextLimits {
+        claude_unknown_model_window: std.sys.Env.var("CLAUDE_CODE_MAX_CONTEXT_TOKENS").and_then { move v => parse_tokens(v) },
+        claude_compact: claude_compact.map { move tokens => std.num.max(tokens, LEAST_CLAUDE_COMPACT) },
+        claude_never_compacts: is_on("DISABLE_AUTO_COMPACT") || is_on("DISABLE_COMPACT"),
+        claude_settings: claude_settings_files(claude_config_dir, claude_project),
+        codex_home: codex_home.clone(),
+        cwd,
+        agy_compact: std.sys.Env.var("AGY_CLI_AUTO_COMPACT_OVERRIDE").and_then { move v => parse_compact_at(v) },
+    }
+}
+
+/// Reads a switch as Claude Code does.
+priv fn is_on(variable: str) -> bool needs { std.sys.Env } {
+    let value = std.sys.Env.var(variable) ?? ""
+    match value.trim() {
+        "" | "0" | "false" => false,
+        _ => true,
+    }
+}
+
+/// The window of the session's model. `known` comes from the transcript, the harness or the catalog.
+priv fn window_in_force(limits: ContextLimits, harness: domain.Harness, known: Option<u64>) -> Option<u64> {
+    if known is .None && harness == .Claude { limits.claude_unknown_model_window } else { known }
+}
+
+/// Where the user set the session to compact, if that is before its `window` is full.
+priv fn compaction_in_force(
+    limits: ContextLimits,
+    harness: domain.Harness,
+    model: Option<str>,
+    window: Option<u64>,
+) -> Option<domain.CompactionLimit> needs { std.sys.Fs } {
+    let limit = match harness {
+        .Claude => limits.claude_compaction(model)?,
+        .Codex => limits.codex_compaction()?,
+        .Agy => domain.CompactionLimit {
+            tokens: limits.agy_compact?.tokens(window)?,
+            set_in: "AGY_CLI_AUTO_COMPACT_OVERRIDE",
+        },
+    }
+    if window is .Some(w) && limit.tokens >= w { .None } else { .Some(limit) }
+}
+
+priv fn ContextLimits.claude_compaction(
+    limits: ContextLimits,
+    model: Option<str>,
+) -> Option<domain.CompactionLimit> needs { std.sys.Fs } {
+    let is_enabled: Option<bool> = .None
+    let limit: Option<(str, ClaudeWindow)> = .None
+    for file in limits.claude_settings {
+        let .Some(settings) = read_json(file.path) ?? .None else { continue }
+        if is_enabled is .None { is_enabled = auto_compact_enabled(settings) }
+        if limit is .None && claude_window_setting(settings, model) is .Some(window) {
+            limit = .Some((file.name.clone(), window))
+        }
+    }
+    if limits.claude_never_compacts || is_enabled == .Some(false) { return .None }
+    if limits.claude_compact is .Some(tokens) {
+        return .Some(domain.CompactionLimit { tokens, set_in: "CLAUDE_CODE_AUTO_COMPACT_WINDOW" })
+    }
+    match limit? {
+        (name, .Tokens { tokens }) => .Some(domain.CompactionLimit { tokens, set_in: name }),
+        (_, .Auto) => .None,
+    }
+}
+
+/// Every file that Claude Code reads `autoCompactWindow` from, highest precedence first.
+/// <https://code.claude.com/docs/en/settings#settings-precedence>
+priv fn claude_settings_files(config_dir: str, project: Option<str>) -> Vec<SettingsFile> needs { std.sys.Fs } {
+    let managed_dir = if std.os.target() == .MacOs { "/Library/Application Support/ClaudeCode" } else { "/etc/claude-code" }
+    let files: Vec<SettingsFile> = [
+        SettingsFile { name: "managed-settings.json", path: std.path.join(managed_dir, "managed-settings.json") },
+    ]
+    let user = std.path.join(config_dir, "settings.json")
+    if project is .Some(dir) {
+        // One local file serves a whole repository and its worktrees. Before 2.1.211 it was in the project.
+        if main_checkout(dir) is .Some(main) { files.push(local_settings(main)) }
+        files.push(local_settings(dir))
+        // In the home directory, they are the same file.
+        let shared = std.path.join(dir, ".claude/settings.json")
+        if shared != user { files.push(SettingsFile { name: "project settings.json", path: shared }) }
+    }
+    files.push(SettingsFile { name: "user settings.json", path: user })
+    files
+}
+
+priv fn local_settings(dir: str) -> SettingsFile {
+    SettingsFile { name: "settings.local.json", path: std.path.join(dir, ".claude/settings.local.json") }
+}
+
+priv fn auto_compact_enabled(settings: std.json.Value) -> Option<bool> {
+    settings.get_view("autoCompactEnabled")?.as_bool()
+}
+
+/// The window that a settings file gives a model.
+@derive(Copy)
+priv enum ClaudeWindow {
+    /// Claude Code doesn't report where this compacts.
+    Auto,
+    Tokens { tokens: u64 },
+}
+
+/// What a file sets for the model, or else what it sets for all of them.
+priv fn claude_window_setting(settings: std.json.Value, model: Option<str>) -> Option<ClaudeWindow> {
+    if model is .Some(id) && settings.get_view("modelSettings") is .Some(.Object { keys, values }) {
+        for i in 0..keys.len() {
+            if claude_model_name(keys[i]) != claude_model_name(id) { continue }
+            if window_in(values[i]) is .Some(window) { return .Some(window) }
+        }
+    }
+    window_in(settings)
+}
+
+/// Claude Code skips a size that it doesn't accept.
+priv fn window_in(settings: std.json.Value) -> Option<ClaudeWindow> {
+    let window = settings.get_view("autoCompactWindow")?
+    if window.as_str() == .Some("auto") { return .Some(.Auto) }
+    let tokens = window.as_u64()?
+    if tokens >= LEAST_CLAUDE_COMPACT { .Some(.Tokens { tokens }) } else { .None }
+}
+
+/// A model's ID without `[1m]` or a release date, which is how Claude Code matches `modelSettings`.
+priv fn claude_model_name(id: str) -> str {
+    let name = std.text.strip_suffix(id, "[1m]") ?? id
+    let .Ok(parts) = try std.text.rsplit_once(name, "-") else { return name }
+    if is_date(parts.after) { parts.before } else { name }
+}
+
+/// Whether it is written as Anthropic writes a release date: `20261225`.
+priv fn is_date(text: str) -> bool {
+    for i in 0..text.len() {
+        if !std.text.is_ascii_digit(text.byte(i)) { return false }
+    }
+    text.len() == 8
+}
+
+/// <https://learn.chatgpt.com/docs/config-file/config-basic#configuration-precedence>
+priv fn ContextLimits.codex_compaction(limits: ContextLimits) -> Option<domain.CompactionLimit> needs { std.sys.Fs } {
+    let user = codex_config(std.path.join(limits.codex_home, "config.toml"))
+    let layers: Vec<(str, toml.Value)> = []
+    for dir in limits.trusted_project_dirs(user) {
+        layers.push(("project config.toml", codex_config(std.path.join(dir, "config.toml"))))
+    }
+    layers.push(("user config.toml", user))
+    layers.push(("system config.toml", codex_config("/etc/codex/config.toml")))
+
+    // Any scope but the default counts only part of the context, which can't be measured from here.
+    for (_, config) in layers {
+        let .Some(scope) = config.get_str("model_auto_compact_token_limit_scope") else { continue }
+        if scope != "total" { return .None }
+        break
+    }
+    for (name, config) in layers {
+        let .Some(tokens) = config.get_int("model_auto_compact_token_limit") else { continue }
+        if tokens > 0 { return .Some(domain.CompactionLimit { tokens: tokens.to_u64(), set_in: name.clone() }) }
+    }
+    .None
+}
+
+/// One that can't be read sets nothing.
+priv fn codex_config(path: str) -> toml.Value needs { std.sys.Fs } {
+    let config = read_toml(path) ?? .None
+    config ?? .Table { entries: [] }
+}
+
+/// The `.codex` directories between the session's and its repository's root, closest first.
+/// Codex ignores them until the user trusts the project, which it records in the user's config.
+priv fn ContextLimits.trusted_project_dirs(limits: ContextLimits, user: toml.Value) -> Vec<str> needs { std.sys.Fs } {
+    let dirs: Vec<str> = []
+    let .Some(cwd) = limits.cwd else { return dirs }
+    let .Some(projects) = user.get("projects") else { return dirs }
+    let root = checkout_root(cwd) ?? cwd.clone()
+    let main = main_checkout(cwd) ?? root.clone()
+    for dir in ancestors(cwd) {
+        let config_dir = std.path.join(dir, ".codex")
+        if is_trusted(projects, [dir.clone(), root.clone(), main.clone()]) && config_dir != limits.codex_home { dirs.push(config_dir) }
+        if dir == root { break }
+    }
+    dirs
+}
+
+/// The first of `dirs` that the user decided about counts.
+priv fn is_trusted(projects: toml.Value, dirs: [str]) -> bool {
+    for dir in dirs {
+        let .Some(project) = projects.get(dir) else { continue }
+        if project.get_str("trust_level") is .Some(level) { return level == "trusted" }
+    }
+    false
+}
+
+/// A directory and each one above it.
+priv fn ancestors(dir: str) -> Vec<str> {
+    let dirs: Vec<str> = [dir.clone()]
+    while std.path.parent_view(dirs[dirs.len() - 1]) is .Some(parent) {
+        if parent.is_empty() || parent == dirs[dirs.len() - 1] { break }
+        dirs.push(parent.to_owned())
+    }
+    dirs
+}
+
+/// The root of the git checkout or worktree that holds `dir`.
+priv fn checkout_root(dir: str) -> Option<str> needs { std.sys.Fs } {
+    for above in ancestors(dir) {
+        if is_there(std.path.join(above, ".git")) { return .Some(above.clone()) }
+    }
+    .None
+}
+
+/// As `checkout_root`, but for a linked worktree it is the root of the checkout it was made from.
+priv fn main_checkout(dir: str) -> Option<str> needs { std.sys.Fs } {
+    let root = checkout_root(dir)?
+    // A worktree's `.git` is a file: `gitdir: <main checkout>/.git/worktrees/<name>`
+    let link = std.sys.Fs.read_text(std.path.join(root, ".git")) ?? ""
+    let git_dir = std.text.strip_prefix(link, "gitdir:") ?? ""
+    let worktrees = std.path.parent(git_dir.trim()) ?? ""
+    .Some(std.text.strip_suffix(worktrees, "/.git/worktrees") ?? root)
+}
+
+priv fn CompactAt.tokens(at: CompactAt, window: Option<u64>) -> Option<u64> {
+    match at {
+        .Tokens { tokens } => .Some(tokens),
+        // Part of a token doesn't count.
+        .PercentOfWindow { percent } => .Some((window?.to_f64() * percent / 100.0).to_u64()),
+    }
+}
+
+/// Reads a positive number of tokens, such as `200000`, `200k` or `0.5M`.
+priv fn parse_tokens(setting: str) -> Option<u64> {
+    let value = setting.trim()
+    let (number, unit): (str, f64) = if value.ends_with("k") || value.ends_with("K") {
+        (value[..value.len() - 1].clone(), 1_000.0)
+    } else if value.ends_with("m") || value.ends_with("M") {
+        (value[..value.len() - 1].clone(), 1_000_000.0)
+    } else {
+        (value, 1.0)
+    }
+    let tokens = (try std.num.parse_f64(number)).ok()? * unit
+    if tokens >= 1.0 && tokens < std.f64.INFINITY { .Some(tokens.to_u64()) } else { .None }
+}
+
+priv fn parse_compact_at(setting: str) -> Option<CompactAt> {
+    let value = setting.trim()
+    if !value.ends_with("%") { return .Some(.Tokens { tokens: parse_tokens(value)? }) }
+    let percent = (try std.num.parse_f64(value[..value.len() - 1])).ok()?
+    if percent > 0.0 && percent <= 100.0 { .Some(.PercentOfWindow { percent }) } else { .None }
+}

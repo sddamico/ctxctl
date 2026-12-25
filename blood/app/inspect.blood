@@ -1,0 +1,123 @@
+/// What a session holds and how full it is.
+namespace app
+
+/// What `context_inspect` was asked for. The app fills in what the caller leaves out.
+@derive(Copy)
+pub struct InspectRequest { pub detail: domain.InspectDetail, pub limit: Option<u64> = .None }
+
+pub struct InspectResult {
+    pub indexed_through: Option<domain.EventSeq>,
+    pub total_events: u64,
+    pub compactions: u64,
+    pub estimated_active_tokens: u64,
+    pub model: Option<domain.RedactedName>,
+    pub last_usage: Option<domain.UsageSnapshot>,
+    pub usage: ContextUsage,
+    pub detail: InspectedDetail,
+}
+
+/// One case per `domain.InspectDetail`.
+pub enum InspectedDetail {
+    Summary { skipped: domain.SkippedRows },
+    Turns { events: Vec<domain.EventSummary> },
+    Largest { events: Vec<domain.EventSummary> },
+    Trail {
+        trail: domain.ArtifactTrail,
+        omitted: domain.TrailOmitted,
+        workspace: Option<domain.WorkspaceSnapshot>,
+    },
+}
+
+/// How much a session can hold and what it has cost, as far as its model and settings say.
+@derive(Eq, Show)
+pub struct ContextUsage {
+    pub context_window: Option<u64>,
+    /// Left out if the window is smaller.
+    pub compaction_limit: Option<domain.CompactionLimit>,
+    pub estimated_cost_usd: Option<f64>,
+}
+
+pub fn CtxApp.inspect(
+    app: CtxApp,
+    move session: BoundSession,
+    request: InspectRequest,
+) -> InspectResult needs { store.Storage } fails { ArchiveError, domain.TranscriptNotFound } {
+    let BoundSession { key, transcript_path, reported_window } = move session
+    try {
+        let archive = up_to_date_archive(app, key, transcript_path)?
+        defer archive.close()
+        let counts = archive.event_counts()?
+        let recorded = archive.recorded_usage()?
+        InspectResult {
+            indexed_through: counts.indexed_through,
+            total_events: counts.total,
+            compactions: counts.compactions,
+            estimated_active_tokens: counts.estimated_active_tokens,
+            model: recorded.model.clone(),
+            last_usage: recorded.usage.last(),
+            usage: context_usage(app, key, reported_window, recorded)?,
+            detail: app.inspected_detail(key, archive, request)?,
+        }
+    } catch {
+        domain.TranscriptNotFound { session: id } => fail domain.TranscriptNotFound { session: id }
+        std.sys.IoError { path, kind } => fail ArchiveError.File { path, kind }
+        e => fail sqlite_error(e)
+    }
+}
+
+priv fn CtxApp.inspected_detail(
+    app: CtxApp,
+    key: domain.SessionKey,
+    archive: store.SessionArchive,
+    request: InspectRequest,
+) -> InspectedDetail needs { store.Storage } fails { sqlite.Error } {
+    let limit = request.limit ?? domain.DEFAULT_INSPECT_LIMIT
+    match request.detail {
+        .Summary => .Summary { skipped: archive.skipped_rows()? },
+        .Turns => .Turns { events: archive.list_events(.Oldest, limit, domain.EVENT_PREVIEW_CHARS)? },
+        .Largest => .Largest { events: archive.list_events(.Heaviest, limit, domain.EVENT_PREVIEW_CHARS)? },
+        .Trail => {
+            let (trail, omitted) = archive.artifact_trail()?.bounded(
+                std.num.max(limit, domain.INSPECT_TRAIL_MUTATIONS),
+                std.num.min(limit, domain.INSPECT_TRAIL_MAX_READS),
+                std.num.min(limit, domain.INSPECT_TRAIL_MAX_EXECS),
+            )
+            .Trail { trail, omitted, workspace: app.archives.latest_workspace_snapshot(key, .Live)? }
+        }
+    }
+}
+
+priv fn context_usage(
+    app: CtxApp,
+    key: domain.SessionKey,
+    reported_window: Option<domain.ReportedWindow>,
+    recorded: store.RecordedUsage,
+) -> ContextUsage needs { store.Storage } fails { sqlite.Error } {
+    let model: Option<str> = if recorded.model is .Some(name) { .Some("${name.as_str()}") } else { .None }
+    let known_window = app.known_window(key, reported_window, recorded, model)?
+    let context_window = window_in_force(app.config.context_limits, key.harness(), known_window)
+    ContextUsage {
+        context_window,
+        compaction_limit: compaction_in_force(app.config.context_limits, key.harness(), model, context_window),
+        estimated_cost_usd: recorded.usage.estimate_cost_usd(),
+    }
+}
+
+/// The window of the model in use, from the transcript, the harness or the catalog.
+priv fn CtxApp.known_window(
+    app: CtxApp,
+    key: domain.SessionKey,
+    reported: Option<domain.ReportedWindow>,
+    recorded: store.RecordedUsage,
+    model: Option<str>,
+) -> Option<u64> needs { store.Storage } fails { sqlite.Error } {
+    if recorded.context_window is .Some(_) { return recorded.context_window }
+    // Whatever model the last reply names, because the transcript is written later.
+    if reported is .Some(window) { return .Some(window.tokens) }
+    let .Some(name) = model else { return .None }
+    // One reported earlier counts only while the replies come from its model.
+    if app.archives.latest_reported_window(key, .Live)? is .Some(earlier) && domain.is_same_model(name, earlier.model) {
+        return .Some(earlier.tokens)
+    }
+    if domain.lookup_model(name) is .Some(spec) { .Some(spec.context_window) } else { .None }
+}

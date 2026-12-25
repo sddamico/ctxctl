@@ -1,0 +1,183 @@
+namespace app
+
+test "token counts read as the harnesses read them" {
+    for (value, tokens) in [
+        ("200000", Option<u64>.Some(200_000)),
+        (" 200k ", .Some(200_000)),
+        ("0.5M", .Some(500_000)),
+        ("0", .None),
+        ("-5k", .None),
+        ("k", .None),
+        ("", .None),
+        ("inf", .None),
+        ("many", .None),
+    ] {
+        assert parse_tokens(value) == tokens
+    }
+    assert parse_compact_at("80%") == .Some(.PercentOfWindow { percent: 80.0 })
+    assert parse_compact_at("800K") == .Some(.Tokens { tokens: 800_000 })
+    assert parse_compact_at("120%") == .None
+}
+
+/// Claude Code's settings files, highest precedence first, holding `contents`.
+priv fn claude_limits(dir: str, contents: [str]) -> ContextLimits needs { std.sys.Fs } fails { std.sys.IoError } {
+    let claude_settings: Vec<SettingsFile> = []
+    for i in 0..contents.len() {
+        let name = ["first", "second"][i]
+        write("$dir/$name", contents[i])?
+        claude_settings.push(SettingsFile { name: name.clone(), path: "$dir/$name" })
+    }
+    ContextLimits { claude_settings }
+}
+
+/// Where a session of Opus compacts, as `<file or variable> <tokens>`.
+priv fn limit_of(limits: ContextLimits, harness: domain.Harness) -> str needs { std.sys.Fs } {
+    let limit = compaction_in_force(limits, harness, .Some("claude-opus-5-6"), .Some(1_000_000))
+    if limit is .Some(l) { "${l.set_in} ${l.tokens}" } else { "none" }
+}
+
+test "the highest Claude settings file that sets a window for the model decides" {
+    provide { std.sys.Host } {
+        let dir = test_dir()?
+        defer dir.close_quiet()
+        let (small, large) = ("{\"autoCompactWindow\":200000}", "{\"autoCompactWindow\":300000}")
+        for (contents, expected) in [
+            ([large.clone(), small.clone()], "first 300000"),
+            (["{}", small.clone()], "second 200000"),
+            // A file that can't be read sets nothing.
+            (["{", small.clone()], "second 200000"),
+            ([large.clone(), for_model("claude-opus-5-6", "200000")], "first 300000"),
+            ([for_model("claude-opus-5-6", "300000"), "{}"], "first 300000"),
+            ([for_model("claude-opus-5-6[1m]", "300000"), "{}"], "first 300000"),
+            ([for_model("claude-opus-5-6-20261101", "300000"), "{}"], "first 300000"),
+            ([for_model("claude-sonnet-5-5", "300000"), "{}"], "first 500000"),
+            ([for_model("claude-opus-5-6", "\"auto\""), small.clone()], "none"),
+            // Claude Code skips a size it doesn't accept.
+            (["{\"autoCompactWindow\":5}", small.clone()], "second 200000"),
+        ] {
+            assert limit_of(claude_limits(dir.path(), contents)?, .Claude) == expected
+        }
+    }
+}
+
+/// Settings with a window for one model and another for the rest.
+priv fn for_model(model: str, window: str) -> str {
+    "{\"autoCompactWindow\":500000,\"modelSettings\":{\"$model\":{\"autoCompactWindow\":$window}}}"
+}
+
+test "a Claude session that doesn't compact by itself has no limit" {
+    provide { std.sys.Host } {
+        let dir = test_dir()?
+        defer dir.close_quiet()
+        let window = "{\"autoCompactWindow\":200000}"
+        let limits = claude_limits(dir.path(), [window, "{\"autoCompactEnabled\":true}"])?
+        assert limit_of(limits, .Claude) == "first 200000"
+        // The files are read again each time, because the user can change them during the session.
+        write(dir.join("second")?, "{\"autoCompactEnabled\":false}")?
+        assert limit_of(limits, .Claude) == "none"
+        write(dir.join("second")?, "{}")?
+        assert limit_of(limits, .Claude) == "first 200000"
+        limits.claude_never_compacts = true
+        assert limit_of(limits, .Claude) == "none"
+    }
+}
+
+test "a worktree takes its local Claude settings from the main checkout" {
+    provide { std.sys.Host } {
+        let dir = test_dir()?
+        defer dir.close_quiet()
+        let main = dir.join("main")?
+        write("$main/.git/worktrees/wt/HEAD", "")?
+        write(dir.join("worktree/.git")?, "gitdir: $main/.git/worktrees/wt\n")?
+        let files = claude_settings_files(dir.join("home")?, .Some(dir.join("worktree/app")?))
+        // The first is the machine's.
+        assert [file.path.clone() for file in files][1..] == [
+            "$main/.claude/settings.local.json",
+            dir.join("worktree/app/.claude/settings.local.json")?,
+            dir.join("worktree/app/.claude/settings.json")?,
+            dir.join("home/settings.json")?,
+        ]
+    }
+}
+
+test "a session in the home directory has one shared Claude settings file" {
+    provide { std.sys.Host } {
+        let dir = test_dir()?
+        defer dir.close_quiet()
+        let names: Vec<str> = []
+        for file in claude_settings_files(dir.join(".claude")?, .Some(dir.path().clone())) {
+            if file.path == dir.join(".claude/settings.json")? { names.push(file.name.clone()) }
+        }
+        assert names == ["user settings.json"]
+    }
+}
+
+test "the closest trusted Codex config decides" {
+    provide { std.sys.Host } {
+        let dir = test_dir()?
+        defer dir.close_quiet()
+        let repo = dir.join("repo")?
+        std.sys.Fs.make_dir_all("$repo/.git")?
+        std.sys.Fs.make_dir_all("$repo/app/src")?
+        let limits = ContextLimits { codex_home: dir.join(".codex")?, cwd: .Some("$repo/app/src") }
+        let user = dir.join(".codex/config.toml")?
+        // A table that `--profile` no longer reads.
+        let old_profile = "[profiles.small]\nmodel_auto_compact_token_limit = 50000\n"
+        let trusting = "model_auto_compact_token_limit = 200000\n[projects.\"$repo\"]\ntrust_level = \"trusted\"\n$old_profile"
+
+        write(user, trusting)?
+        assert limit_of(limits, .Codex) == "user config.toml 200000"
+        write("$repo/.codex/config.toml", "model_auto_compact_token_limit = 300000")?
+        assert limit_of(limits, .Codex) == "project config.toml 300000"
+        write("$repo/app/.codex/config.toml", "model_auto_compact_token_limit = 150000")?
+        assert limit_of(limits, .Codex) == "project config.toml 150000"
+        write(user, trusting.replace("\"trusted\"", "\"untrusted\""))?
+        assert limit_of(limits, .Codex) == "user config.toml 200000"
+        write(user, "model_auto_compact_token_limit = 200000\nmodel_auto_compact_token_limit_scope = \"body_after_prefix\"")?
+        assert limit_of(limits, .Codex) == "none"
+    }
+}
+
+test "a limit counts only below the model's window" {
+    provide { std.sys.Host } {
+        let limits = ContextLimits {
+            claude_unknown_model_window: .Some(262_144),
+            claude_compact: .Some(400_000),
+            agy_compact: .Some(.PercentOfWindow { percent: 80.0 }),
+        }
+        for (harness, known, window, tokens) in [
+            (domain.Harness.Claude, Option<u64>.None, Option<u64>.Some(262_144), Option<u64>.None),
+            (.Claude, .Some(1_000_000), .Some(1_000_000), .Some(400_000)),
+            (.Codex, .Some(475_000), .Some(475_000), .None),
+            (.Agy, .Some(1_000_000), .Some(1_000_000), .Some(800_000)),
+            (.Agy, .None, .None, .None),
+        ] {
+            assert window_in_force(limits, harness, known) == window
+            let limit = compaction_in_force(limits, harness, .None, window)
+            assert limit.map({ move l => l.tokens }) == tokens
+        }
+    }
+}
+
+test "the environment says where everything is and when a session compacts" {
+    let set = std.sys.EnvMap.from([
+        ("HOME", "/home/u"),
+        ("XDG_STATE_HOME", ""),
+        ("CODEX_HOME", "/codex"),
+        ("CLAUDE_PROJECT_DIR", "/work"),
+        ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "50k"),
+        ("DISABLE_COMPACT", "false"),
+        ("AGY_CLI_AUTO_COMPACT_OVERRIDE", "80%"),
+        ("CTXCTL_AGY_METER", "0"),
+        ("ANTHROPIC_BASE_URL", ""),
+    ])?
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(move set) } {
+        let config = Config.from_env()
+        assert config.state_dir == "/home/u/.local/state/ctxctl"
+        assert config.claude_config_dir == "/home/u/.claude" && config.codex_home == "/codex"
+        assert !config.agy_meter && !config.anthropic_base_url
+        // Claude Code raises a window that is too small.
+        assert config.context_limits.claude_compact == .Some(100_000) && !config.context_limits.claude_never_compacts
+        assert config.context_limits.agy_compact == .Some(.PercentOfWindow { percent: 80.0 })
+    }
+}

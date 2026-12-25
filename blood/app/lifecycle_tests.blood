@@ -1,0 +1,97 @@
+namespace app
+
+test "only a session that lost its context gets its files back" {
+    provide { std.sys.Host, sqlite.Native } {
+        let t = test_app()?
+        defer close_app(move t)
+        let claude = claude_hook("s1", .None, t.dir.join("s1.jsonl")?)
+        let codex = HookIdentity.Codex { rollout: t.dir.join("rollout-2026-12-16T10-00-00-${THREADS[0]}.jsonl")? }
+        for source in [domain.SessionSource.Startup, .Resume, .Clear, .Compact, .Other] {
+            let started = t.app.session_started(claude.clone().bind()?, source, .None)
+            assert started.failures.is_empty()
+            assert started.lost_context is .Some(_) == (source == .Clear || source == .Compact)
+            assert t.app.session_started(codex.clone().bind()?, source, .None).lost_context is .Some(_) == (source == .Compact)
+        }
+    }
+}
+
+test "a session gets its files back when nothing new can be recorded" {
+    provide { std.sys.Host, sqlite.Native } {
+        let t = test_app()?
+        defer close_app(move t)
+        let path = t.dir.join("s1.jsonl")?
+        write(path, sample("claude_sample")?)?
+        assert t.app.before_compaction(claude_session("s1", path)?, .None).is_empty()
+
+        std.sys.Fs.remove(path)?
+        std.sys.Fs.make_dir_all(path)?
+        let registry = sqlite.Connection.open(t.dir.join("state/registry.db")?)?
+        defer registry.close()
+        registry.run_script("DROP TABLE workspace_snapshots")?
+        let started = t.app.session_started(claude_session("s1", path)?, .Compact, .Some(t.dir.join("gone")?))
+        assert [failure.step for failure in started.failures] == [Step.CaptureWorkspace, .Index]
+        let .Some(context) = started.lost_context else { fail std.NotFound {} }
+        assert !context.trail.entries.is_empty()
+        assert context.workspace == .Some(.Unavailable { reason: "working directory does not exist" })
+    }
+}
+
+test "sessions that share a checkout keep trails of their own" {
+    provide { std.sys.Host, sqlite.Native } {
+        let t = test_app()?
+        defer close_app(move t)
+        let repo = t.dir.join("repo")?
+        check_out(repo)?
+        write("$repo/a.rs", "fn a() {}")?
+        for (id, file) in [("s1", "a.rs"), ("s2", "b.rs")] {
+            let path = t.dir.join("$id.jsonl")?
+            write(path, tool_use("c1", "Edit", file))?
+            let started = t.app.session_started(claude_session(id, path)?, .Compact, .Some(repo.clone()))
+            assert started.failures.is_empty()
+            let .Some(context) = started.lost_context else { fail std.NotFound {} }
+            assert context.trail.entries == [.Edit { path: file.clone(), status: .Attempted }]
+            let .Some(.Dirty { changed_paths, .. }) = context.workspace else { fail std.NotFound {} }
+            assert changed_paths == ["a.rs"]
+        }
+    }
+}
+
+test "a session that compacts gets back the checkout that was captured before" {
+    provide { std.sys.Host, sqlite.Native } {
+        let t = test_app()?
+        defer close_app(move t)
+        let path = t.dir.join("s1.jsonl")?
+        assert t.app.before_compaction(claude_session("s1", path)?, .Some(t.dir.path().clone())).is_empty()
+        let started = t.app.session_started(claude_session("s1", path)?, .Compact, .None)
+        let .Some(context) = started.lost_context else { fail std.NotFound {} }
+        assert context.workspace == .Some(.NotARepo)
+    }
+}
+
+test "a turn has one meter" {
+    provide { std.sys.Host, sqlite.Native } {
+        let t = test_app()?
+        defer close_app(move t)
+        let path = t.dir.join("s1.jsonl")?
+        assert t.app.turn_started(claude_session("s1", path)?)? is .None
+        write(path, sample("claude_sample")?)?
+        let .Some(meter) = t.app.turn_started(claude_session("s1", path)?)? else { fail std.NotFound {} }
+        assert meter.turn == 1
+        // Two hooks can fire for the same turn.
+        assert t.app.turn_started(claude_session("s1", path)?)? is .None
+    }
+}
+
+test "agy's meter can be turned off" {
+    provide { std.sys.Host, sqlite.Native } {
+        let dir = test_dir()?
+        defer dir.close_quiet()
+        write(dir.join("c1/.system_generated/logs/transcript_full.jsonl")?, sample("agy_sample")?)?
+        for is_on in [false, true] {
+            let config = test_config(dir.path())
+            config.agy_meter = is_on
+            let hook = HookIdentity.Agy { conversation_id: "c1", artifacts_dir: dir.join("c1")? }
+            assert CtxApp.open(config)?.turn_started(hook.bind()?)? is .Some(_) == is_on
+        }
+    }
+}

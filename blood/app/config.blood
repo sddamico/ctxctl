@@ -1,0 +1,38 @@
+/// Where everything is, and what the user set. The environment is read here and nowhere else.
+namespace app
+
+pub struct Config {
+    pub state_dir: str,
+    // The harnesses' directories stay in this package, which alone knows what is in them.
+    priv claude_config_dir: str,
+    priv codex_home: str,
+    priv agy_data_dir: str,
+    /// Where Antigravity keeps its plugins, wherever its data is.
+    priv agy_config_dir: str,
+    /// Whether the shell sets `ANTHROPIC_BASE_URL`. Its value can hold a credential.
+    priv anthropic_base_url: bool,
+    /// The shell's `ENABLE_TOOL_SEARCH`.
+    priv enable_tool_search: Option<str>,
+    /// Whether to show the meter in Antigravity.
+    priv agy_meter: bool,
+    priv context_limits: ContextLimits,
+}
+
+pub fn Config.from_env() -> Config needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? "."
+    let state_home = std.sys.Env.var_non_empty("XDG_STATE_HOME") ?? std.path.join(home, ".local/state")
+    let claude_config_dir = std.sys.Env.var_non_empty("CLAUDE_CONFIG_DIR") ?? std.path.join(home, ".claude")
+    let codex_home = std.sys.Env.var_non_empty("CODEX_HOME") ?? std.path.join(home, ".codex")
+    let agy_data_dir = std.sys.Env.var_non_empty("ANTIGRAVITY_APP_DATA_DIR") ?? std.path.join(home, ".gemini/antigravity-cli")
+    Config {
+        state_dir: std.sys.Env.var_non_empty("CTXCTL_STATE_DIR") ?? std.path.join(state_home, "ctxctl"),
+        context_limits: context_limits_from_env(claude_config_dir, codex_home),
+        claude_config_dir,
+        codex_home,
+        agy_data_dir,
+        agy_config_dir: std.path.join(home, ".gemini/config"),
+        anthropic_base_url: std.sys.Env.var_non_empty("ANTHROPIC_BASE_URL") is .Some(_),
+        enable_tool_search: std.sys.Env.var("ENABLE_TOOL_SEARCH"),
+        agy_meter: std.sys.Env.var("CTXCTL_AGY_METER") != .Some("0"),
+    }
+}

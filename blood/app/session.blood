@@ -1,0 +1,152 @@
+/// Decides which session a tool call or a hook belongs to, and which transcript is that session's. It is
+/// the only code that knows where each harness keeps its transcripts.
+namespace app
+
+/// What a harness says about a tool call.
+pub enum CallIdentity {
+    /// The `PreToolUse` hook recorded which session made this call.
+    ClaudeToolUse { tool_use_id: str },
+    CodexThread { thread_id: str },
+    AgyConversation { conversation_id: str, artifacts_dir: Option<str> },
+}
+
+/// What a harness says about the session that a hook runs in.
+pub enum HookIdentity {
+    /// A subagent's hooks give its `agent_id`, but the main session's transcript.
+    Claude {
+        session_id: str,
+        agent_id: Option<str>,
+        main_transcript: str,
+        /// A subagent's hooks report the subagent's.
+        window: Option<domain.ReportedWindow>,
+    },
+    /// Codex's hooks give the root session's ID, so only the rollout's name says which thread this is.
+    Codex { rollout: str },
+    Agy { conversation_id: str, artifacts_dir: str },
+}
+
+/// A session and the transcript that is its own. Every use case that reads an archive takes one, and
+/// only this file makes them, because indexing another session's transcript replaces the archive.
+///
+/// It is linear, so a handler runs exactly one use case on it. One that needs two is missing a use case.
+pub linear struct BoundSession {
+    priv key: domain.SessionKey,
+    /// The file may not exist yet: a harness can run a session's first hooks before it writes one.
+    priv transcript_path: str,
+    /// The window that the harness reported with this call or hook.
+    priv reported_window: Option<domain.ReportedWindow>,
+}
+
+/// The harness that shows the results to its model.
+pub fn BoundSession.harness(session: BoundSession) -> domain.Harness { session.key.harness() }
+
+pub fn HookIdentity.bind(
+    move identity: HookIdentity,
+) -> BoundSession needs { std.sys.Fs } fails { domain.SessionBindingError } {
+    match move identity {
+        .Claude { session_id, agent_id: .Some(agent), main_transcript, window } if !agent.is_empty() => {
+            let session_dir = std.text.strip_suffix(main_transcript, ".jsonl") ?? main_transcript
+            BoundSession {
+                key: .Claude { session_id, agent_id: .Some(agent.clone()) },
+                transcript_path: "$session_dir/subagents/agent-$agent.jsonl",
+                reported_window: window,
+            }
+        }
+        .Claude { session_id, main_transcript, window, .. } => BoundSession {
+            key: .Claude { session_id, agent_id: .None },
+            transcript_path: main_transcript,
+            reported_window: window,
+        },
+        .Codex { rollout } => {
+            let .Some(thread_id) = transcript.codex_thread_id(rollout) else { fail .UnnamedRollout { rollout } }
+            BoundSession { key: .Codex { thread_id }, transcript_path: rollout, reported_window: .None }
+        }
+        .Agy { conversation_id, artifacts_dir } => BoundSession {
+            key: .Agy { conversation_id },
+            transcript_path: agy_transcript(artifacts_dir),
+            reported_window: .None,
+        },
+    }
+}
+
+/// The session that made a tool call, or a failure. It never falls back to a guess.
+pub fn CtxApp.bind_call(
+    app: CtxApp,
+    move identity: CallIdentity,
+) -> BoundSession needs { store.Storage } fails { ArchiveError, domain.TranscriptNotFound, domain.SessionBindingError } {
+    match move identity {
+        .ClaudeToolUse { tool_use_id } => {
+            let recorded = app.archives.call_binding(tool_use_id) catch { e => fail sqlite_error(e) }
+            let .Some(binding) = recorded else { fail domain.SessionBindingError.UnregisteredToolCall { tool_use_id } }
+            let store.CallBinding { key, transcript_path, reported_window } = binding
+            BoundSession { key, transcript_path, reported_window }
+        }
+        .CodexThread { thread_id } => {
+            let rollout = app.codex_rollout(thread_id) catch { e => fail sqlite_error(e) }
+            written(.Codex { thread_id }, rollout)?
+        }
+        .AgyConversation { conversation_id, artifacts_dir } => {
+            let dir = artifacts_dir ?? std.path.join(app.config.agy_data_dir, "brain/$conversation_id")
+            written(.Agy { conversation_id }, .Some(agy_transcript(dir)))?
+        }
+    }
+}
+
+/// Records which session made a Claude Code tool call, because the call itself doesn't say.
+pub fn CtxApp.bind_claude_tool_call(
+    app: CtxApp,
+    tool_use_id: str,
+    move session: BoundSession,
+) needs { store.Storage } fails { ArchiveError } {
+    let BoundSession { key, transcript_path, reported_window } = move session
+    app.archives.record_call_binding(tool_use_id, key, transcript_path, reported_window) catch { e => fail sqlite_error(e) }
+}
+
+priv fn written(
+    move key: domain.SessionKey,
+    move transcript_path: Option<str>,
+) -> BoundSession needs { std.sys.Fs } fails { domain.TranscriptNotFound } {
+    if transcript_path is .Some(path) && is_there(path) {
+        return BoundSession { key, transcript_path: path, reported_window: .None }
+    }
+    fail domain.TranscriptNotFound { session: key.canonical_id() }
+}
+
+priv fn CtxApp.codex_rollout(
+    app: CtxApp,
+    thread_id: str,
+) -> Option<str> needs { store.Storage } fails { sqlite.Error } {
+    if app.archives.session(.Codex { thread_id: thread_id.clone() })? is .Some(known) {
+        if is_rollout_of(known.transcript_path, thread_id) && is_there(known.transcript_path) {
+            return .Some(known.transcript_path.clone())
+        }
+    }
+    find_rollout(std.path.join(app.config.codex_home, "sessions"), thread_id)
+}
+
+/// Codex keeps its rollouts in a directory for each day.
+priv fn find_rollout(dir: str, thread_id: str) -> Option<str> needs { std.sys.Fs } {
+    for entry in std.sys.Fs.list(dir) ?? [] {
+        let path = std.path.join(dir, entry.name)
+        if entry.kind == .Dir {
+            if find_rollout(path, thread_id) is .Some(rollout) { return .Some(rollout) }
+        } else if is_rollout_of(path, thread_id) {
+            return .Some(path)
+        }
+    }
+    .None
+}
+
+priv fn is_rollout_of(path: str, thread_id: str) -> bool {
+    path.ends_with(".jsonl") && transcript.codex_thread_id(path) == .Some(thread_id.clone())
+}
+
+/// `transcript.jsonl` truncates fields, so it is used only where agy wrote no full one.
+priv fn agy_transcript(artifacts_dir: str) -> str needs { std.sys.Fs } {
+    let full = std.path.join(artifacts_dir, ".system_generated/logs/transcript_full.jsonl")
+    let short = std.path.join(artifacts_dir, ".system_generated/logs/transcript.jsonl")
+    if !is_there(full) && is_there(short) { short } else { full }
+}
+
+/// Whether there is a file or directory that ctxctl can see at `path`.
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }

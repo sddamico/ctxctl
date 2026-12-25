@@ -1,0 +1,129 @@
+/// What happens at each point of a session that a harness has a hook for.
+namespace app
+
+/// A step that failed. The steps after it still ran, because each is worth having without the others.
+@derive(Eq, Show)
+pub struct StepFailure { pub step: Step, pub why: ArchiveError }
+
+@derive(Copy, Eq, Show)
+pub enum Step { Index, CaptureWorkspace, ListFiles }
+
+pub struct SessionStarted {
+    /// What the session did, if its harness has just dropped that from the model's context.
+    pub lost_context: Option<domain.PostCompactContext>,
+    pub failures: Vec<StepFailure>,
+}
+
+/// The session's meter, at most once per turn: two hooks can fire for the same one.
+pub fn CtxApp.turn_started(
+    app: CtxApp,
+    move session: BoundSession,
+) -> Option<domain.MeterSnapshot> needs { store.Storage } fails { ArchiveError } {
+    let BoundSession { key, transcript_path, reported_window } = move session
+    if key.harness() == .Agy && !app.config.agy_meter { return .None }
+    try {
+        let archive = up_to_date_archive(app, key, transcript_path)?
+        defer archive.close()
+        let recorded = archive.recorded_usage()?
+        if reported_window is .Some(window) { app.archives.record_reported_window(key, window)? }
+        let .Some(last) = recorded.usage.last() else { return .None }
+        if !app.archives.claim_meter_turn(key, recorded.usage.turns)? { return .None }
+        let usage = context_usage(app, key, reported_window, recorded)?
+        .Some(domain.MeterSnapshot {
+            turn: recorded.usage.turns,
+            context_tokens: last.context_tokens,
+            context_window: usage.context_window,
+            compaction_limit: usage.compaction_limit,
+            cumulative: recorded.usage.cumulative(),
+            estimated_cost_usd: usage.estimated_cost_usd,
+            elapsed_secs: store.unix_now().saturating_sub(recorded.started_at),
+        })
+    } catch {
+        // A harness can run a session's first hooks before it writes the transcript.
+        domain.TranscriptNotFound { .. } => .None
+        std.sys.IoError { path, kind } => fail .File { path, kind }
+        e => fail sqlite_error(e)
+    }
+}
+
+/// Indexes what is about to leave the model's context, and returns what failed.
+pub fn CtxApp.before_compaction(
+    app: CtxApp,
+    move session: BoundSession,
+    cwd: Option<str>,
+) -> Vec<StepFailure> needs { store.Storage, std.sys.Env, std.sys.Process } {
+    let BoundSession { key, transcript_path, .. } = move session
+    let failures: Vec<StepFailure> = []
+    app.index(key, transcript_path, mut failures)
+    if cwd is .Some(dir) { let _ = app.capture_workspace(key, transcript_path, dir, mut failures) }
+    failures
+}
+
+pub fn CtxApp.session_started(
+    app: CtxApp,
+    move session: BoundSession,
+    source: domain.SessionSource,
+    cwd: Option<str>,
+) -> SessionStarted needs { store.Storage, std.sys.Env, std.sys.Process } {
+    let BoundSession { key, transcript_path, .. } = move session
+    let failures: Vec<StepFailure> = []
+    let workspace: Option<domain.WorkspaceSnapshot> = .None
+    if cwd is .Some(dir) { workspace = .Some(app.capture_workspace(key, transcript_path, dir, mut failures)) }
+    if !source.drops_context(key.harness()) { return SessionStarted { lost_context: .None, failures } }
+
+    // What the archive already holds is worth handing back even if the rest can't be indexed.
+    app.index(key, transcript_path, mut failures)
+    if workspace is .None {
+        workspace = app.archives.latest_workspace_snapshot(key, .Live) catch {
+            e => { failures.push(StepFailure { step: .CaptureWorkspace, why: sqlite_error(e) }); .None }
+        }
+    }
+    let trail = app.trail_so_far(key) catch {
+        e => { failures.push(StepFailure { step: .ListFiles, why: e }); return SessionStarted { lost_context: .None, failures } }
+    }
+    SessionStarted { lost_context: .Some(domain.PostCompactContext { trail, workspace }), failures }
+}
+
+/// A session with no transcript yet has nothing to index.
+priv fn CtxApp.index(
+    app: CtxApp,
+    key: domain.SessionKey,
+    transcript_path: str,
+    mut failures: Vec<StepFailure>,
+) needs { store.Storage } {
+    let _ = app.archives.ingest_session(key, transcript_path) catch {
+        domain.TranscriptNotFound { .. } => return
+        std.sys.IoError { path, kind } => { failures.push(StepFailure { step: .Index, why: .File { path, kind } }); return }
+        e => { failures.push(StepFailure { step: .Index, why: sqlite_error(e) }); return }
+    }
+}
+
+/// The checkout as it is now, even if that can't be recorded.
+priv fn CtxApp.capture_workspace(
+    app: CtxApp,
+    key: domain.SessionKey,
+    transcript_path: str,
+    cwd: str,
+    mut failures: Vec<StepFailure>,
+) -> domain.WorkspaceSnapshot needs { store.Storage, std.sys.Env, std.sys.Process } {
+    let snapshot = observe_workspace(cwd)
+    app.archives.record_workspace_snapshot(key, transcript_path, snapshot) catch {
+        e => failures.push(StepFailure { step: .CaptureWorkspace, why: sqlite_error(e) })
+    }
+    snapshot
+}
+
+/// What the archive already holds.
+priv fn CtxApp.trail_so_far(
+    app: CtxApp,
+    key: domain.SessionKey,
+) -> domain.ArtifactTrail needs { store.Storage } fails { ArchiveError } {
+    try {
+        let .Some(archive) = app.archives.archive_at(key, .Live)? else { return domain.ArtifactTrail {} }
+        defer archive.close()
+        archive.artifact_trail()?
+    } catch {
+        std.sys.IoError { path, kind } => fail .File { path, kind }
+        e => fail sqlite_error(e)
+    }
+}

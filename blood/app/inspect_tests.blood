@@ -1,0 +1,120 @@
+namespace app
+
+/// A reply of Claude's, with the tokens it took in.
+priv fn reply(id: str, model: str, input_tokens: u64) -> str {
+    let usage = "{\"input_tokens\":$input_tokens,\"output_tokens\":0}"
+    let content = "[{\"type\":\"text\",\"text\":\"done\"}]"
+    let message = "{\"id\":\"$id\",\"role\":\"assistant\",\"model\":\"$model\",\"usage\":$usage,\"content\":$content}"
+    "{\"type\":\"assistant\",\"message\":$message}\n"
+}
+
+test "the meter and inspect give the same window, limit and cost" {
+    provide { std.sys.Host, sqlite.Native } {
+        let dir = test_dir()?
+        defer dir.close_quiet()
+        let config = test_config(dir.path())
+        config.context_limits = ContextLimits { claude_unknown_model_window: .Some(262_144), claude_compact: .Some(200_000) }
+        let app = CtxApp.open(config)?
+        // Claude Code recognizes only its own models, and takes the declared window for any other.
+        for (model, window, is_priced) in [("local", 262_144u64, false), ("claude-opus-5-6", 1_000_000, true)] {
+            let path = dir.join("$model.jsonl")?
+            write(path, reply("m1", model, 26_214))?
+            let .Some(meter) = app.turn_started(claude_session(model, path)?)? else { fail std.NotFound {} }
+            let usage = app.inspect(claude_session(model, path)?, InspectRequest { detail: .Summary })?.usage
+            assert usage.context_window == .Some(window)
+            assert usage.compaction_limit == .Some(domain.CompactionLimit { tokens: 200_000, set_in: "CLAUDE_CODE_AUTO_COMPACT_WINDOW" })
+            assert usage.estimated_cost_usd is .Some(_) == is_priced
+            assert usage == ContextUsage {
+                context_window: meter.context_window,
+                compaction_limit: meter.compaction_limit,
+                estimated_cost_usd: meter.estimated_cost_usd,
+            }
+        }
+    }
+}
+
+test "the window is the reported one while its model is in use" {
+    provide { std.sys.Host, sqlite.Native } {
+        let t = test_app()?
+        defer close_app(move t)
+        let transcript_path = t.dir.join("s1.jsonl")?
+        let rows = ""
+        let turn: u64 = 0
+        for (reported, model, window) in [
+            // Nothing else knows the window of a model that isn't hosted.
+            (Option<(str, u64)>.Some(("local", 131_072)), "qwen", Option<u64>.Some(131_072)),
+            // A prompt's hook reports nothing.
+            (.None, "qwen", .Some(131_072)),
+            // Another model since then.
+            (.None, "claude-haiku-4-5-20251001", .Some(200_000)),
+            (.Some(("claude-haiku-4-5", 180_000)), "claude-haiku-4-5-20251001", .Some(180_000)),
+            (.None, "claude-haiku-4-5-20251001", .Some(180_000)),
+            // The transcript still ends with a reply of the model before the switch.
+            (.Some(("claude-sonnet-4-5[1m]", 1_000_000)), "claude-haiku-4-5-20251001", .Some(1_000_000)),
+            (.None, "claude-sonnet-4-5-20250929", .Some(1_000_000)),
+            (.None, "qwen", .None),
+        ] {
+            turn += 1
+            rows.push(reply("m$turn", model, 1_000))
+            write(transcript_path, rows)?
+            let hook = HookIdentity.Claude {
+                session_id: "s1",
+                agent_id: .None,
+                main_transcript: transcript_path.clone(),
+                window: reported.clone().map({ move r => domain.ReportedWindow { model: r.0, tokens: r.1 } }),
+            }
+            let .Some(meter) = t.app.turn_started(hook.clone().bind()?)? else { fail std.NotFound {} }
+            assert meter.context_window == window
+            t.app.bind_claude_tool_call("toolu_1", hook.bind()?)?
+            let session = t.app.bind_call(claude_call("toolu_1"))?
+            assert t.app.inspect(session, InspectRequest { detail: .Summary })?.usage.context_window == window
+        }
+    }
+}
+
+test "a session is priced by the model of each reply" {
+    provide { std.sys.Host, sqlite.Native } {
+        let t = test_app()?
+        defer close_app(move t)
+        let path = t.dir.join("s1.jsonl")?
+        let rows = ""
+        for (model, cost) in [
+            ("claude-opus-5-5", Option<f64>.Some(4.0)),
+            ("claude-haiku-5-5", .Some(4.1)),
+            ("local", .None),
+        ] {
+            rows.push(reply(model, model, 1_000_000))
+            write(path, rows)?
+            let result = t.app.inspect(claude_session("s1", path)?, InspectRequest { detail: .Summary })?
+            let .Some(name) = result.model else { fail std.NotFound {} }
+            assert name.as_str() == model
+            let .Some(last) = result.last_usage else { fail std.NotFound {} }
+            assert last.input_tokens == 1_000_000
+            assert result.usage.estimated_cost_usd == cost
+        }
+    }
+}
+
+priv fn tool_use(id: str, tool: str, path: str) -> str {
+    let content = "[{\"type\":\"tool_use\",\"id\":\"$id\",\"name\":\"$tool\",\"input\":{\"file_path\":\"$path\"}}]"
+    "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":$content}}\n"
+}
+
+test "a limit cuts the reads of a trail and never its changes" {
+    provide { std.sys.Host, sqlite.Native } {
+        let t = test_app()?
+        defer close_app(move t)
+        let path = t.dir.join("s1.jsonl")?
+        let rows = tool_use("w", "Write", "src/new_file.rs")
+        // Claude Code writes an empty result when a `Write` succeeds.
+        rows.push("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"w\",\"content\":\"\"}]}}\n")
+        for n in 0..45 { rows.push(tool_use("r$n", "Read", "src/$n.rs")) }
+        write(path, rows)?
+        for (limit, reads) in [(10u64, 35u64), (200, 15)] {
+            let request = InspectRequest { detail: .Trail, limit: .Some(limit) }
+            let .Trail { trail, omitted, .. } = t.app.inspect(claude_session("s1", path)?, request)?.detail else { fail std.NotFound {} }
+            assert trail.entries.contains(.Create { path: "src/new_file.rs", status: .Confirmed })
+            assert omitted == domain.TrailOmitted { reads }
+        }
+    }
+}

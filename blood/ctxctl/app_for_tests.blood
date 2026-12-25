@@ -31,3 +31,26 @@ priv fn write(path: str, content: str) needs { std.sys.Fs } fails { std.sys.IoEr
 priv fn sample(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     std.sys.Fs.read_text("../tests/fixtures/transcripts/$name.jsonl")?
 }
+
+/// What a command printed, and its exit code.
+priv struct Done { code: u8, out: str, err: str }
+
+/// Runs a command as a harness does, on a machine where only the home is set.
+priv fn ran(home: str, command: str, input: [u8]) -> Done needs { app.Machine } fails { std.Malformed } {
+    ran_with(home, [], command, input)?
+}
+
+priv fn ran_with(
+    home: str,
+    env: [(str, str)],
+    command: str,
+    input: [u8],
+) -> Done needs { app.Machine } fails { std.Malformed } {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("HOME", home)
+        for (name, value) in env { std.sys.Env.Test.set(name, value) }
+        std.sys.Stdio.Capture.feed(input)
+        let code = run(command.split(" "))
+        Done { code, out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()? }
+    }
+}

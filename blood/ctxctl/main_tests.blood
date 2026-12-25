@@ -1,0 +1,124 @@
+namespace ctxctl
+
+/// A prompt as Claude Code records it.
+priv fn prompt_row(text: str) -> str {
+    "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":${std.json.encode(text)}}}\n"
+}
+
+priv fn call_of(tool: str, arguments: str, meta: str) -> str {
+    let params = "{\"name\":\"$tool\",\"arguments\":$arguments,\"_meta\":$meta}"
+    "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":$params}\n"
+}
+
+priv fn archives_in(home: str) -> Vec<str> needs { std.sys.Fs } {
+    let sessions = "${config_in(home).state_dir}/sessions"
+    ["$sessions/${file.name}" for file in std.sys.Fs.list(sessions) ?? [] if file.name.ends_with(".db")]
+}
+
+test "an MCP server indexes nothing until a tool is called" {
+    provide { std.sys.Host, sqlite.Native } {
+        let dir = std.r#test.TempDir.with_prefix("ctxctl")?
+        defer dir.close_quiet()
+        let transcript = "${dir.path()}/s1.jsonl"
+        write(transcript, sample("claude_sample")?)?
+        let bind = "{\"session_id\":\"s1\",\"transcript_path\":\"$transcript\",\"tool_use_id\":\"toolu_1\"}"
+        assert complaint(dir.path(), "claude pre-tool-use", bind)? == ""
+
+        let start = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n"
+        assert ran(dir.path(), "mcp", start)?.out.lines().len() == 2
+        assert archives_in(dir.path()).is_empty()
+
+        let call = call_of("context_inspect", "{}", "{\"claudecode/toolUseId\":\"toolu_1\"}")
+        assert ran(dir.path(), "mcp", "$start$call")?.out.lines().len() == 3
+        assert archives_in(dir.path()).len() == 1
+    }
+}
+
+test "a server can be pinned to one session" {
+    provide { std.sys.Host, sqlite.Native } {
+        let dir = std.r#test.TempDir.with_prefix("ctxctl")?
+        defer dir.close_quiet()
+        let transcript = "${dir.path()}/t.jsonl"
+        write(transcript, prompt_row("the port is 5150"))?
+        let search = call_of("context_search", "{\"query\":\"the port is\"}", "null")
+        let pinned = ran(dir.path(), "mcp --eval-session claude:s1 --eval-transcript $transcript", search)?
+        assert pinned.code == 0 && pinned.out.contains("5150")
+
+        for half in ["--eval-session claude:s1", "--eval-transcript $transcript", "--eval-session nonsense --eval-transcript $transcript"] {
+            assert ran(dir.path(), "mcp $half", "")?.code != 0
+        }
+        assert !ran(dir.path(), "mcp --help", "")?.out.contains("--eval")
+    }
+}
+
+test "a broken archive is explained on stderr and not to the agent" {
+    provide { std.sys.Host, sqlite.Native } {
+        let dir = std.r#test.TempDir.with_prefix("ctxctl")?
+        defer dir.close_quiet()
+        let transcript = "${dir.path()}/s1.jsonl"
+        write(transcript, prompt_row("the port is 5150"))?
+        let server = "mcp --eval-session claude:s1 --eval-transcript $transcript"
+        assert ran(dir.path(), server, call_of("context_inspect", "{}", "null"))?.out.contains("\"isError\":false")
+        for archive in archives_in(dir.path()) { write(archive, "x".repeat(4096))? }
+
+        let cause = "file is not a database"
+        for (tool, arguments) in [
+            ("context_inspect", "{}"),
+            ("context_search", "{\"query\":\"the port\"}"),
+            ("context_read", "{\"event_seq\":1}"),
+        ] {
+            let done = ran(dir.path(), server, call_of(tool, arguments, "null"))?
+            assert done.out.contains("\"isError\":true") && done.out.contains("ctxctl doctor")
+            assert !done.out.contains(cause) && !std.text.ascii_lower_str(done.out).contains("sqlite")
+            assert done.err.contains(cause)
+        }
+        let input = "{\"session_id\":\"s1\",\"transcript_path\":\"$transcript\"}"
+        let said = complaint(dir.path(), "claude post-tool-batch", input)?
+        assert said.starts_with("ctxctl: could not read the meter: ") && said.contains(cause)
+    }
+}
+
+test "every session is listed with the rows it left out, even if an archive is broken" {
+    provide { std.sys.Host, sqlite.Native } {
+        let dir = std.r#test.TempDir.with_prefix("ctxctl")?
+        defer dir.close_quiet()
+        for id in ["s1", "s2"] {
+            let transcript = "${dir.path()}/$id.jsonl"
+            write(transcript, "{\"type\":\"new-row\"}\n{\n")?
+            assert complaint(dir.path(), "claude post-tool-batch", "{\"session_id\":\"$id\",\"transcript_path\":\"$transcript\"}")? == ""
+        }
+        let counted = std.json.Value.parse("{\"unrecognized\":[{\"kind\":\"new-row\",\"rows\":1}],\"other_unrecognized\":0,\"invalid\":1}")?
+        for broken in 0..2 {
+            let done = ran(dir.path(), "inspect --json", "")?
+            let sessions = std.json.Value.parse(done.out)?
+            let skipped = [member(member_at(sessions, at), "skipped_rows") for at in 0..sessions.len()]
+            assert done.code == 0 && skipped.len() == 2
+            assert skipped.count { rows => rows == counted } == 2 - broken
+            assert skipped.count { rows => rows == .Null } == broken
+            assert if broken == 0 { done.err == "" } else { done.err.starts_with("ctxctl: claude:s") }
+            write(archives_in(dir.path())[0], "not a database, though it is as long as a header needs to be")?
+        }
+    }
+}
+
+test "doctor fails while another user can read the archive, and repairs nothing" {
+    provide { std.sys.Host, sqlite.Native } {
+        let dir = std.r#test.TempDir.with_prefix("ctxctl")?
+        defer dir.close_quiet()
+        let state = config_in(dir.path()).state_dir
+        let private = "[ok] only you can read the archive in $state"
+        ran(dir.path(), "doctor codex", "")?
+        assert !std.sys.Fs.exists(state)?
+
+        assert ran(dir.path(), "inspect", "")?.code == 0
+        assert ran(dir.path(), "doctor codex", "")?.out.contains(private)
+        let open = std.sys.command("chmod")
+        open.args = ["777", state.clone()]
+        let _ = std.sys.Process.run(open)?
+        for _ in 0..2 {
+            let done = ran(dir.path(), "doctor codex", "")?
+            assert done.code == 1 && !done.out.contains(private)
+            assert done.out.contains("[fail] $state is open to other users (mode 0777)")
+        }
+    }
+}

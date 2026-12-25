@@ -76,42 +76,112 @@ test "agy gets the meter once at the start of a turn" {
     }
 }
 
-/// What a command prints on stdout and stderr.
-priv struct Printed { out: str, err: str }
-
-/// Runs a command as a harness does, and gives its exit code.
-priv fn ran(home: str, args: Vec<str>, input: str) -> (u8, Printed) needs { app.Machine } fails { std.Malformed } {
-    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
-        std.sys.Env.Test.set("HOME", home)
-        std.sys.Stdio.Capture.feed_text(input)
-        let code = run(args)
-        (code, Printed { out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()? })
-    }
+/// What a hook prints on stderr, once it has let the harness carry on.
+priv fn complaint(home: str, hook: str, input: [u8]) -> str needs { app.Machine } fails { std.Malformed } {
+    let done = ran(home, "hook $hook", input)?
+    assert done.code == 0 && done.out == "{}\n"
+    done.err
 }
 
-priv const COULD_NOT_READ: str = "ctxctl: could not read the hook's input: "
+priv const HOOKS: [str; 3] = ["claude post-tool-batch", "codex user-prompt-submit", "agy pre-invocation"]
 
 test "a hook says on stderr what it can't use and lets the harness carry on" {
     provide { std.sys.Host, sqlite.Native } {
         let dir = std.r#test.TempDir.with_prefix("ctxctl")?
         defer dir.close_quiet()
-        for (hook, input, complaint) in [
-            ("claude post-tool-batch", "", COULD_NOT_READ),
-            ("codex user-prompt-submit", "{\"session_id\": ", COULD_NOT_READ),
-            ("claude post-tool-batch", "{\"session_id\":\"s1\"}", "${COULD_NOT_READ}missing field `transcript_path`\n"),
-            ("claude pre-tool-use", "{\"session_id\":\"s1\",\"transcript_path\":\"/none/s1.jsonl\"}", "${COULD_NOT_READ}missing field `tool_use_id`\n"),
-            // Codex gives `null` for a session that it doesn't save, but it always gives the field.
-            ("codex user-prompt-submit", "{\"session_id\":\"t1\"}", "${COULD_NOT_READ}missing field `transcript_path`\n"),
-            ("codex user-prompt-submit", "{\"transcript_path\":null}", ""),
-            ("codex user-prompt-submit", "{\"transcript_path\":\"/none/rollout.jsonl\"}", "ctxctl: could not tell which session this is: "),
-            // A plugin that is newer than the binary, whose exit code 2 would block every prompt.
-            ("claude not-yet-known", "{}", "ctxctl: "),
-        ] {
-            let (code, printed) = ran(dir.path(), "hook $hook".split(" "), input)?
-            assert code == 0 && printed.out == "{}\n"
-            assert printed.err.starts_with(complaint) && printed.err.is_empty() == complaint.is_empty()
+        let could_not_read = "ctxctl: could not read the hook's input: "
+        for hook in HOOKS {
+            let nothing: [u8] = b""
+            for input in [nothing, b"{\"session_id\": ", b"\xff"] {
+                let said = complaint(dir.path(), hook, input)?
+                assert said.starts_with(could_not_read) && said.lines().len() == 1
+            }
         }
-        let (code, _) = ran(dir.path(), ["not-yet-known"], "")?
-        assert code != 0
+        for (hook, input, field) in [
+            ("claude post-tool-batch", "{\"session_id\":\"s1\"}", "transcript_path"),
+            ("claude post-tool-batch", "{\"transcript_path\":\"/none/s1.jsonl\"}", "session_id"),
+            ("claude pre-tool-use", "{\"session_id\":\"s1\",\"transcript_path\":\"/none/s1.jsonl\"}", "tool_use_id"),
+            // Codex gives `null` for a session that it doesn't save, but it always gives the field.
+            ("codex user-prompt-submit", "{\"session_id\":\"t1\"}", "transcript_path"),
+            ("agy pre-invocation", "{\"conversationId\":\"c1\"}", "invocationNum"),
+            ("agy pre-invocation", "{\"invocationNum\":0}", "conversationId"),
+            ("agy pre-invocation", "{\"invocationNum\":0,\"conversationId\":\"c1\"}", "artifactDirectoryPath"),
+        ] {
+            assert complaint(dir.path(), hook, input)? == "${could_not_read}missing field `$field`\n"
+        }
+        let unnamed = complaint(dir.path(), "codex user-prompt-submit", "{\"transcript_path\":\"/none/rollout.jsonl\"}")?
+        assert unnamed.starts_with("ctxctl: could not tell which session this is: ")
+    }
+}
+
+test "a hook event from a newer plugin doesn't block the harness" {
+    provide { std.sys.Host, sqlite.Native } {
+        let dir = std.r#test.TempDir.with_prefix("ctxctl")?
+        defer dir.close_quiet()
+        for hook in ["claude not-yet-known", "codex not-yet-known", "not-yet-known"] {
+            assert complaint(dir.path(), hook, "{}")?.contains("not-yet-known")
+        }
+        assert ran(dir.path(), "not-yet-known", "")?.code != 0
+    }
+}
+
+test "a hook that runs before the transcript exists has nothing to report" {
+    provide { std.sys.Host, sqlite.Native } {
+        let dir = std.r#test.TempDir.with_prefix("ctxctl")?
+        defer dir.close_quiet()
+        let transcript = "${dir.path()}/s1.jsonl"
+        let rollout = "${dir.path()}/rollout-01a2a64c-1165-72c3-bb37-9a739ee1177b.jsonl"
+        for (hook, input) in [
+            ("claude post-tool-batch", "{\"session_id\":\"s1\",\"transcript_path\":\"$transcript\"}"),
+            ("claude pre-compact", "{\"session_id\":\"s1\",\"agent_id\":\"2\",\"transcript_path\":\"$transcript\"}"),
+            ("codex user-prompt-submit", "{\"session_id\":\"t1\",\"transcript_path\":\"$rollout\"}"),
+            // Codex writes no transcript for `codex exec --ephemeral`.
+            ("codex user-prompt-submit", "{\"session_id\":\"t1\",\"transcript_path\":null}"),
+            ("agy pre-invocation", "{\"conversationId\":\"c1\",\"invocationNum\":0,\"artifactDirectoryPath\":\"${dir.path()}\"}"),
+        ] {
+            assert complaint(dir.path(), hook, input)? == ""
+        }
+    }
+}
+
+test "an archive that won't open fails a command but not a hook" {
+    provide { std.sys.Host, sqlite.Native } {
+        let dir = std.r#test.TempDir.with_prefix("ctxctl")?
+        defer dir.close_quiet()
+        write(config_in(dir.path()).state_dir, "")?
+        for hook in HOOKS {
+            assert complaint(dir.path(), hook, "{}")?.starts_with("ctxctl: could not open the archive: ")
+        }
+        assert ran(dir.path(), "inspect", "")?.code == 1
+    }
+}
+
+test "a session start looks at the checkout once" {
+    provide { std.sys.Host, sqlite.Native } {
+        let dir = std.r#test.TempDir.with_prefix("ctxctl")?
+        defer dir.close_quiet()
+        let rollout = "${dir.path()}/rollout-01a2a64c-1165-72c3-bb37-9a739ee1177b.jsonl"
+        // A start after compaction has two uses for what git says, and git takes several runs to say it.
+        let input = "{\"session_id\":\"s1\",\"source\":\"compact\",\"transcript_path\":\"$rollout\",\"cwd\":\"${dir.path()}\"}"
+        for harness in ["claude", "codex"] {
+            let trace = "${dir.path()}/$harness.trace"
+            let done = ran_with(dir.path(), [("GIT_TRACE", trace.clone())], "hook $harness session-start", input)?
+            assert done.code == 0 && done.err == ""
+            assert std.sys.Fs.read_text(trace)?.split("built-in: git rev-parse --git-dir").len() == 2
+        }
+    }
+}
+
+test "the agy meter can be turned off" {
+    provide { std.sys.Host, sqlite.Native } {
+        let dir = std.r#test.TempDir.with_prefix("ctxctl")?
+        defer dir.close_quiet()
+        let artifacts = "${dir.path()}/c1"
+        write("$artifacts/.system_generated/logs/transcript_full.jsonl", sample("agy_sample")?)?
+        let input = "{\"conversationId\":\"c1\",\"invocationNum\":0,\"artifactDirectoryPath\":\"$artifacts\"}"
+        for (setting, shown) in [("0", false), ("1", true)] {
+            let done = ran_with(dir.path(), [("CTXCTL_AGY_METER", setting.clone())], "hook agy pre-invocation", input)?
+            assert done.out.contains("[ctx] turn") == shown
+        }
     }
 }

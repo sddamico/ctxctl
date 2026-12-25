@@ -1,0 +1,21 @@
+/// The state of the checkout that a session works in.
+namespace domain
+
+/// Timestamped git observation of a shared working tree (never attributed to a single session).
+@derive(Eq, Show, std.Json)
+@std.Json(tag: "state", rename_all: "snake_case")
+pub enum WorkspaceSnapshot {
+    Clean { branch: Option<str>, head: str },
+    Dirty {
+        branch: Option<str>,
+        head: str,
+        /// The first of them. `changed_count` says how many there are.
+        changed_paths: Vec<str>,
+        /// Missing from the snapshots that 0.1.14 and earlier stored.
+        @std.Json(omit_empty: true) changed_count: Option<u64>,
+    },
+    Detached { head: str, dirty: bool },
+    OperationInProgress { operation: str },
+    NotARepo,
+    Unavailable { reason: str },
+}

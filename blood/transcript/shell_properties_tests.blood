@@ -1,0 +1,118 @@
+namespace transcript
+
+/// The files a command changes when it runs in `/repo`.
+priv fn changed_files(command: str) -> Vec<str> {
+    let files: Vec<str> = []
+    for effect in command_effects(command, .Some("/repo"), .Attempted) {
+        match effect {
+            .Edit { path, .. } | .Create { path, .. } => files.push(path.clone()),
+            .Read { .. } | .Exec { .. } => {}
+        }
+    }
+    files
+}
+
+/// Pieces of commands that write files, in any order.
+priv fn shell_text(mut t: std.Tape) -> str {
+    let fragments = [
+        "echo x > a.txt",
+        "cat >> b.txt",
+        "tee c.txt",
+        "sed -i s/a/b/ d.txt",
+        "cp a.rs e.rs",
+        "python3 - <<'PY'\n",
+        "python3 -c",
+        "open('f.txt', 'w')",
+        "Path('g.txt').write_text(s)",
+        "p = 'h.txt'",
+        "PY\n",
+        "<<END\n",
+        "END\n",
+        "cd /x",
+        "cd",
+        "$$x",
+        "$${x",
+        "x=/y",
+        "$$(",
+        "`",
+        ")",
+        "(",
+        "((",
+        "[[",
+        "]]",
+        "{",
+        "}",
+        "&&",
+        "||",
+        "|",
+        ";",
+        "if",
+        "then",
+        "fi",
+        "for x in",
+        "do",
+        "done",
+        "case",
+        "esac",
+        "'",
+        "\"",
+        "\\",
+        "\n",
+        "#",
+        ">",
+        ">&",
+        "2>&1",
+        "é",
+        "~/",
+    ]
+    let words = [
+        if t.pick(5) == 0 { t.utf8(20) } else { fragments[t.pick(fragments.len())].clone() }
+        for _ in 0..t.pick(12)
+    ]
+    std.text.join(words, " ")
+}
+
+test "any command gives only absolute paths" (seed: u64) {
+    verify.property(seed: seed, trials: 250) { mut t =>
+        let command = shell_text(mut t)
+        t.show("command", command)
+        let files = changed_files(command)
+        files.all { path => path.starts_with("/") && !path.contains("/../") }
+    }
+}
+
+test "text that a command only quotes names no file" (seed: u64) {
+    verify.property(seed: seed, trials: 250) { mut t =>
+        let text = shell_text(mut t)
+        t.show("text", text)
+        let double = text.replace("\\", "\\\\").replace("\"", "\\\"").replace("$$", "\\$$").replace("`", "\\`")
+        let commands = [
+            "echo '${text.replace("'", "")}'; true",
+            "echo \"$double\"; true",
+            "cat <<'LAST_LINE'\n$text\nLAST_LINE\ntrue",
+            "true # ${text.replace("\n", " ")}",
+        ]
+        commands.all { command => changed_files(command).is_empty() }
+    }
+}
+
+test "a quoted file name is read exactly" (seed: u64) {
+    verify.property(seed: seed, trials: 125) { mut t =>
+        let letters = ["a", "b", "z", "é", " ", "*", "?", "$$", "&", "|", ";", "<", ">", "(", ")", "{", "}", "\"", "#", "!", "`", "~", "-"]
+        let name: str = ""
+        let escaped: str = ""
+        for _ in 0..1 + t.pick(12) {
+            let letter = letters[t.pick(letters.len())]
+            name.push(letter)
+            escaped.push("\\$letter")
+        }
+        t.show("name", name)
+        let commands = [
+            "echo x > '_$name'",
+            "echo x > _$escaped",
+            "cat <<'END' | tee _'$name'\nbody\nEND",
+            "sed -i s/a/b/ '_$name'",
+        ]
+        commands.all { command => changed_files(command) == ["/repo/_$name"] }
+    }
+}

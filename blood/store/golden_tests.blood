@@ -121,7 +121,7 @@ priv fn session_of(harness: domain.Harness) -> domain.SessionKey {
 test "a session is archived as the Rust build archives it" {
     provide { std.sys.Host, sqlite.Native } {
         for harness in [domain.Harness.Claude, .Codex, .Agy] {
-            let golden = std.json.Doc.parse(std.sys.Fs.read_text("../tests/golden/${harness.as_str()}_archive.json")?)?
+            let golden = std.json.Doc.parse(std.sys.Fs.read_text("../tests/golden/${harness.name()}_archive.json")?)?
             let .Some(cases) = golden.root().get("cases") else { fail std.NotFound {} }
             assert cases.len() > 0
             for i in 0..cases.len() {

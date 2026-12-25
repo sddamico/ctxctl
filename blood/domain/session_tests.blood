@@ -1,0 +1,45 @@
+namespace domain
+
+test "a canonical id names the session it came from" {
+    let keys: Vec<SessionKey> = [
+        .Claude { session_id: "s1", agent_id: .None },
+        .Claude { session_id: "s1", agent_id: .Some("agent-2") },
+        .Codex { thread_id: "t1" },
+        .Agy { conversation_id: "c1" },
+    ]
+    for key in keys { assert SessionKey.from_canonical_id(key.canonical_id()) == .Some(key.clone()) }
+    for text in ["", "claude", "gemini:s1", "codex:t1:agent-2"] {
+        assert SessionKey.from_canonical_id(text) == .None
+    }
+}
+
+/// `registry.db` and the archives hold these names, and MCP and the command line take them.
+test "every name is written as the Rust build writes it" {
+    assert std.text.join([h.name() for h in Harness.values()], " ") == "claude codex agy"
+    assert std.text.join([p.name() for p in Provenance.values()], " ")
+        == "human assistant tool_result system reminder hook_injected compact_summary peer unattributed"
+    assert std.text.join([m.name() for m in SearchMode.values()], " ") == "literal fts"
+    assert std.text.join([d.name() for d in InspectDetail.values()], " ") == "summary turns largest trail"
+}
+
+test "a snapshot is stored as the Rust build stores it" {
+    let snapshots: Vec<(WorkspaceSnapshot, str)> = [
+        (.Clean { branch: .Some("main"), head: "abc" }, "{\"state\":\"clean\",\"branch\":\"main\",\"head\":\"abc\"}"),
+        (
+            .Dirty { branch: .None, head: "abc", changed_paths: ["a.rs"], changed_count: .Some(2) },
+            "{\"state\":\"dirty\",\"branch\":null,\"head\":\"abc\",\"changed_paths\":[\"a.rs\"],\"changed_count\":2}",
+        ),
+        (
+            .Dirty { branch: .None, head: "abc", changed_paths: [], changed_count: .None },
+            "{\"state\":\"dirty\",\"branch\":null,\"head\":\"abc\",\"changed_paths\":[]}",
+        ),
+        (.Detached { head: "abc", dirty: true }, "{\"state\":\"detached\",\"head\":\"abc\",\"dirty\":true}"),
+        (.OperationInProgress { operation: "rebase" }, "{\"state\":\"operation_in_progress\",\"operation\":\"rebase\"}"),
+        (.NotARepo, "{\"state\":\"not_a_repo\"}"),
+        (.Unavailable { reason: "no git" }, "{\"state\":\"unavailable\",\"reason\":\"no git\"}"),
+    ]
+    for (snapshot, json) in snapshots {
+        assert std.json.encode(snapshot) == json
+        assert std.json.decode<WorkspaceSnapshot>(json)? == snapshot
+    }
+}

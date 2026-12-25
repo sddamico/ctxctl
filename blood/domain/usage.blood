@@ -7,11 +7,11 @@ pub const METER_PREFIX: str = "[ctx] "
 /// Harness-normalized token accounting snapshot.
 @derive(Copy, Eq, Show, Default, std.Json)
 pub struct UsageSnapshot {
-    pub context_tokens: u64,
-    pub input_tokens: u64,
-    pub cache_read_tokens: u64,
-    pub cache_write_tokens: u64,
-    pub output_tokens: u64,
+    pub context_tokens: u64 = 0,
+    pub input_tokens: u64 = 0,
+    pub cache_read_tokens: u64 = 0,
+    pub cache_write_tokens: u64 = 0,
+    pub output_tokens: u64 = 0,
 }
 
 /// Claude Code: `input_tokens` excludes cache creation and cache reads (additive).
@@ -47,6 +47,90 @@ pub fn UsageSnapshot.from_agy(input_uncached: u64, cache_read: u64, output: u64)
     }
 }
 
+/// Everything sent to the model, cached or not.
+pub fn UsageSnapshot.total_input_tokens(u: UsageSnapshot) -> u64 {
+    u.input_tokens.saturating_add(u.cache_write_tokens).saturating_add(u.cache_read_tokens)
+}
+
+pub fn UsageSnapshot.cache_hit_percent(u: UsageSnapshot) -> Option<u64> {
+    percent_of(u.cache_read_tokens, u.total_input_tokens())
+}
+
+priv fn percent_of(part: u64, whole: u64) -> Option<u64> {
+    if whole == 0 { .None } else { .Some(part.saturating_mul(100) / whole) }
+}
+
+/// The tokens of both, with the context of `later`.
+priv fn UsageSnapshot.plus(u: UsageSnapshot, later: UsageSnapshot) -> UsageSnapshot {
+    UsageSnapshot {
+        context_tokens: later.context_tokens,
+        input_tokens: u.input_tokens.saturating_add(later.input_tokens),
+        cache_read_tokens: u.cache_read_tokens.saturating_add(later.cache_read_tokens),
+        cache_write_tokens: u.cache_write_tokens.saturating_add(later.cache_write_tokens),
+        output_tokens: u.output_tokens.saturating_add(later.output_tokens),
+    }
+}
+
 /// Usage that a transcript row reports for one model reply. Several rows can report the same reply.
 @derive(Eq, Show)
 pub struct ReplyUsage { pub reply_id: str, pub usage: UsageSnapshot }
+
+/// A session's usage so far. One model reply is one turn, however many rows report it, and the last of
+/// them has its final usage.
+pub struct SessionUsage {
+    /// What the turns before the last add up to, for each model.
+    priv earlier: Vec<ModelUsage> = [],
+    priv last: Option<Turn> = .None,
+    pub turns: u64 = 0,
+}
+
+/// A model without a name is one that the transcript doesn't name.
+priv struct ModelUsage { model: Option<RedactedName>, usage: UsageSnapshot }
+
+priv struct Turn { model: Option<RedactedName>, reply: ReplyUsage }
+
+pub fn SessionUsage.record(mut s: SessionUsage, move model: Option<RedactedName>, move reply: ReplyUsage) {
+    match std.mem.take(mut s.last) {
+        .Some(last) => if last.reply.reply_id != reply.reply_id {
+            s.turns += 1
+            s.add_up(last)
+        },
+        .None => { s.turns = 1 }
+    }
+    s.last = .Some(Turn { model, reply })
+}
+
+priv fn SessionUsage.add_up(mut s: SessionUsage, move turn: Turn) {
+    for total in mut s.earlier {
+        if total.model == turn.model {
+            total.usage = total.usage.plus(turn.reply.usage)
+            return
+        }
+    }
+    s.earlier.push(ModelUsage { model: turn.model, usage: turn.reply.usage })
+}
+
+pub fn SessionUsage.last(s: SessionUsage) -> Option<UsageSnapshot> {
+    if s.last is .Some(turn) { .Some(turn.reply.usage) } else { .None }
+}
+
+/// What all replies add up to, with the context of the last.
+pub fn SessionUsage.cumulative(s: SessionUsage) -> UsageSnapshot {
+    let sum = UsageSnapshot {}
+    for total in s.earlier { sum = sum.plus(total.usage) }
+    sum.plus(s.last() ?? UsageSnapshot {})
+}
+
+/// Prices each reply at its own model's rate. `.None` before the first reply, and when one came from a
+/// model without a price, because the rest would pass for the whole.
+pub fn SessionUsage.estimate_cost_usd(s: SessionUsage) -> Option<f64> {
+    let .Some(last) = s.last else { return .None }
+    let cost = cost_of(last.model, last.reply.usage)?
+    for total in s.earlier { cost += cost_of(total.model, total.usage)? }
+    .Some(cost)
+}
+
+priv fn cost_of(model: Option<RedactedName>, usage: UsageSnapshot) -> Option<f64> {
+    let .Some(name) = model else { return .None }
+    .Some(lookup_model(name.as_str())?.estimate_cost_usd(usage))
+}

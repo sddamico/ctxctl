@@ -25,3 +25,11 @@ test "a slice counts characters, not bytes" {
     assert second.as_str() == " world"
     assert end == .None
 }
+
+test "a secret is hidden however it is written" (seed: u64) {
+    verify.property(seed: seed, trials: 512) { mut t =>
+        let secret = planted.draw(mut t)
+        t.show("text", secret.text)
+        !secret.is_in(redact(secret.text).as_str())
+    }
+}

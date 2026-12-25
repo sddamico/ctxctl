@@ -60,7 +60,7 @@ Review has to catch the rest: a rule in a handler, a handler that binds its sess
 `blood/` is ctxctl's rewrite in [Blood](https://github.com/anomalyco/blood), tracked in `ctxctl-0vh`. We still release the Rust build. Until Blood replaces it, the Rust gets fixes only.
 
 - **Both builds share archives**: they use one `registry.db` and the same versions, so Blood must make the archive that Rust makes. Its tests read the same `tests/golden/` and `tests/fixtures/`. A fix that raises a version goes into both builds in one commit
-- **One package per crate**, under the crate's name without `ctxctl-`. `caps` in `package.blood` says what a package may do, and `domain` and `transcript` may do nothing
+- **One package per crate**, under the crate's name without `ctxctl-`. Beside them are `sqlite`, the binding to SQLite, and `planted`, which writes secrets into texts for the property tests. `caps` in `package.blood` says what a package may do, and `domain` and `transcript` may do nothing
 - **Pin the compiler**: Blood has breaking changes in most releases. `workspace.blood` and `blood/mise.toml` name the version, and an upgrade is a commit of its own
 
 - **SQLite is its own C source**, unmodified in `blood/sqlite/vendor/`, at the version that the Rust build links. Blood compiles it again on every run unless `SOURCE_DATE_EPOCH` is set, because it can't rule out a date macro in it

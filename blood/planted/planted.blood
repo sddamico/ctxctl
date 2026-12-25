@@ -1,0 +1,216 @@
+/// Generates text with a secret in it, written the ways secrets turn up in real sessions.
+namespace planted
+
+pub struct Secret { pub text: str, priv secret: str }
+
+/// Every eight characters in a row of the secret, in case only part of it was hidden.
+pub fn Secret.pieces(planted: Secret) -> Vec<str> {
+    let pieces: Vec<str> = []
+    let start: u64 = 0
+    for end in 1..=planted.secret.len() {
+        if !std.text.is_ascii_alnum(planted.secret.byte(end - 1)) {
+            start = end
+        } else if end - start >= 8 {
+            pieces.push(planted.secret[end - 8..end].clone())
+        }
+    }
+    pieces
+}
+
+pub fn Secret.is_in(planted: Secret, output: str) -> bool {
+    for piece in planted.pieces() {
+        if output.contains(piece) { return true }
+    }
+    false
+}
+
+pub fn draw(mut t: std.Tape) -> Secret {
+    let start = surroundings(mut t)
+    let before = one_of(mut t, [" ", "\n", "\t", "\r\n", ", ", "; ", "&", "(", "{"])
+    let written = written_secret(mut t)
+    let after = one_of(mut t, [" ", "\n", "\t", "\r\n", ", ", "; ", ")", "}", "\" ", ""])
+    let text = "$start$before${written.text}$after${surroundings(mut t)}"
+    for _ in 0..t.pick(4) { text = "{\"content\":${std.json.encode(text)}}" }
+    Secret { text, secret: written.secret }
+}
+
+priv fn one_of(mut t: std.Tape, options: [str]) -> str { options[t.pick(options.len())].clone() }
+
+/// Text that looks like it holds a secret but doesn't, which must not hide the one that does. It leaves no quote
+/// open, because then nobody can tell where the next quoted value starts.
+priv fn surroundings(mut t: std.Tape) -> str {
+    let words = [
+        one_of(mut t, [
+            "TOKEN_FILE=/run/t",
+            "your token is",
+            "mytoken=x",
+            "token: $$TOKEN",
+            "password=",
+            "password: \"\"",
+            "secret=[a]",
+            "api_key:",
+            "Bearer",
+            "-----BEGIN CERTIFICATE-----",
+            "https://example.com/?q=1",
+            "it's",
+            "\\",
+            "C:\\new",
+            "héllo 🚀",
+            "{",
+            "= :",
+        ])
+        for _ in 0..t.pick(4)
+    ]
+    std.text.join(words, " ")
+}
+
+/// The text that carries the secret, and the secret.
+priv fn written_secret(mut t: std.Tape) -> Secret {
+    match t.pick(8) {
+        0 => unquoted_assignment(mut t),
+        1 => json_field(mut t),
+        2 => shell_quoted_assignment(mut t),
+        3 => prefixed_token(mut t),
+        4 => bearer_header(mut t),
+        5 => basic_credentials(mut t),
+        6 => url_password(mut t),
+        _ => private_key(mut t),
+    }
+}
+
+/// Letters in every stretch of eight characters, so that a piece can't turn up elsewhere by chance.
+priv fn word(mut t: std.Tape, least: u64, most: u64) -> str {
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+    let text: str = ""
+    for _ in 0..t.uint_span(least, most) {
+        for _ in 0..4 {
+            let at = t.pick(letters.len())
+            text.push(letters[at..at + 1])
+        }
+        text.push("${t.pick(10)}")
+    }
+    text
+}
+
+priv fn words_joined_by(mut t: std.Tape, joints: [str]) -> str {
+    let text = word(mut t, 2, 4)
+    for _ in 0..t.pick(3) {
+        text.push(one_of(mut t, joints))
+        text.push(word(mut t, 2, 4))
+    }
+    text
+}
+
+priv fn secret_name(mut t: std.Tape) -> str {
+    one_of(mut t, [
+        "api_key",
+        "APIKEY",
+        "SECRET_KEY",
+        "access_token",
+        "GITHUB_TOKEN",
+        "refresh_token",
+        "db_password",
+        "Password",
+        "passwd",
+        "private_key",
+        "privateKey",
+        "client_secret",
+        "clientSecret",
+        "accessToken",
+        "dbPassword",
+        "x-api-key",
+        "secret-key",
+        "AWS_SECRET_ACCESS_KEY",
+        "PGPASSWORD",
+        "MYSQL_PWD",
+        "GITHUBTOKEN",
+        "authtoken",
+        "dbpassword",
+        "secretAccessKey",
+        "token",
+        "secret",
+    ])
+}
+
+priv fn unquoted_assignment(mut t: std.Tape) -> Secret {
+    let name = secret_name(mut t)
+    let separator = one_of(mut t, ["=", ":", ": ", " = "])
+    let secret = words_joined_by(mut t, ["-", "_", ".", "/", "+", "=", ":", "@", "!", "#", "%"])
+    Secret { text: "$name$separator$secret", secret }
+}
+
+priv fn json_field(mut t: std.Tape) -> Secret {
+    let name = secret_name(mut t)
+    let separator = one_of(mut t, [":", ": "])
+    let secret = words_joined_by(mut t, [" ", "\"", "'", "\\", ",", ";", "}", "\n", "é"])
+    Secret { text: "\"$name\"$separator${std.json.encode(secret)}", secret }
+}
+
+priv fn shell_quoted_assignment(mut t: std.Tape) -> Secret {
+    let name = secret_name(mut t)
+    let secret = words_joined_by(mut t, [" ", "\"", ",", ";", ")", "$$"])
+    Secret { text: "$name='$secret'", secret }
+}
+
+priv fn prefixed_token(mut t: std.Tape) -> Secret {
+    let prefix = one_of(mut t, [
+        "sk-ant-api03-",
+        "sk-proj-",
+        "sk-",
+        "ghp_",
+        "gho_",
+        "ghr_",
+        "ghs_",
+        "ghu_",
+        "github_pat_",
+        "glpat-",
+        "AKIA",
+        "ASIA",
+        "AIza",
+        "xapp-",
+        "xoxb-",
+        "xoxp-",
+    ])
+    let secret = word(mut t, 4, 8)
+    Secret { text: "$prefix$secret", secret }
+}
+
+priv fn bearer_header(mut t: std.Tape) -> Secret {
+    let scheme = one_of(mut t, ["Bearer", "bearer", "BEARER"])
+    let secret = word(mut t, 3, 8)
+    Secret { text: "Authorization: $scheme $secret", secret }
+}
+
+priv fn basic_credentials(mut t: std.Tape) -> Secret {
+    let (before, after) = [
+        ("Authorization: ", "\r\n"),
+        ("-H 'authorization:", "'"),
+        ("-H \"Proxy-Authorization: ", "\""),
+        ("\"Authorization\": \"", "\""),
+        ("(\"AUTHORIZATION\", \"", "\")"),
+        ("AUTH='", "'"),
+    ][t.pick(6)]
+    let scheme = one_of(mut t, ["Basic ", "basic ", "BASIC  ", "Basic%20"])
+    let user = one_of(mut t, ["", "sam", "sam@example.com"])
+    let password = words_joined_by(mut t, ["-", "_", ".", "+", "=", ":", "@", "!", "%", "&", " ", ">", "?", "é"])
+    // `echo` adds a newline to what it encodes.
+    let end = one_of(mut t, ["", "\n"])
+    let secret = std.enc.base64_str("$user:$password$end", .Standard)
+    if scheme.ends_with("%20") { secret = secret.replace("+", "%2B").replace("/", "%2F").replace("=", "%3D") }
+    Secret { text: "$before$scheme$secret$after", secret }
+}
+
+priv fn url_password(mut t: std.Tape) -> Secret {
+    let scheme = one_of(mut t, ["postgres", "postgresql+asyncpg", "redis", "https"])
+    let user = one_of(mut t, ["", "sam", "x-access-token"])
+    let secret = words_joined_by(mut t, ["-", "_", ".", "+", "=", ":", "@", "!", "%", "&"])
+    Secret { text: "$scheme://$user:$secret@host:5432/app", secret }
+}
+
+priv fn private_key(mut t: std.Tape) -> Secret {
+    let kind = one_of(mut t, ["", "RSA ", "EC ", "OPENSSH "])
+    let lines = ["${word(mut t, 12, 12)}${one_of(mut t, ["abcd", "Q+/z", "////"])}" for _ in 0..1 + t.pick(3)]
+    let secret = std.text.join(lines, "\n")
+    let footer = if t.bool() { "" } else { "\n-----END ${kind}PRIVATE KEY-----" }
+    Secret { text: "-----BEGIN ${kind}PRIVATE KEY-----\n$secret$footer", secret }
+}

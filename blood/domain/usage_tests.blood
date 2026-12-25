@@ -1,0 +1,98 @@
+namespace domain
+
+test "what counts as input differs between the harnesses" {
+    assert UsageSnapshot.from_claude(1_200, 18_000, 30_000, 240).context_tokens == 49_200
+    let codex = UsageSnapshot.from_codex(42_000, 30_000, 450)
+    assert codex.context_tokens == 42_000 && codex.input_tokens == 12_000 && codex.cache_read_tokens == 30_000
+    assert UsageSnapshot.from_agy(2_843, 52_832, 335).context_tokens == 55_675
+}
+
+test "the cache hit rate is the share of all input read from the cache" {
+    assert UsageSnapshot.from_claude(50, 150, 800, 9_000).cache_hit_percent() == .Some(80)
+    assert UsageSnapshot {}.cache_hit_percent() == .None
+}
+
+test "a reported model's name takes its own version's price" {
+    let prices: Vec<(str, f64, u64)> = [
+        ("gemini-helium-medium", 1.50, 1_048_576),
+        ("gemini-4-hydrogen-tiered-xhigh", 1.50, 1_048_576),
+        ("claude-opus-5-5-high", 4.0, 1_000_000),
+        ("claude-opus-5", 5.0, 1_000_000),
+        ("claude-sonnet-4-5-20250929", 3.0, 200_000),
+        ("claude-fable-5-2", 8.0, 1_000_000),
+        ("gpt-6-astra", 10.0, 272_000),
+        ("gpt-6.1-sol", 2.0, 500_000),
+        ("claude-opus-4-1-20250805", 15.0, 200_000),
+        ("claude-opus-5-6[1m]", 4.0, 1_000_000),
+        ("us.anthropic.claude-opus-4-5-20251101-v1:0", 5.0, 200_000),
+        ("anthropic/claude-sonnet-4.6", 3.0, 1_000_000),
+        ("claude-haiku-4-5@20251001", 1.0, 200_000),
+        ("opus", 4.0, 1_000_000),
+        // Not listed, so they take the price of the family's latest.
+        ("claude-opus-5-7", 4.0, 1_000_000),
+        ("gpt-7.2-sol", 2.0, 500_000),
+    ]
+    for (model, input_per_m, context_window) in prices {
+        let .Some(spec) = lookup_model(model) else { fail std.NotFound {} }
+        assert "$model ${spec.input_per_m} ${spec.context_window}" == "$model $input_per_m $context_window"
+    }
+}
+
+test "a model that only resembles a hosted one is unknown" {
+    for model in [
+        "gemini-pro-orchestrator", "solar-10.7b", "consolidated-8b", "terrapin-7b", "qwen-opus-distill",
+        "opus-distill-7b", "claude-opus-distill-7b", "claude-3-5-sonnet-20241022", "local", "",
+    ] {
+        assert "$model ${lookup_model(model) is .None}" == "$model true"
+    }
+}
+
+/// What a session of these replies costs. Each is a model, the reply's ID and its input tokens.
+priv fn cost_of_replies(replies: [(Option<str>, str, u64)]) -> Option<f64> {
+    let session = SessionUsage {}
+    for (model, reply_id, input) in replies {
+        let name: Option<RedactedName> = if model is .Some(text) { .Some(redact_name(text)) } else { .None }
+        session.record(name, ReplyUsage { reply_id: reply_id.clone(), usage: UsageSnapshot.from_claude(input, 0, 0, 0) })
+    }
+    session.estimate_cost_usd()
+}
+
+priv const OPUS: str = "claude-opus-5-5"
+priv const HAIKU: str = "claude-haiku-5-5"
+
+test "each reply costs what its own model charges" {
+    assert cost_of_replies([(.Some(OPUS), "a", 1_000_000), (.Some(HAIKU), "b", 0)]) == .Some(4.0)
+    assert cost_of_replies([(.Some(OPUS), "a", 500_000), (.Some(OPUS), "a", 1_000_000)]) == .Some(4.0)
+    assert cost_of_replies([(.Some(HAIKU), "a", 1_000_000), (.Some(OPUS), "b", 1_000_000)]) == .Some(4.1)
+    assert cost_of_replies([(.Some("local"), "a", 9), (.Some(OPUS), "b", 9)]) == .None
+    assert cost_of_replies([(.None, "a", 9), (.Some(OPUS), "b", 9)]) == .None
+    assert cost_of_replies([]) == .None
+}
+
+/// Each reply is the rows that report it, and the last row has its final usage.
+test "a session adds up the final usage of each reply" (seed: u64) {
+    verify.property(seed: seed, trials: 100) { mut t =>
+        let session = SessionUsage {}
+        let expected = UsageSnapshot {}
+        let expected_cost = 0.0
+        let replies = 1 + t.pick(19)
+        for n in 0..replies {
+            let model = [OPUS, HAIKU][t.pick(2)]
+            let final_usage = UsageSnapshot {}
+            for _ in 0..1 + t.pick(4) {
+                final_usage = UsageSnapshot.from_claude(t.pick(2_000_000), t.pick(2_000_000), t.pick(2_000_000), t.pick(2_000_000))
+                session.record(.Some(redact_name(model)), ReplyUsage { reply_id: "reply-$n", usage: final_usage })
+            }
+            expected = UsageSnapshot {
+                context_tokens: final_usage.context_tokens,
+                input_tokens: expected.input_tokens + final_usage.input_tokens,
+                cache_read_tokens: expected.cache_read_tokens + final_usage.cache_read_tokens,
+                cache_write_tokens: expected.cache_write_tokens + final_usage.cache_write_tokens,
+                output_tokens: expected.output_tokens + final_usage.output_tokens,
+            }
+            expected_cost += (lookup_model(model).map { move spec => spec.estimate_cost_usd(final_usage) }) ?? 0.0
+        }
+        let difference = (session.estimate_cost_usd() ?? 0.0) - expected_cost
+        session.turns == replies && session.cumulative() == expected && difference < 1e-6 && difference > -1e-6
+    }
+}

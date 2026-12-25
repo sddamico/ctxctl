@@ -1,0 +1,132 @@
+/// What a session did to files, and the commands it ran.
+namespace domain
+
+/// Pure session-scoped fold of `ToolEffect`s up to a `ReadCutoff`.
+/// Never merged with shared-checkout `WorkspaceSnapshot` state.
+@derive(Eq, Show)
+pub struct ArtifactTrail { pub entries: Vec<ToolEffect> = [] }
+
+/// How many entries of each kind were left out of a trail that was cut short.
+@derive(Copy, Eq, Show)
+pub struct TrailOmitted { pub mutations: u64 = 0, pub reads: u64 = 0, pub execs: u64 = 0 }
+
+pub fn TrailOmitted.is_empty(o: TrailOmitted) -> bool { o == TrailOmitted {} }
+
+pub fn TrailOmitted.plus(o: TrailOmitted, other: TrailOmitted) -> TrailOmitted {
+    TrailOmitted {
+        mutations: o.mutations.saturating_add(other.mutations),
+        reads: o.reads.saturating_add(other.reads),
+        execs: o.execs.saturating_add(other.execs),
+    }
+}
+
+/// What an effect acts on. A file has one entry for its changes and another for its reads.
+@derive(Eq, Hash)
+priv struct EffectTarget { kind: EffectKind, name: str }
+
+priv fn target_of(effect: ToolEffect) -> EffectTarget {
+    let name = match effect {
+        .Create { path, .. } | .Edit { path, .. } | .Read { path, .. } => path.clone(),
+        .Exec { summary, .. } => summary.clone(),
+    }
+    EffectTarget { kind: effect.kind(), name }
+}
+
+/// A `Confirmed` effect wins over an attempt, then `Create` over `Edit`.
+priv fn rank_of(effect: ToolEffect) -> u8 {
+    let (status, creates) = match effect {
+        .Create { status, .. } => (status, true),
+        .Edit { status, .. } | .Read { status, .. } | .Exec { status, .. } => (status, false),
+    }
+    (if status == .Confirmed { 2u8 } else { 0 }) + (if creates { 1u8 } else { 0 })
+}
+
+/// Ordered by most recent touch. Each file changed, file read and command gets one entry.
+pub fn ArtifactTrail.fold(move effects: Vec<ToolEffect>) -> ArtifactTrail {
+    let latest = std.OrderedMap.new<EffectTarget, ToolEffect>()
+    for effect in move effects {
+        let target = target_of(effect)
+        let entry = match latest.remove(target) {
+            .Some(earlier) => if rank_of(earlier) > rank_of(effect) { earlier } else { effect },
+            .None => effect,
+        }
+        latest.insert(target, entry)
+    }
+    ArtifactTrail { entries: latest.values() }
+}
+
+/// The latest entries of each kind, file changes first, then reads, then execs.
+pub fn ArtifactTrail.bounded(
+    trail: ArtifactTrail,
+    max_mutations: u64,
+    max_reads: u64,
+    max_execs: u64,
+) -> (ArtifactTrail, TrailOmitted) {
+    let entries: Vec<ToolEffect> = []
+    let omitted = TrailOmitted {
+        mutations: trail.push_latest(.Mutation, max_mutations, mut entries),
+        reads: trail.push_latest(.Read, max_reads, mut entries),
+        execs: trail.push_latest(.Exec, max_execs, mut entries),
+    }
+    (ArtifactTrail { entries }, omitted)
+}
+
+/// Gives the number that it left out.
+priv fn ArtifactTrail.push_latest(trail: ArtifactTrail, kind: EffectKind, most: u64, mut entries: Vec<ToolEffect>) -> u64 {
+    let omitted = trail.count(kind).saturating_sub(most)
+    let seen: u64 = 0
+    for effect in trail.entries {
+        if effect.kind() != kind { continue }
+        if seen >= omitted { entries.push(effect.clone()) }
+        seen += 1
+    }
+    omitted
+}
+
+pub fn ArtifactTrail.count(trail: ArtifactTrail, kind: EffectKind) -> u64 {
+    let count: u64 = 0
+    for effect in trail.entries {
+        if effect.kind() == kind { count += 1 }
+    }
+    count
+}
+
+/// Keep the latest entries whose `cost` adds up to at most `budget`: file changes first, then reads, then execs.
+pub fn ArtifactTrail.bounded_by_cost(
+    trail: ArtifactTrail,
+    budget: u64,
+    cost: |ToolEffect| -> u64,
+) -> (ArtifactTrail, TrailOmitted) {
+    let left = budget
+    let mutations = trail.count_fitting(mut left, .Mutation, cost)
+    let reads = trail.count_fitting(mut left, .Read, cost)
+    let execs = trail.count_fitting(mut left, .Exec, cost)
+    trail.bounded(mutations, reads, execs)
+}
+
+/// Count the latest entries of a kind that fit in `budget`, and take their cost from it. The first
+/// that doesn't fit uses up the rest, so nothing less important takes its place.
+pub fn ArtifactTrail.count_fitting(
+    trail: ArtifactTrail,
+    mut budget: u64,
+    kind: EffectKind,
+    cost: |ToolEffect| -> u64,
+) -> u64 {
+    let count: u64 = 0
+    let at = trail.entries.len()
+    while at > 0 {
+        at -= 1
+        if trail.entries[at].kind() != kind { continue }
+        let needed = cost(trail.entries[at])
+        if needed > budget {
+            budget = 0
+            break
+        }
+        budget -= needed
+        count += 1
+    }
+    count
+}
+
+/// What a session gets back after its harness compacts or clears it.
+pub struct PostCompactContext { pub trail: ArtifactTrail, pub workspace: Option<WorkspaceSnapshot> }

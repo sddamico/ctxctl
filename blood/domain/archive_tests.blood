@@ -1,0 +1,40 @@
+namespace domain
+
+test "a cursor from another redactor is stale, and any other text is no cursor" {
+    let cursor = ReadCursor { redactor_version: 1, char_offset: 4000 }
+    assert cursor.encode() == "v1:4000"
+    assert ReadCursor.decode("v1:4000", 1)? == cursor
+    assert (try ReadCursor.decode("v1:4000", 2)) == .Err(.StaleCursor)
+    for text in ["", "v", "v1", "1:4000", "v1:", "vx:1", "v1:-1", "v4294967297:1"] {
+        assert (try ReadCursor.decode(text, 1)) == .Err(.InvalidCursor)
+    }
+}
+
+test "the pages of a read fit and join up to the whole text" (seed: u64) {
+    verify.property(seed: seed, trials: 60) { mut t =>
+        let text = redact(t.utf8(300))
+        let most = 1 + t.pick(40)
+        let total_chars = text.char_len()
+        let joined: str = ""
+        let offset: u64 = 0
+        let fits = true
+        loop {
+            let (rest, _) = text.slice_chars(offset, total_chars)
+            let page = ReadPage {
+                event_seq: EventSeq { number: 1 },
+                provenance: .Human,
+                tool_name: .None,
+                payload: .Text { text: rest },
+                char_offset: offset,
+                total_chars,
+                next_cursor: .None,
+            }.cut_to_fit { p => p.payload is .Text { text: t } && t.as_str().len() <= most }
+            let .Text { text: shown } = page.payload else { return false }
+            fits = fits && (shown.as_str().len() <= most || shown.char_len() == 1)
+            joined.push(shown.as_str())
+            let .Some(next) = page.next_cursor else { break }
+            offset = next.char_offset
+        }
+        fits && joined == text.as_str()
+    }
+}

@@ -294,7 +294,7 @@ priv fn Writer.insert(
     w.insert_event.bind_u64(1, w.last_seq)?
     w.insert_event.bind_u64(2, offset)?
     w.insert_event.bind_u64(3, len)?
-    w.insert_event.bind_text(4, event.provenance.as_str())?
+    w.insert_event.bind_text(4, event.provenance.name())?
     bind_optional_text(mut w.insert_event, 5, event.tool_name)?
     w.insert_event.bind_u64(6, domain.estimate_tokens(char_len))?
     w.insert_event.bind_u64(7, char_len)?

@@ -1,0 +1,61 @@
+namespace domain
+
+priv fn edit(path: str, status: EffectStatus) -> ToolEffect { .Edit { path: path.clone(), status } }
+
+priv fn create(path: str, status: EffectStatus) -> ToolEffect { .Create { path: path.clone(), status } }
+
+priv fn exec(summary: str) -> ToolEffect { .Exec { summary: summary.clone(), status: .Confirmed } }
+
+test "a file that was read and changed has an entry for each" {
+    let trail = ArtifactTrail.fold([.Read { path: "a.rs", status: .Confirmed }, edit("a.rs", .Attempted)])
+    assert trail.entries == [.Read { path: "a.rs", status: .Confirmed }, edit("a.rs", .Attempted)]
+}
+
+test "a changed file has one entry that says what happened to it" {
+    assert ArtifactTrail.fold([create("a.rs", .Confirmed), edit("a.rs", .Confirmed)]).entries == [create("a.rs", .Confirmed)]
+    assert ArtifactTrail.fold([create("a.rs", .Attempted), edit("a.rs", .Confirmed)]).entries == [edit("a.rs", .Confirmed)]
+    assert ArtifactTrail.fold([edit("a.rs", .Confirmed), create("a.rs", .Attempted)]).entries == [edit("a.rs", .Confirmed)]
+}
+
+test "a repeated command has one entry where it ran last" {
+    let trail = ArtifactTrail.fold([exec("cargo test"), exec("cargo fmt"), exec("cargo test")])
+    assert trail.entries == [exec("cargo fmt"), exec("cargo test")]
+}
+
+test "a full trail keeps the files touched last" {
+    let trail = ArtifactTrail.fold([
+        edit("reworked.rs", .Confirmed),
+        edit("old.rs", .Confirmed),
+        edit("recent.rs", .Confirmed),
+        edit("reworked.rs", .Attempted),
+    ])
+    let (bounded, omitted) = trail.bounded(2, 0, 0)
+    assert bounded.entries == [edit("recent.rs", .Confirmed), edit("reworked.rs", .Confirmed)]
+    assert omitted == TrailOmitted { mutations: 1 }
+}
+
+test "a shortened trail accounts for every entry it left out" (seed: u64) {
+    verify.property(seed: seed, trials: 100) { mut t =>
+        let effects: Vec<ToolEffect> = []
+        for i in 0..t.pick(12) {
+            effects.push(match t.pick(3) {
+                0 => edit("$i.rs", .Confirmed),
+                1 => .Read { path: "$i.rs", status: .Confirmed },
+                _ => exec("run $i"),
+            })
+        }
+        let trail = ArtifactTrail.fold(move effects)
+        let (bounded, omitted) = trail.bounded(t.pick(6), t.pick(6), t.pick(6))
+        let left_out = trail.entries.len() - bounded.entries.len()
+        omitted.is_empty() == (left_out == 0) && omitted.mutations + omitted.reads + omitted.execs == left_out
+    }
+}
+
+test "a trail cut to a budget keeps the latest changes, and nothing less important takes their place" {
+    let trail = ArtifactTrail.fold([edit("old.rs", .Confirmed), edit("new.rs", .Confirmed), exec("ls")])
+    let (all, none_omitted) = trail.bounded_by_cost(3) { _ => 1 }
+    assert all.entries.len() == 3 && none_omitted.is_empty()
+    let (latest, omitted) = trail.bounded_by_cost(5) { effect => if effect.kind() == .Mutation { 3 } else { 1 } }
+    assert latest.entries == [edit("new.rs", .Confirmed)]
+    assert omitted == TrailOmitted { mutations: 1, execs: 1 }
+}

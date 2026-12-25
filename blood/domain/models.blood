@@ -1,0 +1,148 @@
+/// Prices and context windows of hosted models.
+namespace domain
+
+/// What a hosted model charges, in USD per million tokens, and how much it can hold.
+@derive(Copy, Eq, Show)
+pub struct ModelSpec {
+    pub context_window: u64,
+    pub input_per_m: f64,
+    pub cache_read_per_m: f64,
+    pub cache_write_per_m: f64,
+    pub output_per_m: f64,
+}
+
+pub fn ModelSpec.estimate_cost_usd(spec: ModelSpec, usage: UsageSnapshot) -> f64 {
+    let total = usage.input_tokens.to_f64() * spec.input_per_m
+        + usage.cache_read_tokens.to_f64() * spec.cache_read_per_m
+        + usage.cache_write_tokens.to_f64() * spec.cache_write_per_m
+        + usage.output_tokens.to_f64() * spec.output_per_m
+    total / 1_000_000.0
+}
+
+priv fn spec(context_window: u64, input: f64, cache_read: f64, cache_write: f64, output: f64) -> ModelSpec {
+    ModelSpec { context_window, input_per_m: input, cache_read_per_m: cache_read, cache_write_per_m: cache_write, output_per_m: output }
+}
+
+// Standard-tier list prices for the shortest prompts. Cache writes are the 1-hour rate for Claude and
+// the 30-minute rate for GPT. Sources:
+// https://platform.claude.com/docs/en/about-claude/pricing
+// https://developers.openai.com/api/docs/pricing
+// https://developers.openai.com/codex/models (GPT windows are Codex's defaults, also in its models_cache.json)
+// https://aistudio.google.com/docs/pricing
+priv const FABLE_5_2: ModelSpec = spec(1_000_000, 8.0, 0.20, 16.0, 40.0)
+priv const OPUS_5_5: ModelSpec = spec(1_000_000, 4.0, 0.20, 8.0, 20.0)
+priv const SONNET_5_5: ModelSpec = spec(1_000_000, 2.0, 0.10, 4.0, 10.0)
+priv const HAIKU_5_5: ModelSpec = spec(1_000_000, 0.10, 0.01, 0.20, 0.50)
+priv const ASTRA_6_2: ModelSpec = spec(272_000, 8.0, 0.40, 10.0, 40.0)
+priv const SOL_6_1: ModelSpec = spec(500_000, 2.0, 0.10, 2.50, 10.0)
+priv const TERRA_6_1: ModelSpec = spec(500_000, 1.0, 0.05, 1.25, 5.0)
+priv const LUNA_6: ModelSpec = spec(272_000, 0.10, 0.01, 0.125, 0.50)
+priv const FABLE_5_1: ModelSpec = spec(1_000_000, 10.0, 0.25, 20.0, 50.0)
+priv const FABLE_5: ModelSpec = spec(1_000_000, 10.0, 1.0, 20.0, 50.0)
+priv const OPUS_5: ModelSpec = spec(1_000_000, 5.0, 0.50, 10.0, 25.0)
+priv const OPUS_4_5: ModelSpec = spec(200_000, 5.0, 0.50, 10.0, 25.0)
+priv const OPUS_4: ModelSpec = spec(200_000, 15.0, 1.50, 30.0, 75.0)
+priv const SONNET_5: ModelSpec = spec(1_000_000, 2.0, 0.20, 4.0, 10.0)
+priv const SONNET_4_6: ModelSpec = spec(1_000_000, 3.0, 0.30, 6.0, 15.0)
+priv const SONNET_4: ModelSpec = spec(200_000, 3.0, 0.30, 6.0, 15.0)
+priv const HAIKU_4_5: ModelSpec = spec(200_000, 1.0, 0.10, 2.0, 5.0)
+priv const ASTRA_6: ModelSpec = spec(272_000, 10.0, 1.0, 12.50, 50.0)
+priv const SOL_6: ModelSpec = spec(272_000, 2.0, 0.20, 2.50, 10.0)
+priv const SOL_5_6: ModelSpec = spec(272_000, 5.0, 0.50, 6.25, 30.0)
+priv const TERRA_5_6: ModelSpec = spec(272_000, 2.0, 0.20, 2.50, 12.0)
+priv const LUNA_5_6: ModelSpec = spec(272_000, 0.20, 0.02, 0.25, 1.20)
+priv const CARBON_4: ModelSpec = spec(1_048_576, 4.0, 0.20, 4.0, 20.0)
+priv const NEON_4: ModelSpec = spec(1_048_576, 3.0, 0.15, 3.0, 15.0)
+priv const HELIUM: ModelSpec = spec(1_048_576, 1.50, 0.075, 1.50, 7.50)
+priv const FLASH_LITE_3_5: ModelSpec = spec(1_048_576, 0.30, 0.03, 0.30, 2.50)
+
+priv struct HostedModel { name: str, spec: ModelSpec }
+
+/// The first entry that names the model wins. `*` stands for any version, which prices one that isn't
+/// listed as the family's latest. A name of one word is an alias that a harness takes in place of an ID.
+priv const HOSTED_MODELS: [HostedModel; 42] = [
+    HostedModel { name: "claude-fable-5-2", spec: FABLE_5_2 },
+    HostedModel { name: "claude-mythos-5-2", spec: FABLE_5_2 },
+    HostedModel { name: "claude-fable-5-1", spec: FABLE_5_1 },
+    HostedModel { name: "claude-mythos-5-1", spec: FABLE_5_1 },
+    HostedModel { name: "claude-fable-5", spec: FABLE_5 },
+    HostedModel { name: "claude-mythos-5", spec: FABLE_5 },
+    HostedModel { name: "claude-fable-*", spec: FABLE_5_2 },
+    HostedModel { name: "fable", spec: FABLE_5_2 },
+    HostedModel { name: "claude-opus-5", spec: OPUS_5 },
+    HostedModel { name: "claude-opus-4-6", spec: OPUS_5 },
+    HostedModel { name: "claude-opus-4-7", spec: OPUS_5 },
+    HostedModel { name: "claude-opus-4-8", spec: OPUS_5 },
+    HostedModel { name: "claude-opus-4-5", spec: OPUS_4_5 },
+    HostedModel { name: "claude-opus-4", spec: OPUS_4 },
+    HostedModel { name: "claude-opus-4-0", spec: OPUS_4 },
+    HostedModel { name: "claude-opus-4-1", spec: OPUS_4 },
+    HostedModel { name: "claude-opus-*", spec: OPUS_5_5 },
+    HostedModel { name: "opus", spec: OPUS_5_5 },
+    HostedModel { name: "claude-sonnet-5", spec: SONNET_5 },
+    HostedModel { name: "claude-sonnet-4-6", spec: SONNET_4_6 },
+    HostedModel { name: "claude-sonnet-4", spec: SONNET_4 },
+    HostedModel { name: "claude-sonnet-4-0", spec: SONNET_4 },
+    HostedModel { name: "claude-sonnet-4-5", spec: SONNET_4 },
+    HostedModel { name: "claude-sonnet-*", spec: SONNET_5_5 },
+    HostedModel { name: "sonnet", spec: SONNET_5_5 },
+    HostedModel { name: "claude-haiku-4-5", spec: HAIKU_4_5 },
+    HostedModel { name: "claude-haiku-*", spec: HAIKU_5_5 },
+    HostedModel { name: "haiku", spec: HAIKU_5_5 },
+    HostedModel { name: "gpt-6-astra", spec: ASTRA_6 },
+    HostedModel { name: "gpt-*-astra", spec: ASTRA_6_2 },
+    HostedModel { name: "gpt-6-sol", spec: SOL_6 },
+    HostedModel { name: "gpt-5.6-sol", spec: SOL_5_6 },
+    HostedModel { name: "gpt-*-sol", spec: SOL_6_1 },
+    HostedModel { name: "gpt-5.6-terra", spec: TERRA_5_6 },
+    HostedModel { name: "gpt-*-terra", spec: TERRA_6_1 },
+    HostedModel { name: "gpt-5.6-luna", spec: LUNA_5_6 },
+    HostedModel { name: "gpt-*-luna", spec: LUNA_6 },
+    HostedModel { name: "gemini-4-carbon", spec: CARBON_4 },
+    HostedModel { name: "gemini-4-neon", spec: NEON_4 },
+    HostedModel { name: "gemini-helium", spec: HELIUM },
+    HostedModel { name: "gemini-4-hydrogen", spec: HELIUM },
+    HostedModel { name: "gemini-3.5-flash-lite", spec: FLASH_LITE_3_5 },
+]
+
+/// `.None` for a model that isn't hosted, such as a local one, even if its name contains a hosted one's.
+pub fn lookup_model(model: str) -> Option<ModelSpec> {
+    let id = std.text.ascii_lower_str(model)
+    // A gateway puts the provider first: `anthropic/<id>`, `us.anthropic.<id>`.
+    for provider in ["/", "anthropic."] {
+        if (try std.text.rsplit_once(id, provider)) is .Ok(parts) { id = parts.after.clone() }
+    }
+    // Claude Code adds `[1m]`.
+    if (try std.text.split_once(id, "[")) is .Ok(parts) { id = parts.before.clone() }
+    for hosted in HOSTED_MODELS {
+        if is_named(id, hosted.name) { return .Some(hosted.spec) }
+    }
+    .None
+}
+
+/// Whether the catalog can't tell two names apart: they have one window and price, or neither is hosted.
+pub fn is_same_model(a: str, b: str) -> bool { lookup_model(a) == lookup_model(b) }
+
+/// Whether the ID is this name, or this name and more that isn't part of its version, such as a date or
+/// an effort level.
+priv fn is_named(id: str, name: str) -> bool {
+    if !name.contains("-") { return id == name }
+    let parts = id.replace("@", "-").replace(".", "-").split("-")
+    let at: u64 = 0
+    for wanted in name.replace(".", "-").split("-") {
+        let start = at
+        if wanted == "*" {
+            while at < parts.len() && is_version(parts[at]) { at += 1 }
+        } else if at < parts.len() && parts[at] == wanted {
+            at += 1
+        }
+        if at == start { return false }
+    }
+    at == parts.len() || !is_version(parts[at])
+}
+
+/// A date has more digits.
+priv fn is_version(part: str) -> bool {
+    let is_short = part.len() == 1 || part.len() == 2
+    is_short && part.skip_bytes(0, { b => b >= '0' && b <= '9' }) == part.len()
+}

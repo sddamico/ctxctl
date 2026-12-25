@@ -48,14 +48,14 @@ priv fn read_redacted(
     seq: domain.EventSeq,
     source_offset: u64,
     source_len: u64,
-) -> domain.RedactedText needs { std.sys.Fs } fails { domain.ReadError } {
+) -> domain.RedactedText needs { std.sys.Fs } fails { domain.Unreadable } {
     let file = std.sys.Fs.open(archive.transcript_path, .Read) catch {
-        std.sys.IoError { .. } => fail .Unreadable { seq, cause: .TranscriptUnavailable }
+        std.sys.IoError { .. } => fail domain.Unreadable { seq, cause: .TranscriptUnavailable }
     }
     defer std.sys.close_quiet(move file)
     let row = std.bytes.Bytes.new()
     let read = std.sys.Fs.read_at(file, source_offset, source_len, mut row) ?? 0
-    let changed: domain.ReadError = .Unreadable { seq, cause: .TranscriptChanged }
+    let changed = domain.Unreadable { seq, cause: .TranscriptChanged }
     if read != source_len { fail changed }
     let line = row.into_str() catch { std.Malformed { .. } => fail changed }
     let parser = transcript.Parser.new(archive.harness)

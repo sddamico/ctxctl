@@ -45,7 +45,7 @@ pub fn SessionArchive.search(
         let candidate = Candidate.read(candidates)?
         if query.provenance is .Some(allowed) && !allowed.contains(candidate.provenance) { continue }
         let text = read_redacted(archive, candidate.seq, candidate.source_offset, candidate.source_len) catch {
-            domain.ReadError.Unreadable { .. } => {
+            domain.Unreadable { .. } => {
                 results.unreadable += 1
                 continue
             }

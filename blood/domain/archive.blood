@@ -7,7 +7,7 @@ namespace domain
 pub enum ReadCutoff { Live, At(EventSeq) }
 
 /// How a search matches. The query's punctuation never decides it.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Enum)
 pub enum SearchMode { Literal, Fts }
 
 pub struct SearchQuery {
@@ -34,23 +34,176 @@ pub struct SearchResults {
     pub unreadable: u64 = 0,
 }
 
-/// The shortest text that a literal search can look up.
-pub const LITERAL_MIN_CHARS: u64 = 3
-/// How much of an event a hit shows on each side of its match.
-pub const SNIPPET_RADIUS_CHARS: u64 = 200
-
 @derive(Copy, Eq, Show)
 pub enum SearchError {
     /// `fts` finds shorter words.
     LiteralQueryTooShort,
 }
 
+/// Why an event can't be read from where it was asked.
 @derive(Copy, Eq, Show)
-pub enum ReadError { Unreadable { seq: EventSeq, cause: UnreadableCause } }
+pub enum ReadError {
+    EventNotFound { seq: EventSeq },
+    /// Not a cursor for this event.
+    InvalidCursor,
+    /// The redaction changed after the cursor was given, so it no longer says where to go on.
+    StaleCursor,
+}
 
-/// Why a transcript no longer gives an event that was indexed from it.
+/// A transcript no longer gives an event that was indexed from it.
+@derive(Copy, Eq, Show)
+pub struct Unreadable { pub seq: EventSeq, pub cause: UnreadableCause }
+
 @derive(Copy, Eq, Show)
 pub enum UnreadableCause { TranscriptUnavailable, TranscriptChanged }
+
+/// Where the next page of an event starts, in characters of its redacted text. Another version of the
+/// redactor counts differently, so a cursor says which one it is from.
+@derive(Copy, Eq, Show)
+pub struct ReadCursor { pub redactor_version: u32, pub char_offset: u64 }
+
+pub fn ReadCursor.at(char_offset: u64) -> ReadCursor {
+    ReadCursor { redactor_version: REDACTOR_VERSION, char_offset }
+}
+
+pub fn ReadCursor.encode(c: ReadCursor) -> str { "v${c.redactor_version}:${c.char_offset}" }
+
+pub fn ReadCursor.decode(text: str, expected_version: u32) -> ReadCursor fails { ReadError } {
+    let .Some(cursor) = read_cursor(text) else { fail .InvalidCursor }
+    if cursor.redactor_version != expected_version { fail .StaleCursor }
+    cursor
+}
+
+priv fn read_cursor(text: str) -> Option<ReadCursor> {
+    if !text.starts_with("v") { return .None }
+    let parts = (try std.text.split_once(text[1..], ":")).ok()?
+    let version = (try std.num.parse_u64(parts.before)).ok()?
+    if version > std.u32.MAX.to_u64() { return .None }
+    .Some(ReadCursor { redactor_version: version.to_u32(), char_offset: (try std.num.parse_u64(parts.after)).ok()? })
+}
+
+pub struct ReadPage {
+    pub event_seq: EventSeq,
+    pub provenance: Provenance,
+    pub tool_name: Option<RedactedName>,
+    pub payload: ReadPayload,
+    /// Where the page starts in the event's text.
+    pub char_offset: u64,
+    pub total_chars: u64,
+    /// Where the event's text goes on.
+    pub next_cursor: Option<ReadCursor>,
+}
+
+/// The part of an event that one read returns.
+@derive(Eq)
+pub enum ReadPayload {
+    Text { text: RedactedText },
+    Image { media_type: Option<RedactedName> },
+    /// The harness kept only the start of the event.
+    Truncated { preview: RedactedText, original_bytes: Option<u64> },
+}
+
+/// The page, or as much of its start as `fits`. The cursor follows, so the next page goes on where
+/// this one stops. It keeps at least one character, or a reader would never get past it.
+///
+/// `fits` may not refuse a page and accept a longer one.
+pub fn ReadPage.cut_to_fit(move page: ReadPage, fits: |ReadPage| -> bool) -> ReadPage {
+    let too_long: u64 = match page.payload {
+        .Text { text } => text.char_len(),
+        .Truncated { preview, .. } => preview.char_len(),
+        .Image { .. } => return page,
+    }
+    if fits(page) { return page }
+    let fitting: u64 = 1
+    while fitting + 1 < too_long {
+        let chars = fitting + (too_long - fitting) / 2
+        if fits(page.first_chars(chars)) { fitting = chars } else { too_long = chars }
+    }
+    page.first_chars(fitting)
+}
+
+priv fn ReadPage.first_chars(page: ReadPage, chars: u64) -> ReadPage {
+    let (payload, cut_at): (ReadPayload, Option<u64>) = match page.payload {
+        .Text { text } => {
+            let (start, cut_at) = text.slice_chars(0, chars)
+            (.Text { text: start }, cut_at)
+        }
+        .Truncated { preview, original_bytes } => {
+            let (start, cut_at) = preview.slice_chars(0, chars)
+            (.Truncated { preview: start, original_bytes }, cut_at)
+        }
+        .Image { media_type } => (.Image { media_type: media_type.clone() }, .None),
+    }
+    let next_cursor: Option<ReadCursor> = if cut_at is .Some(at) { .Some(ReadCursor.at(page.char_offset + at)) } else { page.next_cursor }
+    ReadPage {
+        event_seq: page.event_seq,
+        provenance: page.provenance,
+        tool_name: page.tool_name.clone(),
+        payload,
+        char_offset: page.char_offset,
+        total_chars: page.total_chars,
+        next_cursor,
+    }
+}
+
+/// One event of a session's history, with all of its text.
+pub struct ArchivedEvent {
+    pub seq: EventSeq,
+    pub provenance: Provenance,
+    pub text: RedactedText,
+    pub is_compaction_boundary: bool,
+}
+
+/// What the human said in one event.
+@derive(Eq)
+pub struct HumanQuote { pub seq: EventSeq, pub text: RedactedText }
+
+@derive(Copy, Eq, Show, std.Enum)
+pub enum InspectDetail { Summary, Turns, Largest, Trail }
+
+/// The rows of a transcript that its archive has nothing of, though they may hold something.
+@derive(Eq)
+pub struct SkippedRows {
+    /// The types of row that the parser doesn't know, the most frequent first.
+    pub unrecognized: Vec<UnrecognizedRows> = [],
+    /// Unrecognized rows of the types that came after the archive had as many as it lists.
+    pub other_unrecognized: u64 = 0,
+    /// Rows that aren't JSON objects.
+    pub invalid: u64 = 0,
+}
+
+@derive(Eq)
+pub struct UnrecognizedRows {
+    /// Empty if the rows have no type.
+    pub kind: RedactedName,
+    pub rows: u64,
+}
+
+pub fn SkippedRows.is_empty(s: SkippedRows) -> bool { s.all_unrecognized() == 0 && s.invalid == 0 }
+
+pub fn SkippedRows.all_unrecognized(s: SkippedRows) -> u64 {
+    let rows = s.other_unrecognized
+    for listed in s.unrecognized { rows = rows.saturating_add(listed.rows) }
+    rows
+}
+
+/// One event in a list of them.
+@derive(Eq)
+pub struct EventSummary {
+    pub event_seq: EventSeq,
+    pub provenance: Provenance,
+    pub tool_name: Option<RedactedName>,
+    pub est_tokens: u64,
+    pub preview: EventPreview,
+}
+
+@derive(Eq)
+pub enum EventPreview {
+    /// How the event starts, on one line.
+    Text { text: RedactedText },
+    /// The transcript is gone, or no longer has the event where it was indexed.
+    SourceUnavailable,
+}
 
 /// Rough token estimate (~4 bytes per token) used only when provider usage is absent.
 pub fn estimate_tokens(char_len: u64) -> u64 { (char_len + 3) / 4 }

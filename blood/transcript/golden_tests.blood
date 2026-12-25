@@ -37,7 +37,7 @@ priv fn describe_event(event: ParsedEvent) -> str {
         .Truncated { original_bytes } => "{\"truncated\":$text,\"original_bytes\":${std.json.encode(original_bytes)}}",
     }
     let effects = ["[${std.json.encode(e.call_id)},${std.json.encode(e.effect)}]" for e in event.tool_effects]
-    let provenance = std.json.encode(event.provenance)
+    let provenance = std.json.encode(event.provenance.name())
     let tool_name = std.json.encode(event.tool_name)
     "\"payload\":$payload,\"provenance\":$provenance,\"indexed\":$text,\"tool_name\":$tool_name,\"effects\":[${std.text.join(effects, ",")}],\"is_compaction_boundary\":${event.is_compaction_boundary}"
 }
@@ -45,7 +45,7 @@ priv fn describe_event(event: ParsedEvent) -> str {
 test "every row is read as the Rust build reads it" {
     provide { std.sys.Host } {
         for harness in [domain.Harness.Claude, .Codex, .Agy] {
-            let golden = std.json.Doc.parse(std.sys.Fs.read_text("../tests/golden/${harness.as_str()}.json")?)?
+            let golden = std.json.Doc.parse(std.sys.Fs.read_text("../tests/golden/${harness.name()}.json")?)?
             let .Some(cases) = golden.root().get("cases") else { fail std.NotFound {} }
             assert cases.len() > 0
             let parser = Parser.new(harness)

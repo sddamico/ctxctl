@@ -8,8 +8,7 @@ pub struct EventSeq { pub number: u64 }
 
 /// Where an event came from.
 /// Only an explicit human origin becomes `Human`, and only `Human` is quoted as a user instruction.
-@derive(Copy, Eq, Show, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq, Show, std.Enum)
 pub enum Provenance {
     Human,
     Assistant,
@@ -20,25 +19,6 @@ pub enum Provenance {
     CompactSummary,
     Peer,
     Unattributed,
-}
-
-pub fn Provenance.as_str(p: Provenance) -> str {
-    match p {
-        .Human => "human",
-        .Assistant => "assistant",
-        .ToolResult => "tool_result",
-        .System => "system",
-        .Reminder => "reminder",
-        .HookInjected => "hook_injected",
-        .CompactSummary => "compact_summary",
-        .Peer => "peer",
-        .Unattributed => "unattributed",
-    }
-}
-
-/// `.None` for a name that no provenance has.
-pub fn Provenance.from_name(name: str) -> Option<Provenance> {
-    (try std.json.decode<Provenance>(std.json.encode(name))).ok()
 }
 
 /// Stands in for a compaction summary that the harness keeps encrypted.
@@ -79,5 +59,16 @@ pub fn ToolEffect.confirmed(move effect: ToolEffect) -> ToolEffect {
         .Edit { path, .. } => .Edit { path, status: .Confirmed },
         .Create { path, .. } => .Create { path, status: .Confirmed },
         .Exec { summary, .. } => .Exec { summary, status: .Confirmed },
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum EffectKind { Mutation, Read, Exec }
+
+pub fn ToolEffect.kind(effect: ToolEffect) -> EffectKind {
+    match effect {
+        .Create { .. } | .Edit { .. } => .Mutation,
+        .Read { .. } => .Read,
+        .Exec { .. } => .Exec,
     }
 }

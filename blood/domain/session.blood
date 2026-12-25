@@ -2,17 +2,8 @@
 namespace domain
 
 /// Harness that owns a session transcript and lifecycle hooks.
-@derive(Copy, Eq, Show, std.Json)
-@std.Json(rename_all: "lowercase")
+@derive(Copy, Eq, Show, std.Enum)
 pub enum Harness { Claude, Codex, Agy }
-
-pub fn Harness.as_str(h: Harness) -> str {
-    match h {
-        .Claude => "claude",
-        .Codex => "codex",
-        .Agy => "agy",
-    }
-}
 
 /// Globally unique session identifier scoped by harness.
 @derive(Eq, Show, std.Json)
@@ -32,11 +23,56 @@ pub fn SessionKey.harness(key: SessionKey) -> Harness {
 
 /// Stable canonical string key used in `registry.db` and for deriving the names of the session's archives.
 pub fn SessionKey.canonical_id(key: SessionKey) -> str {
-    let harness = key.harness().as_str()
+    let harness = key.harness().name()
     match key {
         .Claude { session_id, agent_id: .Some(agent) } => "$harness:$session_id:$agent",
         .Claude { session_id: id, agent_id: .None } => "$harness:$id",
         .Codex { thread_id: id } => "$harness:$id",
         .Agy { conversation_id: id } => "$harness:$id",
     }
+}
+
+/// Reads a `canonical_id` back, or gives `.None` for a text that isn't one.
+pub fn SessionKey.from_canonical_id(text: str) -> Option<SessionKey> {
+    let named = (try std.text.split_once(text, ":")).ok()?
+    let id = named.after.clone()
+    match Harness.from_name(named.before)? {
+        .Claude => match try std.text.split_once(id, ":") {
+            .Ok(parts) => {
+                let agent_id: Option<str> = if parts.after.is_empty() { .None } else { .Some(parts.after.clone()) }
+                .Some(.Claude { session_id: parts.before.clone(), agent_id })
+            }
+            .Err(_) => .Some(.Claude { session_id: id, agent_id: .None }),
+        },
+        .Codex => if id.contains(":") { .None } else { .Some(.Codex { thread_id: id }) },
+        .Agy => if id.contains(":") { .None } else { .Some(.Agy { conversation_id: id }) },
+    }
+}
+
+/// Why a harness started a session.
+@derive(Copy, Eq, Show, std.Enum)
+pub enum SessionSource {
+    Startup,
+    Resume,
+    Clear,
+    Compact,
+    /// One that a newer harness added.
+    Other,
+}
+
+/// Whether the model has just lost what the session did.
+pub fn SessionSource.drops_context(source: SessionSource, harness: Harness) -> bool {
+    match harness {
+        .Claude => source == .Clear || source == .Compact,
+        .Codex | .Agy => source == .Compact,
+    }
+}
+
+/// Why a call or a hook can't be given a session.
+@derive(Eq, Show)
+pub enum SessionBindingError {
+    MissingMetadata,
+    UnregisteredToolCall { tool_use_id: str },
+    /// The rollout's name has no thread ID.
+    UnnamedRollout { rollout: str },
 }

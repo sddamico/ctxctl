@@ -1,0 +1,5 @@
+/// For the property tests: texts with a secret in them.
+Package {
+    name: "planted"
+    caps: []
+}

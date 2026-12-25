@@ -102,7 +102,7 @@ priv fn register_session(
     )?
     defer insert.finalize()
     insert.bind_text(1, canonical_id)?
-    insert.bind_text(2, key.harness().as_str())?
+    insert.bind_text(2, key.harness().name())?
     insert.bind_text(3, std.json.encode(key))?
     // Only 0.1.14 and earlier read `db_file`. Their archive has another name than this build's.
     insert.bind_text(4, "${session_prefix(canonical_id)}.db")?

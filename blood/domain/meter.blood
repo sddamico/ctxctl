@@ -1,0 +1,36 @@
+/// What the meter says about a session.
+namespace domain
+
+/// The window of the model in use, as the harness gives it to a hook.
+@derive(Eq, Show, std.Json)
+pub struct ReportedWindow { pub model: str, pub tokens: u64 }
+
+/// How full a session may get before its harness compacts it, as the user set it.
+@derive(Eq, Show, std.Json)
+pub struct CompactionLimit {
+    pub tokens: u64,
+    /// The variable or file it was read from. A flag that overrides it for one session can't be
+    /// seen, so wherever the limit is shown, this is too.
+    pub set_in: str,
+}
+
+/// What the meter states about a session, once per turn.
+pub struct MeterSnapshot {
+    pub turn: u64,
+    pub context_tokens: u64,
+    pub context_window: Option<u64>,
+    /// Left out if the window is smaller.
+    pub compaction_limit: Option<CompactionLimit>,
+    pub cumulative: UsageSnapshot,
+    pub estimated_cost_usd: Option<f64>,
+    pub elapsed_secs: u64,
+}
+
+/// The most tokens the session may hold: its compaction limit, or the window if that comes first.
+pub fn MeterSnapshot.capacity_tokens(m: MeterSnapshot) -> Option<u64> {
+    if m.compaction_limit is .Some(limit) { .Some(limit.tokens) } else { m.context_window }
+}
+
+pub fn MeterSnapshot.used_percent(m: MeterSnapshot) -> Option<u64> {
+    percent_of(m.context_tokens, m.capacity_tokens()?)
+}

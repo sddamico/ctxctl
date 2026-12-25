@@ -1,0 +1,46 @@
+/// How much ctxctl gives back at a time.
+namespace domain
+
+pub const DEFAULT_INSPECT_LIMIT: u64 = 15
+pub const MAX_INSPECT_LIMIT: u64 = 200
+pub const EVENT_PREVIEW_CHARS: u64 = 120
+
+/// Most entries of each kind in the trail that `context_inspect` lists. A larger limit in the
+/// request lists more file changes, and a smaller one fewer reads and execs.
+pub const INSPECT_TRAIL_MUTATIONS: u64 = 200
+pub const INSPECT_TRAIL_MAX_READS: u64 = 30
+pub const INSPECT_TRAIL_MAX_EXECS: u64 = 15
+
+pub const DEFAULT_SEARCH_LIMIT: u64 = 10
+/// Models ask for 50 or 100 hits when they want all of them.
+pub const MAX_SEARCH_LIMIT: u64 = 100
+/// The shortest text that a literal search can look up.
+pub const LITERAL_MIN_CHARS: u64 = 3
+/// How much of an event a hit shows on each side of its match.
+pub const SNIPPET_RADIUS_CHARS: u64 = 200
+
+pub const DEFAULT_READ_MAX_CHARS: u64 = 4_000
+pub const MIN_READ_CHARS: u64 = 100
+pub const MAX_READ_CHARS: u64 = 20_000
+
+/// Most of what a session gets back after a compaction.
+@derive(Copy, Eq, Show)
+pub struct PostCompactLimits {
+    /// Above 10,000 characters (Claude Code) or 2,500 tokens at 4 bytes each (Codex), hook output goes to
+    /// a file and the agent sees only a preview.
+    pub max_bytes: u64 = 9_500,
+    pub max_reads: u64 = 10,
+    pub max_execs: u64 = 5,
+}
+
+/// Most bytes of an MCP result that a harness puts in front of the agent. Claude Code and `agy` save
+/// a longer one to a file, and Codex truncates it.
+pub fn tool_result_max_bytes(harness: Harness) -> u64 {
+    match harness {
+        // Counted in characters, which are never more than the bytes.
+        .Claude => 50_000,
+        // 10,000 tokens at 4 bytes each.
+        .Codex => 40_000,
+        .Agy => 10_240,
+    }
+}

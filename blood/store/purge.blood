@@ -1,0 +1,78 @@
+/// Deletes sessions, with everything that was kept about them.
+namespace store
+
+/// The tables with rows about one session, by its `canonical_id`.
+priv const SESSION_TABLES: [str; 3] = ["sessions", "call_bindings", "workspace_snapshots"]
+
+/// Files go before rows: if a file can't be deleted, its rows stay, so the purge can run again. No session
+/// can register until it is done.
+priv fn begin_purge(store: ArchiveStore) -> sqlite.Connection needs { Storage } fails { sqlite.Error } {
+    let conn = open_connection(store.registry_path)?
+    errdefer conn.close()
+    // Without this, SQLite leaves the text of deleted rows in the file.
+    conn.run_script("PRAGMA secure_delete = ON")?
+    begin_write(conn)?
+    conn
+}
+
+/// Deletes the session's archive and everything the registry holds about it, and returns whether there was
+/// anything.
+pub fn ArchiveStore.purge_session(
+    store: ArchiveStore,
+    canonical_id: str,
+) -> bool needs { Storage } fails { std.sys.IoError, sqlite.Error } {
+    let conn = begin_purge(store)?
+    defer conn.close()
+    let found = remove_archives(store, canonical_id)?
+    for table in SESSION_TABLES {
+        let delete = conn.prepare("DELETE FROM $table WHERE canonical_id = ?1")?
+        defer delete.finalize()
+        delete.bind_text(1, canonical_id)?
+        delete.run()?
+        if conn.changed_rows()? > 0 { found = true }
+    }
+    commit(conn)?
+    found
+}
+
+/// Returns how many sessions it deleted.
+pub fn ArchiveStore.purge_older_than(
+    store: ArchiveStore,
+    days: u64,
+) -> u64 needs { Storage } fails { std.sys.IoError, sqlite.Error } {
+    let purged: u64 = 0
+    for canonical_id in last_seen_by(store, unix_now().saturating_sub(days.saturating_mul(86_400)))? {
+        if store.purge_session(canonical_id)? { purged += 1 }
+    }
+    purged
+}
+
+priv fn last_seen_by(store: ArchiveStore, latest: u64) -> Vec<str> needs { Storage } fails { sqlite.Error } {
+    let conn = open_connection(store.registry_path)?
+    defer conn.close()
+    let query = conn.prepare("SELECT canonical_id FROM sessions WHERE last_seen_at <= ?1")?
+    defer query.finalize()
+    query.bind_u64(1, latest)?
+    let sessions: Vec<str> = []
+    while query.step()? { sessions.push(query.text(0)?) }
+    sessions
+}
+
+/// Deletes every archive, and every row whether or not its session is still registered. Returns how many
+/// sessions were.
+pub fn ArchiveStore.purge_all(store: ArchiveStore) -> u64 needs { Storage } fails { std.sys.IoError, sqlite.Error } {
+    let conn = begin_purge(store)?
+    defer conn.close()
+    for file in std.sys.Fs.list(store.sessions_dir)? { remove_if_there(std.path.join(store.sessions_dir, file.name))? }
+    let sessions = count_sessions(conn)?
+    for table in SESSION_TABLES { conn.run_script("DELETE FROM $table")? }
+    commit(conn)?
+    sessions
+}
+
+priv fn count_sessions(conn: sqlite.Connection) -> u64 needs { sqlite.Native } fails { sqlite.Error } {
+    let query = conn.prepare("SELECT COUNT(*) FROM sessions")?
+    defer query.finalize()
+    let _ = query.step()?
+    query.u64(0)?
+}

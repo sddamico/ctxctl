@@ -33,7 +33,7 @@ test "a search leaves out what came after the cutoff, and counts what it can't r
         let s = test_session("${prompt_row("cargo one")}${prompt_row("cargo two")}")?
         defer close_session(move s)
         ingest(s)?
-        assert found(search_at(s, literal("cargo"), .At(domain.EventSeq { number: 1 }))?) == "1"
+        assert found(search_at(s, literal("cargo"), .At(event(1)))?) == "1"
         write_rows(s, "${prompt_row("cargo one")}{")?
         let results = search_at(s, literal("cargo"), .Live)?
         assert found(results) == "1"

@@ -6,11 +6,11 @@ test "an ingest says why it started again and whether the last row is whole" {
         defer close_session(move s)
         let first = ingest(s)?
         assert first == IngestOutcome {
-            rebuilt: .None, tail_incomplete: true, indexed_through: .Some(domain.EventSeq { number: 2 }), new_events: 2,
+            rebuilt: .None, tail_incomplete: true, indexed_through: .Some(event(2)), new_events: 2,
         }
         write_rows(s, "${prompt_row("one")}${prompt_row("two")}${prompt_row("three")}")?
         assert ingest(s)? == IngestOutcome {
-            rebuilt: .None, tail_incomplete: false, indexed_through: .Some(domain.EventSeq { number: 3 }), new_events: 1,
+            rebuilt: .None, tail_incomplete: false, indexed_through: .Some(event(3)), new_events: 1,
         }
         assert ingest(s)?.new_events == 0
         write_rows(s, "${prompt_row("two")}${prompt_row("one")}${prompt_row("three")}")?
@@ -121,5 +121,103 @@ test "an archive lists only so many types of row that no parser knows" {
         let counts: Vec<str> = []
         while counted.step()? { counts.push("${counted.text(0)?} ${counted.u64(1)?} ${counted.u64(2)?}") }
         assert std.text.join(counts, ", ") == "invalid 1 1, other_unrecognized 1 3, unrecognized 16 17"
+    }
+}
+
+test "overlapping ingests index every row once" {
+    provide { std.sys.Host, sqlite.Native, std.tasks.PoolTasks } {
+        let s = test_session("")?
+        defer close_session(move s)
+        ingest(s)?
+        let store = ArchiveStore.open(s.dir.join("state")?)?
+        let (key, path) = (s.key.clone(), s.transcript_path.clone())
+        all {
+            append_slowly(path)?, ingest_often(store, key, path)?, ingest_often(store, key, path)?,
+            ingest_often(store, key, path)?,
+        }
+        ingest(s)?
+        let archive = archive_of(s, .Live)?
+        defer archive.close()
+        let texts: Vec<str> = []
+        for listed in archive.list_events(.Oldest, 200, 100)? {
+            if listed.preview is .Text { text } { texts.push("${text.as_str()}") }
+        }
+        assert texts == ["row $row" for row in 0..OVERLAPPING_ROWS]
+    }
+}
+
+priv const OVERLAPPING_ROWS: u64 = 100
+
+priv fn append_slowly(transcript_path: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(transcript_path, .Append)?
+    defer std.sys.close_quiet(move file)
+    for row in 0..OVERLAPPING_ROWS {
+        std.sys.Fs.write_all(file, prompt_row("row $row"))?
+        std.sys.Clock.sleep(std.time.millis(3))
+    }
+}
+
+/// Until the last row is in the transcript.
+priv fn ingest_often(
+    store: ArchiveStore,
+    key: domain.SessionKey,
+    transcript_path: str,
+) needs { Storage } fails { TranscriptNotFound, std.sys.IoError, sqlite.Error } {
+    loop {
+        let outcome = store.ingest_session(key, transcript_path)?
+        assert outcome.rebuilt == .None
+        if outcome.indexed_through == .Some(event(OVERLAPPING_ROWS)) { return }
+    }
+}
+
+test "an archive whose first rows are still being indexed is not there yet" {
+    provide { std.sys.Host, sqlite.Native } {
+        let s = test_session(prompt_row("hello"))?
+        defer close_session(move s)
+        ingest(s)?
+        std.sys.Fs.remove(archive_path(s.store, s.key))?
+        let conn = open_connection(archive_path(s.store, s.key))?
+        defer conn.close()
+        begin_write(conn)?
+        conn.run_script(CREATE_ARCHIVE)?
+        assert (try { archive_of(s, .Live)?.close(); false } catch { std.NotFound { .. } => true, _ => ? })
+        commit(conn)?
+        archive_of(s, .Live)?.close()
+    }
+}
+
+test "a rebuild that fails keeps the old archive and runs again" {
+    provide { std.sys.Host, sqlite.Native } {
+        let s = test_session(prompt_row("hello"))?
+        defer close_session(move s)
+        ingest(s)?
+        write_rows(s, prompt_row("HELLO"))?
+        // A directory opens like a file and fails when it is read, after the old archive is dropped.
+        assert (try { s.store.ingest_session(s.key, s.dir.path())?; false } catch { std.sys.IoError { .. } => true, _ => ? })
+        {
+            let archive = archive_of(s, .Live)?
+            defer archive.close()
+            assert archive.event_counts()?.total == 1
+        }
+        let rebuilt = ingest(s)?
+        assert rebuilt.rebuilt == .Some(.TranscriptRewritten)
+        assert rebuilt.new_events == 1
+    }
+}
+
+priv fn long_session(middle: str, last: str) -> str {
+    "${prompt_row("first".repeat(200))}${prompt_row(middle)}${prompt_row(last.repeat(200))}"
+}
+
+test "a long transcript is read again when its earlier rows change" {
+    provide { std.sys.Host, sqlite.Native } {
+        let s = test_session(long_session("draft one", "last"))?
+        defer close_session(move s)
+        ingest(s)?
+        write_rows(s, long_session("draft one", "best"))?
+        assert ingest(s)?.rebuilt == .Some(.TranscriptRewritten)
+        // `write_text` puts another file in its place.
+        std.sys.write_text(s.transcript_path, long_session("draft two", "best"))?
+        assert ingest(s)?.rebuilt == .Some(.TranscriptReplaced)
     }
 }

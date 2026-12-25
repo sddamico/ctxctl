@@ -1,0 +1,89 @@
+namespace store
+
+priv fn model_row(id: str, model: str, output: u64, content: str) -> str {
+    let usage = "{\"input_tokens\":9,\"output_tokens\":$output}"
+    "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"id\":\"$id\",\"model\":\"$model\",\"usage\":$usage,\"content\":[$content]}}\n"
+}
+
+priv fn result_row(call_id: str, is_error: bool) -> str {
+    "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"$call_id\",\"content\":\"ran\",\"is_error\":$is_error}]}}\n"
+}
+
+test "a cutoff shows the usage and the confirmed effects of that moment" {
+    provide { std.sys.Host, sqlite.Native } {
+        let write = "{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Write\",\"input\":{\"file_path\":\"/repo/a.rs\"}}"
+        let (opus, haiku) = ("claude-opus-5-5", "claude-haiku-5-5")
+        let rows: Vec<str> = [
+            model_row("m1", opus, 1, "{\"type\":\"text\",\"text\":\"on it\"}"),
+            model_row("m1", opus, 40, write),
+            result_row("t1", false),
+            model_row("m2", haiku, 7, "{\"type\":\"text\",\"text\":\"done\"}"),
+        ]
+        let s = test_session(std.text.join(rows, ""))?
+        defer close_session(move s)
+        ingest(s)?
+        let cases: [(u64, str, u64, u64, Option<domain.EffectStatus>); 4] = [
+            (1, opus.clone(), 1, 1, .None),
+            (2, opus.clone(), 1, 40, .Some(.Attempted)),
+            (3, opus, 1, 40, .Some(.Confirmed)),
+            (4, haiku, 2, 47, .Some(.Confirmed)),
+        ]
+        for (number, model, turns, output, written) in cases {
+            let archive = archive_of(s, .At(event(number)))?
+            defer archive.close()
+            let recorded = archive.recorded_usage()?
+            assert shown(recorded.model) == model
+            assert recorded.usage.turns == turns
+            assert recorded.usage.cumulative().output_tokens == output
+            let trail = archive.artifact_trail()?.entries
+            match written {
+                .Some(status) => { assert trail == [domain.ToolEffect.Create { path: "/repo/a.rs", status }] }
+                .None => { assert trail.is_empty() }
+            }
+        }
+    }
+}
+
+test "a result settles every effect of its call" {
+    provide { std.sys.Host, sqlite.Native } {
+        let rows: Vec<str> = []
+        for (id, name, is_error) in [("t1", "a", false), ("t2", "b", true)] {
+            let command = "cd /repo && echo x > ${name}1.rs && echo x > ${name}2.rs"
+            rows.push(model_row(id, "claude-opus-5-5", 1, "{\"type\":\"tool_use\",\"id\":\"$id\",\"name\":\"Bash\",\"input\":{\"command\":\"$command\"}}"))
+            rows.push(result_row(id, is_error))
+        }
+        let s = test_session(std.text.join(rows, ""))?
+        defer close_session(move s)
+        ingest(s)?
+        let archive = archive_of(s, .Live)?
+        defer archive.close()
+        let entries: Vec<domain.ToolEffect> = [
+            .Exec { summary: "cd /repo && echo x > a1.rs && echo x > a2.rs", status: .Confirmed },
+            .Edit { path: "/repo/a1.rs", status: .Confirmed },
+            .Edit { path: "/repo/a2.rs", status: .Confirmed },
+            .Exec { summary: "cd /repo && echo x > b1.rs && echo x > b2.rs", status: .Attempted },
+            .Edit { path: "/repo/b1.rs", status: .Attempted },
+            .Edit { path: "/repo/b2.rs", status: .Attempted },
+        ]
+        assert archive.artifact_trail()?.entries == entries
+    }
+}
+
+test "a secret in a name is hidden like any other text" {
+    provide { std.sys.Host, sqlite.Native } {
+        let secret = "ghp_${"a1B2".repeat(9)}"
+        let call = "{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"$secret\",\"input\":{\"note\":\"walrus\"}}"
+        let image = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"image\",\"source\":{\"media_type\":\"$secret\"}}]}}\n"
+        let s = test_session("${model_row("m1", secret, 1, call)}$image{\"type\":\"$secret\"}\n")?
+        defer close_session(move s)
+        ingest(s)?
+        assert !told_at(s, .Live)?.contains(secret)
+        assert shown(search_at(s, words("walrus"), .Live)?.hits[0].tool_name) == domain.REDACTED_MARKER
+        let archive = archive_of(s, .Live)?
+        defer archive.close()
+        assert shown(archive.recorded_usage()?.model) == domain.REDACTED_MARKER
+        assert archive.skipped_rows()?.unrecognized[0].kind.as_str() == domain.REDACTED_MARKER
+        assert archive.read_event(event(2), .None, 100)?.payload
+            == .Image { media_type: .Some(domain.redact_name(secret)) }
+    }
+}

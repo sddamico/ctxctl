@@ -8,5 +8,6 @@ Package {
         Dep { name: "sqlite", allow_ffi: true }
     ]
     caps: [.Clock, .Fs]
-    test_caps: [.Clock, .Env, .Fs]
+    test_caps: [.Clock, .Env, .Fs, .Scheduler]
+    test_deps: [Dep { name: "planted" }, Dep { name: "verify", source: .Blood }]
 }

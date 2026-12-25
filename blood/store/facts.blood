@@ -1,0 +1,79 @@
+/// What a session did to files, what it used, and what its archive has nothing of.
+namespace store
+
+/// An effect, by its event and its place among the effects of that event.
+@derive(Copy, Eq, Hash)
+priv struct EffectId { event_seq: u64, index: u64 }
+
+pub fn SessionArchive.artifact_trail(
+    archive: SessionArchive,
+) -> domain.ArtifactTrail needs { sqlite.Native } fails { sqlite.Error } {
+    let confirmed = Set.new<EffectId>()
+    let calls = archive.conn.prepare("SELECT event_seq, effect_idx FROM tool_calls WHERE confirmed_seq IS NOT NULL")?
+    defer calls.finalize()
+    while calls.step()? { let _ = confirmed.insert(EffectId { event_seq: calls.u64(0)?, index: calls.u64(1)? }) }
+
+    let events = archive.conn.prepare("SELECT seq, effect_json FROM events WHERE effect_json != '[]' ORDER BY seq")?
+    defer events.finalize()
+    let effects: Vec<domain.ToolEffect> = []
+    while events.step()? {
+        let id = EffectId { event_seq: events.u64(0)?, index: 0 }
+        let done: Vec<domain.ToolEffect> = json_in(events, 1)?
+        for effect in move done {
+            effects.push(if confirmed.contains(id) { effect.confirmed() } else { effect })
+            id.index += 1
+        }
+    }
+    domain.ArtifactTrail.fold(move effects)
+}
+
+/// What the transcript says about its model and tokens.
+pub struct RecordedUsage {
+    pub started_at: u64,
+    pub model: Option<domain.RedactedName>,
+    pub context_window: Option<u64>,
+    pub usage: domain.SessionUsage,
+}
+
+pub fn SessionArchive.recorded_usage(
+    archive: SessionArchive,
+) -> RecordedUsage needs { sqlite.Native } fails { sqlite.Error } {
+    let recorded = RecordedUsage {
+        started_at: archive.session.started_at, model: .None, context_window: .None, usage: domain.SessionUsage.default(),
+    }
+    let latest = archive.conn.prepare("SELECT model, context_window FROM model_changes ORDER BY id DESC LIMIT 1")?
+    defer latest.finalize()
+    if latest.step()? {
+        recorded.model = redacted_name(optional_text(latest, 0)?)
+        recorded.context_window = optional_u64(latest, 1)?
+    }
+
+    let replies = archive.conn.prepare("SELECT model, reply_id, usage_json FROM replies ORDER BY id")?
+    defer replies.finalize()
+    while replies.step()? {
+        let reply = domain.ReplyUsage { reply_id: replies.text(1)?, usage: json_in(replies, 2)? }
+        recorded.usage.record(redacted_name(optional_text(replies, 0)?), reply)
+    }
+    recorded
+}
+
+pub fn SessionArchive.skipped_rows(
+    archive: SessionArchive,
+) -> domain.SkippedRows needs { sqlite.Native } fails { sqlite.Error } {
+    let query = archive.conn.prepare(
+        "SELECT reason, kind, SUM(row_count) FROM skipped_rows GROUP BY reason, kind ORDER BY 3 DESC, kind"
+    )?
+    defer query.finalize()
+    let skipped = domain.SkippedRows {}
+    while query.step()? {
+        let rows = query.u64(2)?
+        match SkipReason.from_name(query.text(0)?) ?? fail .Mismatch {
+            .Unrecognized => {
+                skipped.unrecognized.push(domain.UnrecognizedRows { kind: domain.redact_name(query.text(1)?), rows })
+            }
+            .OtherUnrecognized => { skipped.other_unrecognized += rows }
+            .Invalid => { skipped.invalid += rows }
+        }
+    }
+    skipped
+}

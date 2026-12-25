@@ -41,26 +41,49 @@ priv fn next_row(mut r: Rows, file: std.os.Fd) -> NextRow needs { std.sys.Fs } f
     }
 }
 
+/// An event as its transcript gives it back.
+priv struct ReadBack { text: domain.RedactedText, kind: EventKind }
+
+/// What an event is, besides its text.
+priv enum EventKind {
+    Text,
+    Image { media_type: Option<domain.RedactedName> },
+    Truncated { original_bytes: Option<u64> },
+}
+
+/// Where an event is in its transcript.
+@derive(Copy)
+priv struct EventSource { seq: domain.EventSeq, offset: u64, len: u64 }
+
 /// The one path from a transcript to what may be shown of it: reads an event's row again, parses it and
 /// redacts its text.
-priv fn read_redacted(
+priv fn read_back(
     archive: SessionArchive,
-    seq: domain.EventSeq,
-    source_offset: u64,
-    source_len: u64,
-) -> domain.RedactedText needs { std.sys.Fs } fails { domain.Unreadable } {
-    let file = std.sys.Fs.open(archive.transcript_path, .Read) catch {
-        std.sys.IoError { .. } => fail domain.Unreadable { seq, cause: .TranscriptUnavailable }
+    source: EventSource,
+) -> ReadBack needs { std.sys.Fs } fails { domain.Unreadable } {
+    let file = std.sys.Fs.open(archive.session.transcript_path, .Read) catch {
+        std.sys.IoError { .. } => fail domain.Unreadable { seq: source.seq, cause: .TranscriptUnavailable }
     }
     defer std.sys.close_quiet(move file)
     let row = std.bytes.Bytes.new()
-    let read = std.sys.Fs.read_at(file, source_offset, source_len, mut row) ?? 0
-    let changed = domain.Unreadable { seq, cause: .TranscriptChanged }
-    if read != source_len { fail changed }
+    let read = std.sys.Fs.read_at(file, source.offset, source.len, mut row) ?? 0
+    let changed = domain.Unreadable { seq: source.seq, cause: .TranscriptChanged }
+    if read != source.len { fail changed }
     let line = row.into_str() catch { std.Malformed { .. } => fail changed }
-    let parser = transcript.Parser.new(archive.harness)
-    match parser.read(line) {
-        .Event { event, .. } => domain.redact(event.text),
+    let parser = transcript.Parser.new(archive.session.key.harness())
+    let event = match parser.read(line) {
+        .Event { event, .. } => event,
         .Facts { .. } | .Bookkeeping | .Unrecognized { .. } | .Invalid => fail changed,
     }
+    let kind: EventKind = match event.payload {
+        .Text => .Text,
+        .Image { media_type } => .Image { media_type: redacted_name(media_type) },
+        .Truncated { original_bytes } => .Truncated { original_bytes },
+    }
+    ReadBack { text: domain.redact(event.text), kind }
+}
+
+/// The archive stores a tool's and a model's name as the transcript gives it.
+priv fn redacted_name(name: Option<str>) -> Option<domain.RedactedName> {
+    if name is .Some(text) { .Some(domain.redact_name(text)) } else { .None }
 }

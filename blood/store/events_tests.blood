@@ -1,0 +1,112 @@
+namespace store
+
+/// Why an event isn't read from the cursor on.
+priv fn refusal(
+    archive: SessionArchive,
+    seq: domain.EventSeq,
+    cursor: Option<str>,
+) -> Option<domain.ReadError> needs { std.sys.Fs, sqlite.Native } fails { domain.Unreadable, sqlite.Error } {
+    try { archive.read_event(seq, cursor, 4)?; .None } catch {
+        domain.ReadError.InvalidCursor => .Some(.InvalidCursor)
+        domain.ReadError.StaleCursor => .Some(.StaleCursor)
+        domain.ReadError.EventNotFound { seq: missing } => .Some(.EventNotFound { seq: missing })
+        _ => ?
+    }
+}
+
+test "a cursor that no page gave is refused" {
+    provide { std.sys.Host, sqlite.Native } {
+        let s = test_session(prompt_row("0123456789"))?
+        defer close_session(move s)
+        ingest(s)?
+        let archive = archive_of(s, .Live)?
+        defer archive.close()
+        let first = archive.read_event(event(1), .None, 4)?
+        assert text_in(first) == "0123"
+        assert first.next_cursor == .Some(domain.ReadCursor.at(4))
+        let second = archive.read_event(event(1), .Some(domain.ReadCursor.at(4).encode()), 4)?
+        assert text_in(second) == "4567"
+        assert second.next_cursor == .Some(domain.ReadCursor.at(8))
+        assert second.total_chars == 10
+
+        let version = domain.REDACTOR_VERSION
+        assert refusal(archive, event(1), .Some("8"))? == .Some(.InvalidCursor)
+        assert refusal(archive, event(1), .Some("v$version:10"))? == .Some(.InvalidCursor)
+        assert refusal(archive, event(1), .Some("v${version - 1}:4"))? == .Some(.StaleCursor)
+        assert refusal(archive, event(2), .None)? == .Some(.EventNotFound { seq: event(2) })
+    }
+}
+
+/// Why event 2 can't be read back.
+priv fn why_unreadable(
+    s: TestSession,
+) -> Option<domain.UnreadableCause> needs { Storage } fails { std.sys.IoError, sqlite.Error, std.NotFound, domain.ReadError } {
+    let archive = archive_of(s, .Live)?
+    defer archive.close()
+    let listed = archive.list_events(.Oldest, 10, 100)?
+    assert listed[1].preview == .SourceUnavailable
+    try { archive.read_event(event(2), .None, 100)?; .None } catch {
+        domain.Unreadable { cause, .. } => .Some(cause)
+        _ => ?
+    }
+}
+
+test "an event that its transcript no longer gives back is said to be unreadable" {
+    provide { std.sys.Host, sqlite.Native } {
+        let s = test_session("${prompt_row("first")}${prompt_row("second")}")?
+        defer close_session(move s)
+        ingest(s)?
+        write_rows(s, "${prompt_row("first")}${"#".repeat(prompt_row("second").len())}")?
+        assert why_unreadable(s)? == .Some(.TranscriptChanged)
+        std.sys.Fs.remove(s.transcript_path)?
+        assert why_unreadable(s)? == .Some(.TranscriptUnavailable)
+    }
+}
+
+test "events are listed heaviest first or in the order they happened" {
+    provide { std.sys.Host, sqlite.Native } {
+        let rows = [prompt_row("x".repeat(chars)) for chars in [10u64, 400, 200]]
+        let s = test_session(std.text.join(rows, ""))?
+        defer close_session(move s)
+        ingest(s)?
+        let archive = archive_of(s, .Live)?
+        defer archive.close()
+        assert [listed.event_seq.number for listed in archive.list_events(.Heaviest, 2, 120)?] == [2u64, 3]
+        assert [listed.event_seq.number for listed in archive.list_events(.Oldest, 2, 120)?] == [1u64, 2]
+    }
+}
+
+test "a provenance that this build doesn't know is an error and not another one" {
+    provide { std.sys.Host, sqlite.Native } {
+        let s = test_session(prompt_row("which port?"))?
+        defer close_session(move s)
+        ingest(s)?
+        let archive = archive_of(s, .Live)?
+        defer archive.close()
+        archive.conn.run_script("UPDATE main.events SET provenance = 'checkpoint'")?
+        assert (try archive.list_events(.Oldest, 10, 100)) is .Err(.Mismatch)
+        assert (try { archive.read_event(event(1), .None, 100)?; false } catch { sqlite.Error.Mismatch => true, _ => ? })
+        assert (try { archive.search(literal("port"))?; false } catch { sqlite.Error.Mismatch => true, _ => ? })
+    }
+}
+
+test "a query can only reach past the cutoff in an index" {
+    provide { std.sys.Host, sqlite.Native } {
+        let s = test_session("")?
+        defer close_session(move s)
+        ingest(s)?
+        let archive = archive_of(s, .Live)?
+        defer archive.close()
+        let unbounded = archive.conn.prepare(
+            """
+            SELECT group_concat(name ORDER BY name) FROM pragma_table_list
+            WHERE schema = 'main' AND type != 'shadow' AND name != 'sqlite_schema'
+            AND name NOT IN (SELECT name FROM sqlite_temp_schema)
+            """
+        )?
+        defer unbounded.finalize()
+        assert unbounded.step()?
+        // `ingest_meta` holds where the last ingest stopped, which no query may show.
+        assert unbounded.text(0)? == "events_fts,events_trigram,ingest_meta"
+    }
+}

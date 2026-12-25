@@ -1,0 +1,185 @@
+namespace store
+
+/// A transcript that carries `text` in each place a harness records text.
+priv fn transcript_with(harness: domain.Harness, text: str) -> str {
+    let quoted = std.json.encode(text)
+    let rows: Vec<str> = match harness {
+        .Claude => {
+            let said = "{\"type\":\"user\",\"origin\":{\"kind\":\"human\"},\"message\":{\"role\":\"user\",\"content\":$quoted}}"
+            let from_model = "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"id\":\"m1\",\"model\":\"claude-opus-5-5\",\"content\""
+            [
+                said,
+                "$from_model:[{\"type\":\"text\",\"text\":$quoted}]}}",
+                "$from_model:[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{\"command\":$quoted}}]}}",
+                "$from_model:[{\"type\":\"tool_use\",\"id\":\"t2\",\"name\":\"Write\",\"input\":{\"file_path\":\"/repo/.env\",\"content\":$quoted}}]}}",
+                "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":$quoted}]}}",
+                "{\"type\":\"user\",\"isCompactSummary\":true,\"message\":{\"role\":\"user\",\"content\":$quoted}}",
+            ]
+        }
+        .Codex => {
+            let arguments = std.json.encode("{\"command\":$quoted}")
+            let content = "\"content\":[{\"type\":\"input_text\",\"text\":$quoted}]"
+            [
+                "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",$content}}",
+                "{\"type\":\"response_item\",\"payload\":{\"type\":\"agent_message\",\"author\":\"/root/a\",\"recipient\":\"/root\",$content}}",
+                "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"shell\",\"call_id\":\"c1\",\"arguments\":$arguments}}",
+                "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"output\":$quoted}}",
+                "{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"item\":{\"type\":\"CommandExecution\",\"command\":[\"/bin/sh\",\"-lc\",$quoted],\"cwd\":\"file:///repo\",\"status\":\"completed\"}}}",
+                "{\"type\":\"compacted\",\"payload\":{\"message\":$quoted}}",
+            ]
+        }
+        .Agy => {
+            let run = "{\"name\":\"run_command\",\"args\":{\"CommandLine\":$quoted}}"
+            let write = "{\"name\":\"write_to_file\",\"args\":{\"TargetFile\":\"/repo/.env\",\"CodeContent\":$quoted}}"
+            [
+                "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"content\":$quoted}",
+                "{\"step_index\":1,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"content\":$quoted,\"tool_calls\":[$run,$write]}",
+                "{\"step_index\":2,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"DONE\",\"content\":$quoted}",
+            ]
+        }
+    }
+    "${std.text.join(rows, "\n")}\n"
+}
+
+priv fn some_harness(mut t: std.Tape) -> domain.Harness { domain.Harness.values()[t.pick(3)] }
+
+test "a secret in a session never reaches the archive or the agent" (seed: u64) {
+    provide { std.sys.Host, sqlite.Native } {
+        verify.property(seed: seed, trials: 16) { mut t =>
+            let harness = some_harness(mut t)
+            let secret = planted.draw(mut t)
+            t.show("text", secret.text)
+            let s = test_session_in(harness, transcript_with(harness, secret.text))?
+            defer close_session(move s)
+            ingest(s)?
+            !secret.is_in(told_at(s, .Live)?) && !is_in_files(s, secret)? && !is_found(s, secret)?
+        }
+    }
+}
+
+priv fn is_in_files(s: TestSession, secret: planted.Secret) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files = [std.path.join(s.store.sessions_dir, file.name) for file in std.sys.Fs.list(s.store.sessions_dir)?]
+    files.push(s.store.registry_path.clone())
+    for file in files {
+        let bytes = std.sys.Fs.read(file)?
+        for piece in secret.pieces() { if holds(bytes, piece) { return true } }
+    }
+    false
+}
+
+/// Whether a search finds an event by a piece of the secret.
+priv fn is_found(
+    s: TestSession,
+    secret: planted.Secret,
+) -> bool needs { Storage } fails { domain.SearchError, std.sys.IoError, sqlite.Error, std.NotFound } {
+    for piece in secret.pieces()[..3] {
+        for query in [literal(piece), words(piece)] {
+            if !search_at(s, query, .Live)?.hits.is_empty() { return true }
+        }
+    }
+    false
+}
+
+priv const FIXTURES: [(domain.Harness, str); 8] = [
+    (.Claude, "claude_sample"),
+    (.Claude, "claude_repl"),
+    (.Claude, "claude_every_row"),
+    (.Codex, "codex_sample"),
+    (.Codex, "codex_script_tools"),
+    (.Codex, "codex_every_row"),
+    (.Agy, "agy_sample"),
+    (.Agy, "agy_every_row"),
+]
+
+/// Rows from a real session's fixture, in any order and number.
+priv fn session_rows(
+    mut t: std.Tape,
+) -> (domain.Harness, Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let (harness, name) = FIXTURES[t.pick(FIXTURES.len())]
+    let rows = std.sys.Fs.read_text("../tests/fixtures/transcripts/$name.jsonl")?.lines()
+    (harness, ["${rows[t.pick(rows.len())]}\n" for _ in 0..1 + t.pick(19)])
+}
+
+test "a session read as it grows matches one read at the end" (seed: u64) {
+    provide { std.sys.Host, sqlite.Native } {
+        verify.property(seed: seed, trials: 16) { mut t =>
+            let (harness, rows) = session_rows(mut t)?
+            let text = std.text.join(rows, "")
+            let whole = test_session_in(harness, text)?
+            defer close_session(move whole)
+            ingest(whole)?
+
+            let growing = test_session_in(harness, "")?
+            defer close_session(move growing)
+            let pauses = [text.floor_char_boundary(t.pick(text.len())) for _ in 0..t.pick(6)]
+            pauses.push(text.len())
+            pauses.sort()
+            let written: u64 = 0
+            for pause in pauses {
+                append_rows(growing, text[written..pause])?
+                ingest(growing)?
+                written = pause
+            }
+            told_at(growing, .Live)? == told_at(whole, .Live)?
+        }
+    }
+}
+
+/// The rows after an event that hold no event of their own belong to it, so the session as it was at an
+/// event is the one that ended just before the next.
+test "a cutoff shows a session as it was at that event" (seed: u64) {
+    provide { std.sys.Host, sqlite.Native } {
+        verify.property(seed: seed, trials: 6) { mut t =>
+            let (harness, rows) = session_rows(mut t)?
+            let s = test_session_in(harness, "")?
+            defer close_session(move s)
+            let as_it_was = std.OrderedMap.new<u64, str>()
+            for row in rows {
+                append_rows(s, row)?
+                let last = ingest(s)?.indexed_through ?? event(0)
+                as_it_was.insert(last.number, told_at(s, .Live)?)
+            }
+            let matches = true
+            for (number, told) in as_it_was.into_entries() {
+                if told_at(s, .At(event(number)))? != told { matches = false }
+            }
+            matches
+        }
+    }
+}
+
+test "the pages of a read join up to the whole event" (seed: u64) {
+    provide { std.sys.Host, sqlite.Native } {
+        verify.property(seed: seed, trials: 16) { mut t =>
+            let text = t.utf8(200)
+            t.assume(!text.trim().is_empty())
+            let page_chars = t.uint_span(1, 39)
+            let s = test_session(prompt_row(text))?
+            defer close_session(move s)
+            ingest(s)?
+            let archive = archive_of(s, .Live)?
+            defer archive.close()
+            let seq = event(1)
+            let whole = text_in(archive.read_event(seq, .None, std.u64.MAX)?)
+
+            let joined = ""
+            let fits = true
+            let cursor: Option<str> = .None
+            loop {
+                let page = archive.read_event(seq, cursor, page_chars)?
+                if text_in(page).char_count() > page_chars { fits = false }
+                joined.push(text_in(page))
+                let .Some(next) = page.next_cursor else { break }
+                cursor = .Some(next.encode())
+            }
+            fits && joined == whole
+        }
+    }
+}
+
+priv fn text_in(page: domain.ReadPage) -> str {
+    match page.payload {
+        .Text { text } => "${text.as_str()}",
+        .Image { .. } | .Truncated { .. } => "",
+    }
+}

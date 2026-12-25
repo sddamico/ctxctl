@@ -110,14 +110,6 @@ priv fn transcript_of_rows(rows: std.json.DocNode) -> Vec<u8> {
     bytes.into_vec()
 }
 
-priv fn session_of(harness: domain.Harness) -> domain.SessionKey {
-    match harness {
-        .Claude => .Claude { session_id: "session", agent_id: .None },
-        .Codex => .Codex { thread_id: "session" },
-        .Agy => .Agy { conversation_id: "session" },
-    }
-}
-
 test "a session is archived as the Rust build archives it" {
     provide { std.sys.Host, sqlite.Native } {
         for harness in [domain.Harness.Claude, .Codex, .Agy] {

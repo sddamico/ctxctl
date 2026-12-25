@@ -1,0 +1,136 @@
+/// Reads, lists and counts an archive's events.
+namespace store
+
+/// The event of a row that starts with its `seq`, `source_offset` and `source_len`.
+priv fn source_in(row: sqlite.Statement) -> EventSource needs { sqlite.Native } fails { sqlite.Error } {
+    EventSource { seq: domain.EventSeq { number: row.u64(0)? }, offset: row.u64(1)?, len: row.u64(2)? }
+}
+
+priv fn provenance_in(
+    row: sqlite.Statement,
+    column: i32,
+) -> domain.Provenance needs { sqlite.Native } fails { sqlite.Error } {
+    domain.Provenance.from_name(row.text(column)?) ?? fail .Mismatch
+}
+
+/// SQLite's integers are signed.
+priv fn sql_limit(limit: u64) -> u64 { std.num.min(limit, std.i64.MAX.to_u64()) }
+
+/// Up to `max_chars` of an event's text from the cursor on, or from its start.
+pub fn SessionArchive.read_event(
+    archive: SessionArchive,
+    seq: domain.EventSeq,
+    cursor: Option<str>,
+    max_chars: u64,
+) -> domain.ReadPage needs { std.sys.Fs, sqlite.Native } fails { domain.ReadError, domain.Unreadable, sqlite.Error } {
+    let query = archive.conn.prepare(
+        "SELECT seq, source_offset, source_len, provenance, tool_name FROM events WHERE seq = ?1"
+    )?
+    defer query.finalize()
+    query.bind_u64(1, sql_limit(seq.number))?
+    if !query.step()? { fail .EventNotFound { seq } }
+
+    let char_offset: u64 = if cursor is .Some(text) {
+        domain.ReadCursor.decode(text, domain.REDACTOR_VERSION)?.char_offset
+    } else {
+        0
+    }
+    let event = read_back(archive, source_in(query)?)?
+    let total_chars = event.text.char_len()
+    if char_offset > 0 && char_offset >= total_chars { fail .InvalidCursor }
+    let (text, next) = event.text.slice_chars(char_offset, std.num.max(max_chars, 1))
+    let next_cursor: Option<domain.ReadCursor> = if next is .Some(at) { .Some(domain.ReadCursor.at(at)) } else { .None }
+    let payload: domain.ReadPayload = match event.kind {
+        .Text => .Text { text },
+        .Truncated { original_bytes } => .Truncated { preview: text, original_bytes },
+        .Image { media_type } => {
+            next_cursor = .None
+            .Image { media_type }
+        }
+    }
+    domain.ReadPage {
+        event_seq: seq,
+        provenance: provenance_in(query, 3)?,
+        tool_name: redacted_name(optional_text(query, 4)?),
+        payload,
+        char_offset,
+        total_chars,
+        next_cursor,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum EventOrder { Heaviest, Oldest }
+
+pub fn SessionArchive.list_events(
+    archive: SessionArchive,
+    order: EventOrder,
+    limit: u64,
+    preview_chars: u64,
+) -> Vec<domain.EventSummary> needs { std.sys.Fs, sqlite.Native } fails { sqlite.Error } {
+    let order_by = match order {
+        .Heaviest => "est_tokens DESC, seq DESC",
+        .Oldest => "seq ASC",
+    }
+    let query = archive.conn.prepare(
+        """
+        SELECT seq, source_offset, source_len, provenance, tool_name, est_tokens
+        FROM events ORDER BY $order_by LIMIT ?1
+        """
+    )?
+    defer query.finalize()
+    query.bind_u64(1, sql_limit(limit))?
+    let events: Vec<domain.EventSummary> = []
+    while query.step()? {
+        let source = source_in(query)?
+        events.push(domain.EventSummary {
+            event_seq: source.seq,
+            provenance: provenance_in(query, 3)?,
+            tool_name: redacted_name(optional_text(query, 4)?),
+            est_tokens: query.u64(5)?,
+            preview: preview_of(archive, source, preview_chars),
+        })
+    }
+    events
+}
+
+priv fn preview_of(
+    archive: SessionArchive,
+    source: EventSource,
+    max_chars: u64,
+) -> domain.EventPreview needs { std.sys.Fs } {
+    let event = read_back(archive, source) catch { domain.Unreadable { .. } => return .SourceUnavailable }
+    let (start, _) = event.text.slice_chars(0, max_chars)
+    .Text { text: start.on_one_line() }
+}
+
+@derive(Copy, Eq, Show)
+pub struct EventCounts {
+    pub indexed_through: Option<domain.EventSeq>,
+    pub total: u64,
+    pub compactions: u64,
+    /// In the events since the latest compaction.
+    pub estimated_active_tokens: u64,
+}
+
+pub fn SessionArchive.event_counts(
+    archive: SessionArchive,
+) -> EventCounts needs { sqlite.Native } fails { sqlite.Error } {
+    let query = archive.conn.prepare(
+        """
+        SELECT MAX(seq), COUNT(*), COUNT(*) FILTER (WHERE is_compaction_boundary = 1),
+            COALESCE(SUM(est_tokens) FILTER (WHERE seq >= (
+                SELECT COALESCE(MAX(seq), 0) FROM events WHERE is_compaction_boundary = 1
+            )), 0)
+        FROM events
+        """
+    )?
+    defer query.finalize()
+    let _ = query.step()?
+    EventCounts {
+        indexed_through: if query.is_null(0) { .None } else { .Some(domain.EventSeq { number: query.u64(0)? }) },
+        total: query.u64(1)?,
+        compactions: query.u64(2)?,
+        estimated_active_tokens: query.u64(3)?,
+    }
+}

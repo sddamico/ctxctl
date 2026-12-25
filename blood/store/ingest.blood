@@ -135,20 +135,12 @@ priv fn ArchiveStore.ingest_chunk(
 }
 
 /// Why a row left nothing in the archive but a count.
-@derive(Copy)
+@derive(Copy, std.Enum)
 priv enum SkipReason {
     Unrecognized,
     /// Of a type that came after the archive had as many as it lists.
     OtherUnrecognized,
     Invalid,
-}
-
-priv fn SkipReason.as_str(r: SkipReason) -> str {
-    match r {
-        .Unrecognized => "unrecognized",
-        .OtherUnrecognized => "other_unrecognized",
-        .Invalid => "invalid",
-    }
 }
 
 /// Puts rows in the archive, and holds what the next one is compared with.
@@ -229,7 +221,7 @@ priv fn load_listed_kinds(conn: sqlite.Connection) -> std.BTreeSet<str> needs { 
     let kinds = std.BTreeSet.new<str>()
     let query = conn.prepare("SELECT DISTINCT kind FROM skipped_rows WHERE reason = ?1")?
     defer query.finalize()
-    query.bind_text(1, SkipReason.Unrecognized.as_str())?
+    query.bind_text(1, SkipReason.Unrecognized.name())?
     while query.step()? { let _ = kinds.insert(query.text(0)?) }
     kinds
 }
@@ -266,7 +258,7 @@ priv fn Writer.lists(mut w: Writer, kind: str) -> bool {
 }
 
 priv fn Writer.skip(mut w: Writer, reason: SkipReason, kind: str) needs { sqlite.Native } fails { sqlite.Error } {
-    w.count_skipped.bind_text(1, reason.as_str())?
+    w.count_skipped.bind_text(1, reason.name())?
     w.count_skipped.bind_text(2, kind)?
     w.count_skipped.bind_u64(3, w.last_seq)?
     w.count_skipped.run()?
@@ -349,16 +341,14 @@ priv fn LatestFacts.load(conn: sqlite.Connection) -> LatestFacts needs { sqlite.
     defer change.finalize()
     if change.step()? {
         latest.model = optional_text(change, 0)?
-        latest.context_window = if change.is_null(1) { .None } else { .Some(change.u64(1)?) }
+        latest.context_window = optional_u64(change, 1)?
     }
     let reply = conn.prepare("SELECT model, reply_id, usage_json FROM replies ORDER BY id DESC LIMIT 1")?
     defer reply.finalize()
     if reply.step()? {
-        let json = reply.text(2)?
-        let usage = std.json.decode<domain.UsageSnapshot>(json) catch { std.json.Bad { .. } => fail .Mismatch }
         latest.reply = .Some(ModelReply {
             model: optional_text(reply, 0)?,
-            reply: domain.ReplyUsage { reply_id: reply.text(1)?, usage },
+            reply: domain.ReplyUsage { reply_id: reply.text(1)?, usage: json_in(reply, 2)? },
         })
     }
     latest
@@ -369,6 +359,13 @@ priv fn optional_text(
     column: i32,
 ) -> Option<str> needs { sqlite.Native } fails { sqlite.Error } {
     if row.is_null(column) { .None } else { .Some(row.text(column)?) }
+}
+
+priv fn optional_u64(
+    row: sqlite.Statement,
+    column: i32,
+) -> Option<u64> needs { sqlite.Native } fails { sqlite.Error } {
+    if row.is_null(column) { .None } else { .Some(row.u64(column)?) }
 }
 
 /// Stores what differs from the row before. Most rows of a reply only repeat its usage.

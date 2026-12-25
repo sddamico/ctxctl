@@ -1,0 +1,196 @@
+namespace store
+
+priv fn agy(id: str) -> domain.SessionKey { .Agy { conversation_id: id.clone() } }
+
+priv fn on_branch(branch: str) -> domain.WorkspaceSnapshot {
+    .Clean { branch: .Some(branch.clone()), head: "abc1234" }
+}
+
+/// Runs statements behind the store's back.
+priv fn change_registry(store: ArchiveStore, sql: str) needs { Storage } fails { sqlite.Error } {
+    let conn = open_connection(store.registry_path)?
+    defer conn.close()
+    conn.run_script(sql)?
+}
+
+priv fn number_in_registry(store: ArchiveStore, sql: str) -> u64 needs { Storage } fails { sqlite.Error } {
+    let conn = open_connection(store.registry_path)?
+    defer conn.close()
+    let query = conn.prepare(sql)?
+    defer query.finalize()
+    let _ = query.step()?
+    query.u64(0)?
+}
+
+test "a session gets back its own latest workspace snapshot" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test, sqlite.Native } {
+        let dir = std.r#test.TempDir.with_prefix("ctxctl-store")?
+        defer dir.close_quiet()
+        let store = ArchiveStore.open(dir.path())?
+        for (session, branch) in [("a", "first"), ("a", "second"), ("b", "other")] {
+            store.record_workspace_snapshot(agy(session), "a.jsonl", on_branch(branch))?
+        }
+        // Both were taken in the same second.
+        assert store.latest_workspace_snapshot(agy("a"), .Live)? == .Some(on_branch("second"))
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+        store.record_workspace_snapshot(agy("a"), "a.jsonl", on_branch("third"))?
+        assert store.latest_workspace_snapshot(agy("a"), .Live)? == .Some(on_branch("third"))
+        assert store.latest_workspace_snapshot(agy("c"), .Live)? == .None
+        assert store.latest_workspace_snapshot(agy("a"), .At(event(1)))? == .None
+    }
+}
+
+test "a tool call gets back its session and the window that was reported with it" {
+    provide { std.sys.Host, sqlite.Native } {
+        let s = test_session(prompt_row("hello"))?
+        defer close_session(move s)
+        let window = domain.ReportedWindow { model: "claude-opus-5-5[1m]", tokens: 1_000_000 }
+        let agent: domain.SessionKey = .Claude { session_id: "session", agent_id: .Some("a1") }
+        s.store.record_call_binding("toolu_1", s.key, "/t/main.jsonl", .Some(window.clone()))?
+        s.store.record_call_binding("toolu_2", agent, "/t/agent.jsonl", .None)?
+        assert s.store.call_binding("toolu_1")?
+            == .Some(CallBinding { key: s.key.clone(), transcript_path: "/t/main.jsonl", reported_window: .Some(window.clone()) })
+        assert s.store.call_binding("toolu_2")?
+            == .Some(CallBinding { key: agent, transcript_path: "/t/agent.jsonl", reported_window: .None })
+        assert s.store.call_binding("toolu_3")? is .None
+
+        assert s.store.latest_reported_window(s.key, .Live)? == .None
+        s.store.record_reported_window(s.key, window)?
+        assert s.store.latest_reported_window(s.key, .Live)? == .Some(window)
+        assert s.store.latest_reported_window(s.key, .At(event(1)))? == .None
+    }
+}
+
+test "only one hook shows the meter for a turn" {
+    provide { std.sys.Host, sqlite.Native } {
+        let s = test_session(prompt_row("hello"))?
+        defer close_session(move s)
+        assert !s.store.claim_meter_turn(s.key, 1)?
+        ingest(s)?
+        assert s.store.claim_meter_turn(s.key, 7)?
+        assert !s.store.claim_meter_turn(s.key, 7)?
+        assert !s.store.claim_meter_turn(s.key, 6)?
+        // A rebuilt archive counts its turns from the start.
+        write_rows(s, prompt_row("HELLO"))?
+        ingest(s)?
+        assert s.store.claim_meter_turn(s.key, 1)?
+    }
+}
+
+/// A registry as 0.1.14 leaves it, with one session.
+priv const MADE_BY_0_1_14: str =
+    """
+    CREATE TABLE sessions (canonical_id TEXT PRIMARY KEY, harness TEXT NOT NULL, session_key_json TEXT NOT NULL,
+        db_file TEXT NOT NULL, transcript_path TEXT NOT NULL, started_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL, last_meter_turn INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE call_bindings (tool_use_id TEXT PRIMARY KEY, canonical_id TEXT NOT NULL,
+        session_key_json TEXT NOT NULL, transcript_path TEXT NOT NULL, created_at INTEGER NOT NULL);
+    CREATE TABLE workspace_snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, canonical_id TEXT NOT NULL,
+        captured_at INTEGER NOT NULL, snapshot_json TEXT NOT NULL);
+    CREATE INDEX idx_ws_session_time ON workspace_snapshots(canonical_id, captured_at DESC);
+    INSERT INTO sessions VALUES ('agy:a', 'agy', '{"Agy":{"conversation_id":"a"}}',
+        '0123456789abcdef.db', '/t/a.jsonl', 100, 200, 7);
+    INSERT INTO call_bindings VALUES ('toolu_1', 'agy:a', '{"Agy":{"conversation_id":"a"}}', '/t/a.jsonl', 150);
+    INSERT INTO workspace_snapshots (canonical_id, captured_at, snapshot_json) VALUES ('agy:a', 100,
+        '{"state":"dirty","branch":"main","head":"abc1234","changed_paths":["a.rs"]}');
+    """
+
+test "a registry from 0.1.14 keeps its rows whoever opens it first" {
+    provide { std.sys.Host, sqlite.Native, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("ctxctl-store")?
+        defer dir.close_quiet()
+        for round in 0..50 {
+            let state_dir = dir.join("$round")?
+            std.sys.Fs.make_dir_all(state_dir)?
+            let old = open_connection(std.path.join(state_dir, "registry.db"))?
+            defer old.close()
+            old.run_script(MADE_BY_0_1_14)?
+            all { read_old_rows(state_dir)?, read_old_rows(state_dir)?, read_old_rows(state_dir)?, read_old_rows(state_dir)? }
+            assert registry_version(old)? == MIGRATIONS.len()
+        }
+    }
+}
+
+priv fn read_old_rows(state_dir: str) needs { Storage } fails { std.sys.IoError, sqlite.Error } {
+    let store = ArchiveStore.open(state_dir)?
+    let session = store.session(agy("a"))?
+    assert session == .Some(SessionRecord {
+        key: agy("a"), transcript_path: "/t/a.jsonl", started_at: 100, last_seen_at: 200, last_meter_turn: 7,
+    })
+    let binding = CallBinding { key: agy("a"), transcript_path: "/t/a.jsonl", reported_window: .None }
+    assert store.call_binding("toolu_1")? == .Some(binding)
+    let snapshot: domain.WorkspaceSnapshot =
+        .Dirty { branch: .Some("main"), head: "abc1234", changed_paths: ["a.rs"], changed_count: .None }
+    assert store.latest_workspace_snapshot(agy("a"), .Live)? == .Some(snapshot)
+}
+
+/// The statements that 0.1.14 runs. Its MCP servers live as long as the sessions that were open when
+/// ctxctl was upgraded.
+test "a 0.1.14 that is still running can use the registry" {
+    provide { std.sys.Host, sqlite.Native } {
+        let dir = std.r#test.TempDir.with_prefix("ctxctl-store")?
+        defer dir.close_quiet()
+        let store = ArchiveStore.open(dir.path())?
+        store.record_workspace_snapshot(agy("a"), "a.jsonl", on_branch("main"))?
+        change_registry(
+            store,
+            """
+            INSERT INTO sessions
+                (canonical_id, harness, session_key_json, db_file, transcript_path, started_at, last_seen_at)
+                VALUES ('agy:b', 'agy', '{}', 'b.db', '/t/b.jsonl', 1, 1)
+                ON CONFLICT(canonical_id) DO UPDATE SET transcript_path = excluded.transcript_path,
+                last_seen_at = excluded.last_seen_at;
+            UPDATE sessions SET last_meter_turn = 2 WHERE canonical_id = 'agy:b' AND last_meter_turn < 2;
+            INSERT OR REPLACE INTO call_bindings
+                (tool_use_id, canonical_id, session_key_json, transcript_path, created_at)
+                VALUES ('t', 'agy:b', '{}', '/t/b.jsonl', 1);
+            INSERT INTO workspace_snapshots (canonical_id, captured_at, snapshot_json) VALUES ('agy:b', 1, '{}');
+            """,
+        )?
+        for query in [
+            "SELECT canonical_id, harness, session_key_json, db_file, transcript_path, started_at, last_seen_at, last_meter_turn FROM sessions WHERE last_meter_turn = 2",
+            "SELECT tool_use_id, session_key_json, transcript_path, created_at FROM call_bindings",
+            "SELECT snapshot_json FROM workspace_snapshots WHERE canonical_id = 'agy:b' ORDER BY captured_at DESC, id DESC",
+        ] {
+            assert number_in_registry(store, "SELECT COUNT(*) FROM ($query)")? == 1
+        }
+        // It reads an archive by this name, and writes to the one it works out from the session.
+        let named = "SELECT COUNT(*) FROM sessions WHERE db_file = '${session_prefix("agy:a")}.db'"
+        assert number_in_registry(store, named)? == 1
+    }
+}
+
+test "a newer registry is used as it is" {
+    provide { std.sys.Host, sqlite.Native } {
+        let dir = std.r#test.TempDir.with_prefix("ctxctl-store")?
+        defer dir.close_quiet()
+        let newer = MIGRATIONS.len() + 1
+        change_registry(
+            ArchiveStore.open(dir.path())?,
+            "ALTER TABLE sessions ADD COLUMN added_later INTEGER; PRAGMA user_version = $newer",
+        )?
+        let store = ArchiveStore.open(dir.path())?
+        store.record_workspace_snapshot(agy("a"), "a.jsonl", on_branch("main"))?
+        assert store.session(agy("a"))? is .Some(_)
+        assert number_in_registry(store, "PRAGMA user_version")? == newer
+    }
+}
+
+test "only an ingest that worked changes which transcript an archive reads" {
+    provide { std.sys.Host, sqlite.Native } {
+        let s = test_session(prompt_row("hello"))?
+        defer close_session(move s)
+        ingest(s)?
+        let elsewhere = s.dir.join("elsewhere.jsonl")?
+        assert (try { s.store.ingest_session(s.key, elsewhere)?; false } catch { TranscriptNotFound { .. } => true, _ => ? })
+        s.store.record_call_binding("toolu_1", s.key, elsewhere, .None)?
+        s.store.record_workspace_snapshot(s.key, elsewhere, on_branch("main"))?
+        assert search_at(s, words("hello"), .Live)?.hits.len() == 1
+
+        std.sys.write_text(elsewhere, prompt_row("hello again"))?
+        s.store.ingest_session(s.key, elsewhere)?
+        let .Some(session) = s.store.session(s.key)? else { fail std.NotFound {} }
+        assert session.transcript_path == elsewhere
+        assert search_at(s, words("again"), .Live)?.hits.len() == 1
+    }
+}

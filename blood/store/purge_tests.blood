@@ -1,0 +1,114 @@
+namespace store
+
+/// A session with a row in each table.
+priv fn fill(s: TestSession) needs { Storage } fails { TranscriptNotFound, std.sys.IoError, sqlite.Error } {
+    ingest(s)?
+    s.store.record_call_binding("toolu_1", s.key, "a.jsonl", .None)?
+    s.store.record_workspace_snapshot(s.key, "a.jsonl", on_branch("secret-plan"))?
+}
+
+priv fn rows_left(s: TestSession) -> u64 needs { Storage } fails { sqlite.Error } {
+    let rows: u64 = 0
+    for table in SESSION_TABLES { rows += number_in_registry(s.store, "SELECT COUNT(*) FROM $table")? }
+    rows
+}
+
+@derive(Copy)
+priv enum Purge { Session, All }
+
+/// Returns how many sessions it deleted.
+priv fn purge(s: TestSession, what: Purge) -> u64 needs { Storage } fails { std.sys.IoError, sqlite.Error } {
+    match what {
+        .Session => if s.store.purge_session(s.key.canonical_id())? { 1 } else { 0 },
+        .All => s.store.purge_all()?,
+    }
+}
+
+test "a purge leaves nothing of the session behind, in the registry's file either" {
+    provide { std.sys.Host, sqlite.Native } {
+        for what in [Purge.Session, .All] {
+            let s = test_session(prompt_row("hello"))?
+            defer close_session(move s)
+            fill(s)?
+            assert rows_left(s)? == 3
+            assert holds(std.sys.Fs.read(s.store.registry_path)?, "secret-plan")
+            assert purge(s, what)? == 1
+            assert rows_left(s)? == 0
+            assert std.sys.Fs.list(s.store.sessions_dir)?.is_empty()
+            assert !holds(std.sys.Fs.read(s.store.registry_path)?, "secret-plan")
+            assert purge(s, what)? == 0
+        }
+    }
+}
+
+test "a purge that fails to delete the archive can run again" {
+    provide { std.sys.Host, sqlite.Native } {
+        for what in [Purge.Session, .All] {
+            let s = test_session(prompt_row("hello"))?
+            defer close_session(move s)
+            fill(s)?
+            let archive = archive_path(s.store, s.key)
+            // A directory that isn't empty can't be deleted like a file.
+            std.sys.Fs.remove(archive)?
+            std.sys.Fs.make_dir_all(std.path.join(archive, "inside"))?
+            assert (try { purge(s, what)?; false } catch { std.sys.IoError { .. } => true, _ => ? })
+            assert rows_left(s)? == 3
+
+            std.sys.Fs.remove_tree(archive)?
+            std.sys.write_text(archive, "")?
+            assert purge(s, what)? == 1
+            assert rows_left(s)? == 0
+        }
+    }
+}
+
+test "a purge finds what an unregistered session left" {
+    provide { std.sys.Host, sqlite.Native } {
+        for what in [Purge.Session, .All] {
+            let s = test_session(prompt_row("hello"))?
+            defer close_session(move s)
+            fill(s)?
+            change_registry(s.store, "DELETE FROM sessions")?
+            let _ = purge(s, what)?
+            assert rows_left(s)? == 0
+            assert std.sys.Fs.list(s.store.sessions_dir)?.is_empty()
+        }
+    }
+}
+
+test "a purge covers every table of the registry" {
+    provide { std.sys.Host, sqlite.Native } {
+        let s = test_session("")?
+        defer close_session(move s)
+        let conn = open_connection(s.store.registry_path)?
+        defer conn.close()
+        let query = conn.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")?
+        defer query.finalize()
+        let tables: Vec<str> = []
+        while query.step()? { tables.push(query.text(0)?) }
+        assert tables.len() == SESSION_TABLES.len()
+        for table in SESSION_TABLES { assert tables.contains(table) }
+    }
+}
+
+test "purging by age keeps the sessions seen since" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test, sqlite.Native } {
+        let s = test_session(prompt_row("hello"))?
+        defer close_session(move s)
+        let last_seen: i64 = 0
+        for day in [10i64, 20, 25, 30] {
+            std.sys.Clock.Test.advance(std.time.seconds((day - last_seen) * 86_400))
+            last_seen = day
+            // One that has only a workspace, and no archive.
+            if day == 10 { s.store.record_workspace_snapshot(agy("day-$day"), "a.jsonl", on_branch("main"))? }
+            if day == 20 || day == 25 { s.store.ingest_session(agy("day-$day"), s.transcript_path)? }
+        }
+        assert s.store.purge_older_than(14)? == 1
+        let left = [session.key.canonical_id() for session in s.store.sessions()?]
+        assert left == ["agy:day-25", "agy:day-20"]
+        assert s.store.latest_workspace_snapshot(agy("day-10"), .Live)? == .None
+        assert s.store.purge_older_than(10)? == 1
+        assert s.store.purge_all()? == 1
+        assert s.store.sessions()?.is_empty()
+    }
+}

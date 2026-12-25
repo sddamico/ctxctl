@@ -146,18 +146,6 @@ priv fn ReadPage.first_chars(page: ReadPage, chars: u64) -> ReadPage {
     }
 }
 
-/// One event of a session's history, with all of its text.
-pub struct ArchivedEvent {
-    pub seq: EventSeq,
-    pub provenance: Provenance,
-    pub text: RedactedText,
-    pub is_compaction_boundary: bool,
-}
-
-/// What the human said in one event.
-@derive(Eq)
-pub struct HumanQuote { pub seq: EventSeq, pub text: RedactedText }
-
 @derive(Copy, Eq, Show, std.Enum)
 pub enum InspectDetail { Summary, Turns, Largest, Trail }
 

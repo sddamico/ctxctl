@@ -1,0 +1,49 @@
+namespace store
+
+test "a new state dir can be opened by several connections at once" {
+    provide { std.sys.Host, sqlite.Native, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("ctxctl-store")?
+        defer dir.close_quiet()
+        for round in 0..200 {
+            let state_dir = dir.join("$round")?
+            all { open_store(state_dir)?, open_store(state_dir)?, open_store(state_dir)?, open_store(state_dir)? }
+        }
+    }
+}
+
+priv fn open_store(state_dir: str) needs { Storage } fails { std.sys.IoError, sqlite.Error } {
+    let _ = ArchiveStore.open(state_dir)?
+}
+
+test "a lock that another process keeps is reported as busy" {
+    provide { std.sys.Host, sqlite.Native } {
+        let s = test_session("")?
+        defer close_session(move s)
+        let waiting = open_connection(s.store.registry_path)?
+        defer waiting.close()
+        waiting.set_busy_timeout(0)?
+        {
+            let holder = open_connection(s.store.registry_path)?
+            defer holder.close()
+            begin_write(holder)?
+            assert (try begin_write(waiting)) == .Err(.Busy)
+        }
+        begin_write(waiting)?
+    }
+}
+
+test "only its owner can open the archive" {
+    provide { std.sys.Host, sqlite.Native } {
+        let s = test_session(prompt_row("hello"))?
+        defer close_session(move s)
+        ingest(s)?
+        for (path, mode) in [
+            (std.path.join(s.store.sessions_dir, ".."), 0o700u32),
+            (s.store.sessions_dir.clone(), 0o700),
+            (s.store.registry_path.clone(), 0o600),
+            (archive_path(s.store, s.key), 0o600),
+        ] {
+            assert std.sys.Fs.stat(path)?.mode & 0o777 == mode
+        }
+    }
+}

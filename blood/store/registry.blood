@@ -1,4 +1,4 @@
-/// `registry.db`: which sessions there are, and which transcript each one's archive reads.
+/// `registry.db`: the sessions, the tool calls bound to them, their workspace snapshots and the meter's last turn.
 namespace store
 
 /// What brings `registry.db` from each `user_version` to the next, the first from 0, which is a new file
@@ -107,21 +107,225 @@ priv fn register_session(
     // Only 0.1.14 and earlier read `db_file`. Their archive has another name than this build's.
     insert.bind_text(4, "${session_prefix(canonical_id)}.db")?
     insert.bind_text(5, transcript_path)?
-    insert.bind_i64(6, std.sys.Clock.wall().ns / 1_000_000_000)?
+    insert.bind_u64(6, unix_now())?
     insert.run()?
 }
 
-/// The transcript that the session's archive was made from. `.None` for a session that was never
-/// registered.
-priv fn transcript_of(
+/// A session that has an archive, or a hook that ran in it.
+@derive(Eq, Show)
+pub struct SessionRecord {
+    pub key: domain.SessionKey,
+    pub transcript_path: str,
+    pub started_at: u64,
+    pub last_seen_at: u64,
+    pub last_meter_turn: u64,
+}
+
+priv const SELECT_SESSIONS: str =
+    "SELECT session_key_json, transcript_path, started_at, last_seen_at, last_meter_turn FROM sessions"
+
+priv fn SessionRecord.read(row: sqlite.Statement) -> SessionRecord needs { sqlite.Native } fails { sqlite.Error } {
+    SessionRecord {
+        key: json_in(row, 0)?,
+        transcript_path: row.text(1)?,
+        started_at: row.u64(2)?,
+        last_seen_at: row.u64(3)?,
+        last_meter_turn: row.u64(4)?,
+    }
+}
+
+pub fn ArchiveStore.session(
     store: ArchiveStore,
     key: domain.SessionKey,
-) -> Option<str> needs { Storage } fails { sqlite.Error } {
+) -> Option<SessionRecord> needs { Storage } fails { sqlite.Error } {
     let conn = open_connection(store.registry_path)?
     defer conn.close()
-    let query = conn.prepare("SELECT transcript_path FROM sessions WHERE canonical_id = ?1")?
+    let query = conn.prepare("$SELECT_SESSIONS WHERE canonical_id = ?1")?
     defer query.finalize()
     query.bind_text(1, key.canonical_id())?
     if !query.step()? { return .None }
-    .Some(query.text(0)?)
+    .Some(SessionRecord.read(query)?)
+}
+
+/// The last seen first.
+pub fn ArchiveStore.sessions(store: ArchiveStore) -> Vec<SessionRecord> needs { Storage } fails { sqlite.Error } {
+    let conn = open_connection(store.registry_path)?
+    defer conn.close()
+    let query = conn.prepare("$SELECT_SESSIONS ORDER BY last_seen_at DESC")?
+    defer query.finalize()
+    let sessions: Vec<SessionRecord> = []
+    while query.step()? { sessions.push(SessionRecord.read(query)?) }
+    sessions
+}
+
+/// Which session a tool call came from.
+@derive(Eq, Show)
+pub struct CallBinding {
+    pub key: domain.SessionKey,
+    pub transcript_path: str,
+    pub reported_window: Option<domain.ReportedWindow>,
+}
+
+pub fn ArchiveStore.record_call_binding(
+    store: ArchiveStore,
+    tool_use_id: str,
+    key: domain.SessionKey,
+    transcript_path: str,
+    reported_window: Option<domain.ReportedWindow>,
+) needs { Storage } fails { sqlite.Error } {
+    let conn = open_connection(store.registry_path)?
+    defer conn.close()
+    begin_write(conn)?
+    register_session(conn, key, transcript_path)?
+    let insert = conn.prepare(
+        """
+        INSERT OR REPLACE INTO call_bindings
+        (tool_use_id, canonical_id, session_key_json, transcript_path, reported_window_json, created_at)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        """
+    )?
+    defer insert.finalize()
+    insert.bind_text(1, tool_use_id)?
+    insert.bind_text(2, key.canonical_id())?
+    insert.bind_text(3, std.json.encode(key))?
+    insert.bind_text(4, transcript_path)?
+    match reported_window {
+        .Some(window) => insert.bind_text(5, std.json.encode(window))?,
+        .None => insert.bind_null(5)?,
+    }
+    insert.bind_u64(6, unix_now())?
+    insert.run()?
+    commit(conn)?
+}
+
+pub fn ArchiveStore.call_binding(
+    store: ArchiveStore,
+    tool_use_id: str,
+) -> Option<CallBinding> needs { Storage } fails { sqlite.Error } {
+    let conn = open_connection(store.registry_path)?
+    defer conn.close()
+    let query = conn.prepare(
+        "SELECT session_key_json, transcript_path, reported_window_json FROM call_bindings WHERE tool_use_id = ?1"
+    )?
+    defer query.finalize()
+    query.bind_text(1, tool_use_id)?
+    if !query.step()? { return .None }
+    .Some(CallBinding {
+        key: json_in(query, 0)?,
+        transcript_path: query.text(1)?,
+        reported_window: optional_json_in(query, 2)?,
+    })
+}
+
+pub fn ArchiveStore.record_workspace_snapshot(
+    store: ArchiveStore,
+    key: domain.SessionKey,
+    transcript_path: str,
+    snapshot: domain.WorkspaceSnapshot,
+) needs { Storage } fails { sqlite.Error } {
+    let conn = open_connection(store.registry_path)?
+    defer conn.close()
+    begin_write(conn)?
+    register_session(conn, key, transcript_path)?
+    let insert = conn.prepare(
+        "INSERT INTO workspace_snapshots (canonical_id, captured_at, snapshot_json) VALUES (?1, ?2, ?3)"
+    )?
+    defer insert.finalize()
+    insert.bind_text(1, key.canonical_id())?
+    insert.bind_u64(2, unix_now())?
+    insert.bind_text(3, std.json.encode(snapshot))?
+    insert.run()?
+    commit(conn)?
+}
+
+/// `.None` at a cutoff, because nothing says which events a snapshot came after.
+pub fn ArchiveStore.latest_workspace_snapshot(
+    store: ArchiveStore,
+    key: domain.SessionKey,
+    cutoff: domain.ReadCutoff,
+) -> Option<domain.WorkspaceSnapshot> needs { Storage } fails { sqlite.Error } {
+    match cutoff {
+        .Live => {}
+        .At(_) => return .None,
+    }
+    let conn = open_connection(store.registry_path)?
+    defer conn.close()
+    let query = conn.prepare(
+        """
+        SELECT snapshot_json FROM workspace_snapshots WHERE canonical_id = ?1
+        ORDER BY captured_at DESC, id DESC LIMIT 1
+        """
+    )?
+    defer query.finalize()
+    query.bind_text(1, key.canonical_id())?
+    if !query.step()? { return .None }
+    .Some(json_in(query, 0)?)
+}
+
+/// Keeps the window for the hooks that don't report one.
+pub fn ArchiveStore.record_reported_window(
+    store: ArchiveStore,
+    key: domain.SessionKey,
+    window: domain.ReportedWindow,
+) needs { Storage } fails { sqlite.Error } {
+    let conn = open_connection(store.registry_path)?
+    defer conn.close()
+    let update = conn.prepare(
+        "UPDATE sessions SET reported_window_json = ?2 WHERE canonical_id = ?1 AND reported_window_json IS NOT ?2"
+    )?
+    defer update.finalize()
+    update.bind_text(1, key.canonical_id())?
+    update.bind_text(2, std.json.encode(window))?
+    update.run()?
+}
+
+/// `.None` at a cutoff, because nothing says which events it was reported after.
+pub fn ArchiveStore.latest_reported_window(
+    store: ArchiveStore,
+    key: domain.SessionKey,
+    cutoff: domain.ReadCutoff,
+) -> Option<domain.ReportedWindow> needs { Storage } fails { sqlite.Error } {
+    match cutoff {
+        .Live => {}
+        .At(_) => return .None,
+    }
+    let conn = open_connection(store.registry_path)?
+    defer conn.close()
+    let query = conn.prepare("SELECT reported_window_json FROM sessions WHERE canonical_id = ?1")?
+    defer query.finalize()
+    query.bind_text(1, key.canonical_id())?
+    if !query.step()? { return .None }
+    optional_json_in(query, 0)?
+}
+
+/// Returns whether this hook is the one that shows the meter for `turn`, so that hooks which run at once
+/// never show it twice.
+pub fn ArchiveStore.claim_meter_turn(
+    store: ArchiveStore,
+    key: domain.SessionKey,
+    turn: u64,
+) -> bool needs { Storage } fails { sqlite.Error } {
+    let conn = open_connection(store.registry_path)?
+    defer conn.close()
+    let update = conn.prepare("UPDATE sessions SET last_meter_turn = ?2 WHERE canonical_id = ?1 AND last_meter_turn < ?2")?
+    defer update.finalize()
+    update.bind_text(1, key.canonical_id())?
+    update.bind_u64(2, turn)?
+    update.run()?
+    conn.changed_rows()? > 0
+}
+
+priv fn unix_now() -> u64 needs { std.sys.Clock } { std.num.max(std.sys.Clock.wall().ns / 1_000_000_000, 0).to_u64() }
+
+/// The value that a column holds as JSON.
+priv fn json_in<T: std.Json>(row: sqlite.Statement, column: i32) -> T needs { sqlite.Native } fails { sqlite.Error } {
+    let json = row.text(column)?
+    std.json.decode<T>(json) catch { std.json.Bad { .. } => fail .Mismatch }
+}
+
+priv fn optional_json_in<T: std.Json>(
+    row: sqlite.Statement,
+    column: i32,
+) -> Option<T> needs { sqlite.Native } fails { sqlite.Error } {
+    if row.is_null(column) { .None } else { .Some(json_in(row, column)?) }
 }

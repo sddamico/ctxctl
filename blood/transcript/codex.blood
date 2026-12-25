@@ -50,12 +50,6 @@ pub fn codex_thread_id(rollout: str) -> Option<str> {
     if is_uuid { .Some(uuid) } else { .None }
 }
 
-/// The directory in a rollout's first row, which describes its session. It isn't redacted.
-pub fn codex_session_cwd(first_row: str) -> Option<str> {
-    let row = (try std.json.Doc.parse(first_row)).ok()?
-    str_at(row.root().get("payload")?, "cwd")
-}
-
 priv fn parse_codex_row(row: std.json.DocNode) -> ParseOutcome {
     let payload = object_at(row, "payload")
     let kind = type_of(row)

@@ -1,10 +1,8 @@
-/// What an archive holds: searches of its events.
+/// Searches an archive's events.
 namespace store
 
 priv struct Candidate {
-    seq: domain.EventSeq,
-    source_offset: u64,
-    source_len: u64,
+    source: EventSource,
     provenance: domain.Provenance,
     tool_name: Option<str>,
     redacted_char_len: u64,
@@ -38,19 +36,18 @@ pub fn SessionArchive.search(
     )?
     defer candidates.finalize()
     candidates.bind_text(1, matching)?
-    let most = std.num.max(query.limit, 1).saturating_mul(CANDIDATES_PER_HIT)
-    candidates.bind_u64(2, std.num.min(most, std.i64.MAX.to_u64()))?
+    candidates.bind_u64(2, sql_limit(std.num.max(query.limit, 1).saturating_mul(CANDIDATES_PER_HIT)))?
 
     while results.hits.len() < query.limit && candidates.step()? {
         let candidate = Candidate.read(candidates)?
         if query.provenance is .Some(allowed) && !allowed.contains(candidate.provenance) { continue }
-        let text = read_redacted(archive, candidate.seq, candidate.source_offset, candidate.source_len) catch {
+        let event = read_back(archive, candidate.source) catch {
             domain.Unreadable { .. } => {
                 results.unreadable += 1
                 continue
             }
         }
-        if hit(move candidate, text, query) is .Some(found) { results.hits.push(found) }
+        if hit(move candidate, event.text, query) is .Some(found) { results.hits.push(found) }
     }
     results
 }
@@ -64,21 +61,18 @@ priv fn hit(
     let lowered = text.to_ascii_lower()
     if query.mode == .Literal && !lowered.contains(std.text.ascii_lower_str(query.query)) { return .None }
     .Some(domain.SearchHit {
-        event_seq: candidate.seq,
+        event_seq: candidate.source.seq,
         provenance: candidate.provenance,
-        tool_name: candidate.tool_name.map { move name => domain.redact_name(name) },
+        tool_name: redacted_name(candidate.tool_name),
         snippet: snippet(text, lowered, query.query),
         redacted_char_len: candidate.redacted_char_len,
     })
 }
 
 priv fn Candidate.read(row: sqlite.Statement) -> Candidate needs { sqlite.Native } fails { sqlite.Error } {
-    let .Some(provenance) = domain.Provenance.from_name(row.text(3)?) else { fail .Mismatch }
     Candidate {
-        seq: domain.EventSeq { number: row.u64(0)? },
-        source_offset: row.u64(1)?,
-        source_len: row.u64(2)?,
-        provenance,
+        source: source_in(row)?,
+        provenance: provenance_in(row, 3)?,
         tool_name: optional_text(row, 4)?,
         redacted_char_len: row.u64(5)?,
     }

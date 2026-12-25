@@ -48,8 +48,7 @@ priv fn as_hex(hash: u64) -> str {
 
 /// A session's archive as it was at a cutoff, opened once for all that one call reads from it.
 pub linear struct SessionArchive {
-    priv harness: domain.Harness,
-    priv transcript_path: str,
+    priv session: SessionRecord,
     /// Its views hide what came after the cutoff, so a query can't forget to.
     priv conn: sqlite.Connection,
 }
@@ -65,7 +64,7 @@ pub fn ArchiveStore.archive_at(
     key: domain.SessionKey,
     cutoff: domain.ReadCutoff,
 ) -> Option<SessionArchive> needs { Storage } fails { std.sys.IoError, sqlite.Error } {
-    let .Some(transcript_path) = transcript_of(store, key)? else { return .None }
+    let .Some(session) = store.session(key)? else { return .None }
     let path = archive_path(store, key)
     if !std.sys.Fs.exists(path)? { return .None }
     let conn = open_connection(path)?
@@ -75,7 +74,7 @@ pub fn ArchiveStore.archive_at(
         return .None
     }
     hide_after(conn, cutoff)?
-    .Some(SessionArchive { harness: key.harness(), transcript_path, conn })
+    .Some(SessionArchive { session, conn })
 }
 
 priv fn has_archive(conn: sqlite.Connection) -> bool needs { sqlite.Native } fails { sqlite.Error } {
@@ -88,24 +87,44 @@ priv fn archive_path(store: ArchiveStore, key: domain.SessionKey) -> str {
     std.path.join(store.sessions_dir, MadeBy.this_build(key.harness()).file_name(key.canonical_id()))
 }
 
-/// Deletes the archives that older versions of ctxctl made of the session, and returns whether there
-/// were any. It leaves a newer version's alone, because that version may still be in use.
+/// Deletes the session's archives from every version of ctxctl, and returns whether there were any.
+priv fn remove_archives(
+    store: ArchiveStore,
+    canonical_id: str,
+) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    remove_archives_where(store, canonical_id) { _ => true }?
+}
+
+/// Leaves a newer version's alone, because that version may still be in use.
 priv fn remove_older_archives(
     store: ArchiveStore,
     key: domain.SessionKey,
 ) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
-    let canonical_id = key.canonical_id()
     let this_build = MadeBy.this_build(key.harness())
+    remove_archives_where(store, key.canonical_id()) { made_by => made_by is .Some(found) && found < this_build }?
+}
+
+/// `chosen` gets `.None` for a file that this build can't tell the age of.
+priv fn remove_archives_where(
+    store: ArchiveStore,
+    canonical_id: str,
+    chosen: |Option<MadeBy>| -> bool,
+) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let prefix = session_prefix(canonical_id)
     let found = false
     for file in std.sys.Fs.list(store.sessions_dir)? {
-        let .Some(made_by) = MadeBy.from_file_name(file.name, canonical_id) else { continue }
-        if made_by >= this_build { continue }
-        let removed = try std.sys.Fs.remove(std.path.join(store.sessions_dir, file.name))
-        // SQLite removes the files beside a database when its last connection closes.
-        if removed is .Err(e) && !(e.kind is .NotFound) { fail e }
+        if !file.name.starts_with(prefix) || !chosen(MadeBy.from_file_name(file.name, canonical_id)) { continue }
+        remove_if_there(std.path.join(store.sessions_dir, file.name))?
         found = true
     }
     found
+}
+
+/// SQLite removes the files beside a database when its last connection closes, so one can go before this
+/// gets to it.
+priv fn remove_if_there(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let removed = try std.sys.Fs.remove(path)
+    if removed is .Err(e) && !(e.kind is .NotFound) { fail e }
 }
 
 /// SQLite looks a name up among the temporary views first, so each of these takes its table's place.

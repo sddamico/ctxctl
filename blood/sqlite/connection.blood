@@ -1,8 +1,9 @@
 /// A SQLite connection and its prepared statements. Both are linear, so neither can be left open.
 namespace sqlite
 
-/// SQLite's C library, through `shim.c`. A function that reaches it says so in its `needs`.
-pub extern service Native {
+/// SQLite's C library, through `shim.c`. A function that reaches it says so in its `needs`. Threads may use it at
+/// once, but not one connection, which is why a `Connection` is linear.
+pub shareable extern service Native {
     priv fn open(path: [u8], mut db: u64) -> i32 = "ctxctl_sqlite_open"
     priv fn close(db: u64) -> i32 = "ctxctl_sqlite_close"
     priv fn busy_timeout(db: u64, ms: i32) -> i32 = "ctxctl_sqlite_busy_timeout"
@@ -80,6 +81,14 @@ pub fn Connection.set_busy_timeout(conn: Connection, ms: i32) needs { Native } f
 /// Runs statements that take no parameters, and drops the rows they return.
 pub fn Connection.run_script(conn: Connection, sql: str) needs { Native } fails { Error } {
     conn.check(Native.run_script(conn.db, sql))?
+}
+
+/// How many rows the last statement that changes any did change.
+pub fn Connection.changed_rows(conn: Connection) -> u64 needs { Native } fails { Error } {
+    let query = conn.prepare("SELECT changes()")?
+    defer query.finalize()
+    let _ = query.step()?
+    query.u64(0)?
 }
 
 pub fn Connection.prepare(conn: Connection, sql: str) -> Statement needs { Native } fails { Error } {

@@ -77,6 +77,7 @@ pub struct ReplyUsage { pub reply_id: str, pub usage: UsageSnapshot }
 
 /// A session's usage so far. One model reply is one turn, however many rows report it, and the last of
 /// them has its final usage.
+@derive(Default)
 pub struct SessionUsage {
     /// What the turns before the last add up to, for each model.
     priv earlier: Vec<ModelUsage> = [],

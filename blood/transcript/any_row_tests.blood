@@ -1,0 +1,52 @@
+namespace transcript
+
+priv struct Sample { harness: domain.Harness, row: str }
+
+/// Every kind of row that each harness writes.
+priv fn sample_rows() -> Vec<Sample> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let samples: Vec<Sample> = []
+    for harness in domain.Harness.values() {
+        let path = "../tests/fixtures/transcripts/${harness.name()}_every_row.jsonl"
+        for row in std.sys.Fs.read_text(path)?.lines() { samples.push(Sample { harness, row: "${row}" }) }
+    }
+    samples
+}
+
+/// The row with other values in place of some of its strings, so that most are still JSON.
+priv fn damaged(mut t: std.Tape, row: str) -> str {
+    let parts = row.split("\"")
+    for _ in 0..1 + t.pick(8) {
+        // Every second part is the inside of a string, up to the first that holds a quote itself.
+        let at = 2 * t.pick(parts.len() / 2) + 1
+        // A row of another type, or with another key, is mostly one that the parser leaves out.
+        let says_what_it_is = !parts[at - 1].ends_with(":") || parts[at - 2] == "type"
+        if says_what_it_is && t.pick(8) != 0 { continue }
+        if t.pick(4) == 0 && at + 1 < parts.len() && parts[at - 1].ends_with(":") {
+            let value = ["null", "-1", "18446744073709551616", "1e400", "[]", "{}", "[null]"][t.pick(7)].clone()
+            parts[at - 1] = "${parts[at - 1]}$value${parts[at + 1]}"
+            let _ = parts.try_remove(at)
+            let _ = parts.try_remove(at)
+        } else {
+            let text = std.json.encode(if t.pick(4) == 0 { t.utf8(20) } else { shell_text(mut t) })
+            parts[at] = text[1..text.len() - 1].clone()
+        }
+        if parts.len() < 2 { break }
+    }
+    std.text.join(parts, "\"")
+}
+
+/// A trap ends the process, and nothing can catch it.
+test "no row makes a parser or the redactor trap" (seed: u64) {
+    provide { std.sys.Host } {
+        let samples = sample_rows()?
+        verify.property(seed: seed, trials: 500) { mut t =>
+            let sample = samples[t.pick(samples.len())]
+            let row = damaged(mut t, sample.row)
+            t.show("row", row)
+            let parser = Parser.new(sample.harness)
+            let _ = parser.read(row)
+            let _ = domain.redact(row)
+            true
+        }
+    }
+}

@@ -1,5 +1,0 @@
-namespace ctxctl
-
-test "a release gives both builds the same version" {
-    provide { std.sys.Host } { assert std.sys.Fs.read_text("../Cargo.toml")?.contains("\nversion = \"$VERSION\"\n") }
-}

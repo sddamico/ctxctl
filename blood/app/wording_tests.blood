@@ -1,0 +1,37 @@
+namespace app
+
+/// Text that this package puts together. The first two are git's own words for why it gave nothing, and
+/// the rest are paths, keys and variables. What a user or an agent reads is worded in `ctxctl` and `render`.
+priv const ALLOWED: [str; 6] = [
+    "git.blood: git $$command failed: $$said",
+    "git.blood: git invocation failed: $$kind",
+    "git.blood: $$name=$$value",
+    "diagnose.blood: $$plugin:codex/hooks.json:$$event:0:0",
+    "session.blood: $$session_dir/subagents/agent-$$agent.jsonl",
+    "session.blood: brain/$$conversation_id",
+]
+
+test "the app words nothing for its callers" {
+    provide { std.sys.Host } {
+        let built: Set<str> = Set.new()
+        for file in std.sys.Fs.list("app")? {
+            if !file.name.ends_with(".blood") || file.name.ends_with("_tests.blood") { continue }
+            for line in std.sys.Fs.read_text("app/${file.name}")?.lines() {
+                if line.trim().starts_with("//") { continue }
+                let parts = line.split("\"")
+                for at in 0..parts.len() {
+                    // A string that is nothing but one value is a copy of it.
+                    let is_copy = parts[at].starts_with("$${") && parts[at].ends_with("}") && parts[at].split("$$").len() == 2
+                    if at % 2 == 1 && parts[at].contains("$$") && !is_copy {
+                        let _ = built.insert("${file.name}: ${parts[at]}")
+                    }
+                }
+            }
+        }
+        let expected: Set<str> = Set.new()
+        for text in ALLOWED { let _ = expected.insert(text.clone()) }
+        let new = [text.clone() for text in built.items_view() if !expected.contains(text)]
+        let gone = [text.clone() for text in expected.items_view() if !built.contains(text)]
+        assert new == [] && gone == []
+    }
+}

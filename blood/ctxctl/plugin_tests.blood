@@ -1,0 +1,57 @@
+namespace ctxctl
+
+test "everything that a release publishes has the version of this build" {
+    provide { std.sys.Host } {
+        assert std.sys.Fs.read_text("../Cargo.toml")?.contains("\nversion = \"$VERSION\"\n")
+
+        let pins = [line.clone() for line in std.sys.Fs.read_text("../README.md")?.lines() if line.starts_with("\"github:sddamico/ctxctl\" = ")]
+        assert pins == ["\"github:sddamico/ctxctl\" = \"$VERSION\""]
+
+        let marketplace = std.json.Value.parse(std.sys.Fs.read_text("../.claude-plugin/marketplace.json")?)?
+        let listed = marketplace.get("plugins")?.at(0)?
+        let description = marketplace.get("description")?
+        for manifest in [
+            listed,
+            std.json.Value.parse(std.sys.Fs.read_text("../plugin/.claude-plugin/plugin.json")?)?,
+            std.json.Value.parse(std.sys.Fs.read_text("../plugin/.codex-plugin/plugin.json")?)?,
+            std.json.Value.parse(std.sys.Fs.read_text("../plugin/.antigravity-plugin/plugin.json")?)?,
+        ] {
+            assert manifest.get("name")?.as_str() == .Some("ctxctl")
+            assert manifest.get("version")?.as_str() == .Some(VERSION)
+            assert manifest.get("description")? == description
+        }
+    }
+}
+
+test "every command in the plugin is one that this build has" {
+    provide { std.sys.Host } {
+        let commands: Vec<Vec<str>> = []
+        for file in ["hooks/hooks.json", "codex/hooks.json", "hooks.json", ".mcp.json", "mcp_config.json", ".codex-plugin/plugin.json"] {
+            let before = commands.len()
+            add_commands(mut commands, std.json.Value.parse(std.sys.Fs.read_text("../plugin/$file")?)?)
+            assert commands.len() > before
+        }
+        for words in commands {
+            assert words[0] == "ctxctl"
+            assert (try cli.parse<Command>(words.slice(1, words.len()))).is_ok()
+        }
+    }
+}
+
+/// Adds each `command` with its `args`, wherever it is in the file.
+priv fn add_commands(mut commands: Vec<Vec<str>>, value: std.json.Value) {
+    match value {
+        .Object { values, .. } => {
+            if value.get_view("command") is .Some(command) {
+                let words = (command.as_str() ?? "").split(" ")
+                if value.get_view("args") is .Some(.List { items }) {
+                    for at in 0..items.len() { words.push(items[at].as_str() ?? "") }
+                }
+                commands.push(words)
+            }
+            for at in 0..values.len() { add_commands(mut commands, values[at]) }
+        }
+        .List { items } => for at in 0..items.len() { add_commands(mut commands, items[at]) }
+        _ => {}
+    }
+}

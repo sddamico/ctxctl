@@ -57,10 +57,17 @@ fn main() -> ExitCode {
     }
 }
 
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// What README.md calls ctxctl where it says which release to install.
+const README_PIN: &str = "\"github:sddamico/ctxctl\" = ";
+
 fn run_plugins(root: &Path, check: bool) -> Result<(), String> {
     let files = build_plugin_files();
     write_or_check(root, &files, check, "plugins")?;
     if check {
+        let readme = fs::read_to_string(root.join("README.md")).map_err(|e| format!("README.md: {e}"))?;
+        check_readme_pin(&readme)?;
         println!("xtask plugins --check: all {} files up to date", files.len());
     } else {
         println!(
@@ -69,6 +76,18 @@ fn run_plugins(root: &Path, check: bool) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+fn check_readme_pin(readme: &str) -> Result<(), String> {
+    let pin = format!("{README_PIN}\"{VERSION}\"");
+    let pins: Vec<&str> = readme.lines().filter(|line| line.starts_with(README_PIN)).collect();
+    if pins == [pin.as_str()] {
+        Ok(())
+    } else {
+        Err(format!(
+            "README.md should install this version, with `{pin}`, but has {pins:?}"
+        ))
+    }
 }
 
 /// Writes the files that `command` generates, or lists those that differ from what is on disk.
@@ -106,7 +125,7 @@ fn write_or_check<P: AsRef<Path> + Display>(
 
 fn build_plugin_files() -> BTreeMap<&'static str, String> {
     let mut files = BTreeMap::new();
-    let version = env!("CARGO_PKG_VERSION");
+    let version = VERSION;
     let description = "Cross-harness context metering, confirmed session Artifact Trail, and post-compaction archive search for Claude Code, Codex, and Antigravity";
     let repo = "https://github.com/sddamico/ctxctl";
     let author = json!({
@@ -299,4 +318,21 @@ Use these read-only archive tools to inspect session context or recover exact de
 - `context_read`: retrieve a slice of any archived event by `event_seq`. A page can be shorter than `max_chars`; pass its `next_cursor` as `cursor` to read on\n\
 \n\
 Earlier turns remain searchable after compaction — look up exact paths, identifiers, decisions, or tool outputs instead of guessing.\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_readme_installs_the_version_that_the_plugins_name() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let readme = fs::read_to_string(root.join("README.md")).unwrap();
+        assert_eq!(check_readme_pin(&readme), Ok(()));
+
+        for wrong in [readme.replace(VERSION, "0.0.1"), readme.replace(README_PIN, "ctxctl")] {
+            let refused = check_readme_pin(&wrong).unwrap_err();
+            assert!(refused.contains(VERSION), "{refused}");
+        }
+    }
 }

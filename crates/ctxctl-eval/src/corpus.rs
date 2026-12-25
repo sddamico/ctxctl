@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
+use std::str::FromStr;
 
 use ctxctl_app::{AppError, CtxApp, InspectRequest, LocalTranscript, PinnedSession, local_transcripts};
 use ctxctl_domain::{Harness, InspectDetail, ReadCutoff, SessionKey};
@@ -16,11 +17,23 @@ pub enum Split {
 }
 
 impl Split {
+    pub const ALL: [Self; 2] = [Self::Dev, Self::HeldOut];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Dev => "dev",
             Self::HeldOut => "held-out",
         }
+    }
+}
+
+impl FromStr for Split {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        let mut all = Self::ALL.into_iter();
+        all.find(|split| split.as_str() == name)
+            .ok_or_else(|| format!("unknown split `{name}`"))
     }
 }
 
@@ -208,6 +221,14 @@ mod tests {
     fn write(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn a_split_has_one_name_in_files_and_on_the_command_line() {
+        for split in Split::ALL {
+            assert_eq!(json!(split), split.as_str());
+            assert_eq!(split.as_str().parse(), Ok(split));
+        }
     }
 
     #[test]

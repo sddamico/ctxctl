@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::process::{self, ExitCode};
 use std::sync::Arc;
 
+use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Parser, Subcommand};
 use ctxctl_app::{AppConfig, CtxApp, PinnedSession, SystemClock};
 use ctxctl_domain::{EventSeq, Harness, ReadCutoff, SessionKey};
@@ -49,8 +50,8 @@ enum Command {
     },
     /// Check the archive's permissions, the harness and its ctxctl plugin. Exits 1 if a check fails.
     Doctor {
-        #[arg(value_enum)]
-        harness: HarnessArg,
+        #[arg(value_parser = harness_name())]
+        harness: Harness,
     },
 }
 
@@ -68,8 +69,8 @@ struct PinArgs {
     #[arg(long, hide = true)]
     eval_cutoff: Option<u64>,
     /// The harness that reads the results, when it isn't the session's own.
-    #[arg(long, hide = true)]
-    eval_reader: Option<HarnessArg>,
+    #[arg(long, hide = true, value_parser = harness_name())]
+    eval_reader: Option<Harness>,
 }
 
 impl From<PinArgs> for PinnedSession {
@@ -80,26 +81,13 @@ impl From<PinArgs> for PinnedSession {
             cutoff: args
                 .eval_cutoff
                 .map_or(ReadCutoff::Live, |seq| ReadCutoff::At(EventSeq(seq))),
-            reader: args.eval_reader.map(Harness::from),
+            reader: args.eval_reader,
         }
     }
 }
 
-#[derive(Clone, Copy, clap::ValueEnum)]
-enum HarnessArg {
-    Claude,
-    Codex,
-    Agy,
-}
-
-impl From<HarnessArg> for Harness {
-    fn from(h: HarnessArg) -> Self {
-        match h {
-            HarnessArg::Claude => Harness::Claude,
-            HarnessArg::Codex => Harness::Codex,
-            HarnessArg::Agy => Harness::Agy,
-        }
-    }
+fn harness_name() -> impl TypedValueParser<Value = Harness> {
+    PossibleValuesParser::new(Harness::ALL.map(Harness::as_str)).try_map(|name| name.parse::<Harness>())
 }
 
 fn main() -> ExitCode {
@@ -143,7 +131,7 @@ fn run(command: Command) -> Result<(), String> {
             older_than,
             all,
         } => run_purge(&open(config)?, session, older_than, all),
-        Command::Doctor { harness } => doctor::run_doctor(&config, harness.into()),
+        Command::Doctor { harness } => doctor::run_doctor(&config, harness),
     }
 }
 

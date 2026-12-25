@@ -17,12 +17,15 @@ use crate::gates::{EvalGates, GateDecision};
 use crate::made_by::MadeBy;
 use crate::probes::{EvalProbe, ProbeCategory, ReplayWindow, score_answer_deterministic};
 
+/// The aliases are what older results files say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum EvalArm {
     NativeCompact,
+    #[serde(rename = "native+lookup", alias = "native-plus-lookup")]
     NativePlusLookup,
     ClearNoLookup,
+    #[serde(rename = "clear+lookup", alias = "clear-plus-lookup")]
     ClearPlusLookup,
 }
 
@@ -1231,6 +1234,23 @@ mod tests {
             older.stage2_decision,
             GateDecision::Inconclusive(vec![InconclusiveReason::UnknownCost])
         );
+    }
+
+    #[test]
+    fn an_arm_is_saved_under_the_name_that_reports_give_it_and_older_names_still_load() {
+        for arm in EvalArm::ALL {
+            assert_eq!(json!(arm), arm.as_str());
+        }
+        let older = [
+            "native-compact",
+            "native-plus-lookup",
+            "clear-no-lookup",
+            "clear-plus-lookup",
+        ];
+        for (name, arm) in older.into_iter().zip(EvalArm::ALL) {
+            assert_eq!(serde_json::from_value::<EvalArm>(json!(name)).unwrap(), arm);
+            assert_eq!(serde_json::from_value::<EvalArm>(json!(arm)).unwrap(), arm);
+        }
     }
 
     #[test]

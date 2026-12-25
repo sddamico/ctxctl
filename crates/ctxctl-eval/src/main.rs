@@ -19,7 +19,8 @@ mod runner;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::builder::{PossibleValuesParser, TypedValueParser};
+use clap::{Parser, Subcommand};
 use ctxctl_app::AppConfig;
 use ctxctl_domain::Harness;
 
@@ -53,8 +54,8 @@ enum ReplayAction {
     Extract {
         #[arg(long)]
         corpus_dir: Option<PathBuf>,
-        #[arg(long, value_enum, default_value = "dev")]
-        split: SplitArg,
+        #[arg(long, value_parser = split_name(), default_value = Split::Dev.as_str())]
+        split: Split,
         #[arg(long, default_value_t = 10)]
         max_windows: usize,
         #[arg(long, default_value_t = 1)]
@@ -66,10 +67,10 @@ enum ReplayAction {
     Run {
         #[arg(long)]
         corpus_dir: Option<PathBuf>,
-        #[arg(long, value_enum, default_value = "dev")]
-        split: SplitArg,
-        #[arg(long, value_enum, default_value = "claude")]
-        harness: HarnessArg,
+        #[arg(long, value_parser = split_name(), default_value = Split::Dev.as_str())]
+        split: Split,
+        #[arg(long, value_parser = harness_name(), default_value = Harness::Claude.as_str())]
+        harness: Harness,
         #[arg(long)]
         model: Option<String>,
         #[arg(long, default_value_t = 12)]
@@ -88,36 +89,12 @@ enum ReplayAction {
     },
 }
 
-#[derive(Clone, Copy, ValueEnum)]
-enum SplitArg {
-    Dev,
-    HeldOut,
+fn split_name() -> impl TypedValueParser<Value = Split> {
+    PossibleValuesParser::new(Split::ALL.map(Split::as_str)).try_map(|name| name.parse::<Split>())
 }
 
-#[derive(Clone, Copy, ValueEnum)]
-enum HarnessArg {
-    Claude,
-    Codex,
-    Agy,
-}
-
-impl From<HarnessArg> for Harness {
-    fn from(h: HarnessArg) -> Self {
-        match h {
-            HarnessArg::Claude => Harness::Claude,
-            HarnessArg::Codex => Harness::Codex,
-            HarnessArg::Agy => Harness::Agy,
-        }
-    }
-}
-
-impl From<SplitArg> for Split {
-    fn from(s: SplitArg) -> Self {
-        match s {
-            SplitArg::Dev => Split::Dev,
-            SplitArg::HeldOut => Split::HeldOut,
-        }
-    }
+fn harness_name() -> impl TypedValueParser<Value = Harness> {
+    PossibleValuesParser::new(Harness::ALL.map(Harness::as_str)).try_map(|name| name.parse::<Harness>())
 }
 
 fn main() -> ExitCode {
@@ -145,7 +122,7 @@ fn run_replay(config: &AppConfig, action: ReplayAction) -> Result<(), String> {
             max_probes_per_window,
         } => {
             let request = ExtractRequest {
-                split: split.into(),
+                split,
                 max_windows,
                 max_per_session,
                 max_probes_per_window,
@@ -163,8 +140,8 @@ fn run_replay(config: &AppConfig, action: ReplayAction) -> Result<(), String> {
             output,
         } => {
             let request = RunRequest {
-                split: split.into(),
-                harness: harness.into(),
+                split,
+                harness,
                 model,
                 max_probes,
                 concurrency,

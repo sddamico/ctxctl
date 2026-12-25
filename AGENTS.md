@@ -203,7 +203,7 @@ cargo run --release -p xtask -- compare <old ctxctl>   # needs local transcripts
 ## Releasing
 
 1. Compare the last release with this checkout: `cargo run --release -p xtask -- compare <old ctxctl>`. It indexes every local transcript and every input in `tests/golden/` with both, prints each kind of difference with the private text masked, and fails when an archive would change but no version was raised. Every difference needs a reason
-2. Bump `version` in the workspace `Cargo.toml` and the pin in `README.md`, then run `cargo run -p xtask -- plugins`
+2. Bump `version` in the workspace `Cargo.toml` and the pin in `README.md`, then run `cargo run -p xtask -- plugins`. `plugins --check` fails while the two differ
 3. Commit as `Release vX.Y.Z`, tag it, and push both
 4. Once the `CI` and `Harness tests` workflows pass on that commit, run `scripts/release-binaries`
 

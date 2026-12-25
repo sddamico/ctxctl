@@ -34,12 +34,28 @@ pub enum Harness {
 }
 
 impl Harness {
+    pub const ALL: [Self; 3] = [Self::Claude, Self::Codex, Self::Agy];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Harness::Claude => "claude",
             Harness::Codex => "codex",
             Harness::Agy => "agy",
         }
+    }
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("unknown harness `{0}`")]
+pub struct UnknownHarness(String);
+
+impl FromStr for Harness {
+    type Err = UnknownHarness;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        let mut all = Self::ALL.into_iter();
+        all.find(|harness| harness.as_str() == name)
+            .ok_or_else(|| UnknownHarness(name.into()))
     }
 }
 
@@ -69,13 +85,18 @@ impl SessionKey {
 
     /// Stable canonical string key used in `registry.db` and for deriving the names of the session's archives.
     pub fn canonical_id(&self) -> String {
+        let harness = self.harness().as_str();
         match self {
-            SessionKey::Claude { session_id, agent_id } => match agent_id {
-                Some(agent) => format!("claude:{session_id}:{agent}"),
-                None => format!("claude:{session_id}"),
-            },
-            SessionKey::Codex { thread_id } => format!("codex:{thread_id}"),
-            SessionKey::Agy { conversation_id } => format!("agy:{conversation_id}"),
+            SessionKey::Claude {
+                session_id,
+                agent_id: Some(agent),
+            } => format!("{harness}:{session_id}:{agent}"),
+            SessionKey::Claude {
+                session_id: id,
+                agent_id: None,
+            }
+            | SessionKey::Codex { thread_id: id }
+            | SessionKey::Agy { conversation_id: id } => format!("{harness}:{id}"),
         }
     }
 }
@@ -90,15 +111,16 @@ impl FromStr for SessionKey {
 
     fn from_str(canonical_id: &str) -> Result<Self, Self::Err> {
         let mut parts = canonical_id.splitn(3, ':');
-        match (parts.next(), parts.next(), parts.next()) {
-            (Some("claude"), Some(session_id), agent_id) => Ok(Self::Claude {
+        let harness = parts.next().and_then(|name| name.parse().ok());
+        match (harness, parts.next(), parts.next()) {
+            (Some(Harness::Claude), Some(session_id), agent_id) => Ok(Self::Claude {
                 session_id: session_id.into(),
                 agent_id: agent_id.filter(|id| !id.is_empty()).map(str::to_string),
             }),
-            (Some("codex"), Some(thread_id), None) => Ok(Self::Codex {
+            (Some(Harness::Codex), Some(thread_id), None) => Ok(Self::Codex {
                 thread_id: thread_id.into(),
             }),
-            (Some("agy"), Some(conversation_id), None) => Ok(Self::Agy {
+            (Some(Harness::Agy), Some(conversation_id), None) => Ok(Self::Agy {
                 conversation_id: conversation_id.into(),
             }),
             _ => Err(InvalidSessionKey(canonical_id.into())),
@@ -669,15 +691,20 @@ mod tests {
         quoted.map(str::to_string).collect()
     }
 
-    /// The names that MCP offers and the archive stores are the ones that JSON reads, with none left out.
+    /// The names that MCP and the command line offer and the archive stores are the ones that JSON reads,
+    /// with none left out.
     #[test]
     fn every_name_is_listed_as_it_is_written() {
+        assert_eq!(names_in_json::<Harness>(), Harness::ALL.map(Harness::as_str));
         assert_eq!(names_in_json::<Provenance>(), Provenance::ALL.map(Provenance::as_str));
         assert_eq!(names_in_json::<SearchMode>(), SearchMode::ALL.map(SearchMode::as_str));
         assert_eq!(
             names_in_json::<InspectDetail>(),
             InspectDetail::ALL.map(InspectDetail::as_str)
         );
+        for harness in Harness::ALL {
+            assert_eq!(harness.as_str().parse(), Ok(harness));
+        }
         for provenance in Provenance::ALL {
             assert_eq!(Provenance::parse(provenance.as_str()), Some(provenance));
         }

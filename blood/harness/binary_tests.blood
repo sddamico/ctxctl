@@ -1,0 +1,38 @@
+namespace harness
+
+/// What a run of the `ctxctl` under test prints when it reads `input`.
+priv fn piped(home: str, move args: Vec<str>, input: str) -> str needs { World } fails { std.sys.IoError } {
+    let command = std.sys.command(ctxctl_under_test())
+    command.args = args
+    command.env = .Some(["HOME=$home", "PATH=/usr/bin:/bin"])
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
+        stdin: .Pipe,
+        stdout: .Capture,
+        stderr: .Capture,
+        own_group: false,
+        reset_sigpipe: true,
+    })?
+    let sent: Result<(), std.sys.IoError> = try child.write_all(input)
+    child.close_stdin()
+    let output = child.close()?
+    std.test.assert_msg(sent.is_ok() && output.status == (std.sys.Exit.Code { code: 0 }), output.stderr)
+    output.stdout
+}
+
+// The other tests of the command line, the hooks and the server run in the process of the test.
+@tag("binary")
+test "the built ctxctl answers hooks and tool calls" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("ctxctl")?
+        defer dir.close_quiet()
+        let transcript = std.path.resolve("../tests/fixtures/transcripts/claude_sample.jsonl")?
+        let session = "\"session_id\":\"s1\",\"transcript_path\":${quoted(transcript)}"
+        let bound = piped(dir.path(), ["hook", "claude", "pre-tool-use"], "{$session,\"tool_use_id\":\"toolu_1\"}")?
+        assert bound == "{}\n"
+        expect_in(piped(dir.path(), ["hook", "claude", "post-tool-batch"], "{$session}")?, "[ctx] turn")
+
+        let params = "{\"name\":\"context_inspect\",\"arguments\":{},\"_meta\":{\"claudecode/toolUseId\":\"toolu_1\"}}"
+        let call = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":$params}\n"
+        expect_in(piped(dir.path(), ["mcp"], call)?, "\"isError\":false")
+    }
+}

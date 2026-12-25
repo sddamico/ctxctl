@@ -1,0 +1,164 @@
+/// A conversation with a real harness whose model is scripted.
+namespace harness
+
+pub linear struct Session<H: Harness> {
+    machine: Machine,
+    listener: std.os.Fd,
+    model: Model<H>,
+    id: Option<str> = .None,
+}
+
+priv const RUN_LIMIT_MS: u64 = 60_000
+
+pub fn session<H: Harness>(move harness: H) -> Session<H> needs { World } fails { std.sys.IoError } {
+    let machine = Machine.new(harness.bin())?
+    let listener = http.listen(0) catch { e => { machine.close(); fail e } }
+    let s = Session<H> { machine, listener, model: Model<H> { harness } }
+    errdefer s.close()
+    let (name, content) = s.model.harness.settings(s.url()?, s.machine.project())
+    write("${s.machine.home()}/$name", content)?
+    for args in s.model.harness.install(repo()?) { let _ = s.run(Invocation { args: args.clone() })? }
+    s
+}
+
+pub fn Session.close<H: Harness>(move s: Session<H>) needs { World } {
+    let Session { machine, listener, .. } = move s
+    std.sys.Net.close_quiet(move listener)
+    machine.close()
+}
+
+pub fn Session.url<H: Harness>(s: Session<H>) -> str needs { World } fails { std.sys.IoError } {
+    "http://127.0.0.1:${std.sys.Net.local_port(s.listener)?}"
+}
+
+/// A command that the model answers until it ends.
+priv linear struct Running { child: std.sys.IoChild, ends_at_ms: u64, late: bool = false }
+
+impl http.TickHook for Running {
+    fn on_tick(mut run: Self, now_ms: u64) -> http.TickAction {
+        run.late = now_ms > run.ends_at_ms
+        if run.late || (run.child.try_wait() ?? .None).is_some() { .Stop } else { .Continue }
+    }
+}
+
+/// Runs a command to its end while the model answers it, and gives what it printed.
+pub fn Session.run<H: Harness>(
+    mut s: Session<H>,
+    move run: Invocation,
+) -> str needs { World } fails { std.sys.IoError } {
+    let stdout = "${s.machine.root.path()}/stdout"
+    let stderr = "${s.machine.root.path()}/stderr"
+    let command = s.machine.command(run)
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
+        stdin: .Null,
+        // Files, because a harness can print more than a pipe holds before it ends.
+        stdout: .File { path: stdout.clone() },
+        stderr: .File { path: stderr.clone() },
+        own_group: true,
+        reset_sigpipe: true,
+    })?
+    let running = Running { child, ends_at_ms: std.sys.Clock.now() / 1_000_000 + RUN_LIMIT_MS }
+    let served: Result<(), std.sys.IoError> = try serve_during(mut running, s.listener, mut s.model)
+    let Running { child, late, .. } = move running
+    if served is .Err(why) {
+        child.abort()
+        fail why
+    }
+    let exit = if late {
+        child.abort()
+        "still running after $RUN_LIMIT_MS ms"
+    } else {
+        "${child.close_exit()?}"
+    }
+    let printed = printed_in(stdout)?
+    let succeeded = "${std.sys.Exit.Code { code: 0 }}"
+    std.test.assert_msg(exit == succeeded, "$exit: ${command.args}\n$printed\n${printed_in(stderr)?}")
+    printed
+}
+
+/// Answers requests until the command ends or runs out of time.
+priv fn serve_during<H: Harness>(
+    mut running: Running,
+    listener: std.os.Fd,
+    mut model: Model<H>,
+) needs { World } fails { std.sys.IoError } {
+    let options = http.ServeOptions {
+        config: http.Config { max_body: 64 << 20 },
+        tick_ms: .Some(20),
+        drain_ms: 0,
+    }
+    provide { std.sys.Signals.Test } {
+        let signals = std.sys.Signals.open([])?
+        defer signals.close() ?? ()
+        http.serve_on_signals_handler(listener, mut model, signals, options, mut running)?
+    }
+}
+
+priv fn printed_in(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.decode_utf8_lossy(std.sys.Fs.read(path)?)
+}
+
+/// Sends a prompt in this conversation and gives the requests that the model received for it.
+pub fn Session.prompt<H: Harness>(
+    mut s: Session<H>,
+    prompt: str,
+    move replies: Vec<Reply>,
+) -> Vec<Request> needs { World } fails { std.sys.IoError } {
+    let before = s.model.requests.len()
+    for reply in move replies { s.model.script.push(reply) }
+    let run = Prompt { text: prompt.clone(), resume: s.id.clone(), model_url: s.url()? }
+    let printed = s.run(s.model.harness.prompt(run))?
+    if s.id is .None {
+        s.id = s.model.harness.session_id(printed)
+        std.test.assert_msg(s.id is .Some(_), "no session ID in $printed")
+    }
+    let (asked, scripted) = (s.model.requests.len(), s.model.script.len())
+    if asked != scripted {
+        let last = if s.model.requests.get_view(asked - 1) is .Some(request) { request.text() } else { "" }
+        std.test.fail_msg("the harness made $asked requests and the script answers $scripted: $last")
+    }
+    s.model.requests.slice(before, asked)
+}
+
+/// Context size for the last reply before compacting: over the limit only where that's the trigger.
+pub fn Session.compaction_tokens<H: Harness>(s: Session<H>) -> u64 {
+    match s.model.harness.compaction() { .Command => 1_000, .OverLimit { tokens } => tokens }
+}
+
+/// Compacts the conversation, then sends a prompt and gives the requests made for it.
+pub fn Session.compact<H: Harness>(
+    mut s: Session<H>,
+    prompt: str,
+) -> Vec<Request> needs { World } fails { std.sys.IoError } {
+    let summary = says("<summary>Modules were written.</summary>")
+    match s.model.harness.compaction() {
+        .Command => {
+            let _ = s.prompt("/compact", [summary])?
+            s.prompt(prompt, [says("ready")])?
+        }
+        .OverLimit { .. } => s.prompt(prompt, [summary, says("ready")])?,
+    }
+}
+
+/// Has the model call one of ctxctl's tools, and gives the JSON that it got back.
+pub fn Session.ask<H: Harness>(
+    mut s: Session<H>,
+    tool: str,
+    args: str,
+) -> std.json.Value needs { World } fails { std.sys.IoError } {
+    let call = calls([.Ctxctl { tool: tool.clone(), args: args.clone() }])
+    let requests = s.prompt("look it up", [call, says("found it")])?
+    s.ctxctl_result(requests[requests.len() - 1])
+}
+
+/// The JSON that a request gives the model as the answer of its latest ctxctl call.
+pub fn Session.ctxctl_result<H: Harness>(s: Session<H>, request: Request) -> std.json.Value needs { std.test.Asserts } {
+    let results = s.model.harness.tool_results(request)
+    let last = results.get_cloned(results.len() - 1) ?? ""
+    let start = last.find("{") ?? 0
+    // A harness can put text of its own after the answer, and it can cut a long one.
+    let end = start
+    let whole = (try std.json.skip_value(std.bytes.of_str(last), mut end)).is_ok()
+    std.test.assert_msg(whole, "ctxctl returned no JSON: $last")
+    parsed(last[start..end])
+}

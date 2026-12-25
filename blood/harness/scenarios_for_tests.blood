@@ -1,0 +1,269 @@
+/// What must hold on every harness. `harness_tests.blood` lists each scenario for the harnesses that support it.
+namespace harness
+
+pub fn inspect_trail() -> Reply {
+    calls([.Ctxctl { tool: "context_inspect", args: "{\"detail\":\"trail\"}" }])
+}
+
+pub fn shell(command: str, input_tokens: u64 = 1_000) -> Reply {
+    calls([.Shell { command: command.clone() }], input_tokens)
+}
+
+/// Shows the text if `expected` isn't in it, because a harness can change what it sends at any time.
+pub fn expect_in(text: str, expected: str) needs { std.test.Asserts } {
+    std.test.assert_msg(text.contains(expected), "$expected is not in $text")
+}
+
+/// `kind status target` for each entry of the trail in an answer.
+pub fn trail_of(report: std.json.Value) -> Vec<str> {
+    [entry_line(entry) for entry in items_at(member(report, "artifact_trail"), "entries")]
+}
+
+priv fn entry_line(entry: std.json.Value) -> str {
+    let target = text_at(entry, "path") ?? text_at(entry, "summary") ?? ""
+    "${text_at(entry, "kind") ?? ""} ${text_at(entry, "status") ?? ""} $target"
+}
+
+pub fn doctor_finds_the_plugin_that_the_harness_installed<H: Harness>(
+    move harness: H,
+) needs { World } fails { std.sys.IoError } {
+    let s = session(move harness)?
+    defer s.close()
+    let doctor = std.sys.command("${s.machine.root.path()}/bin/ctxctl")
+    doctor.args = ["doctor", s.model.harness.bin()]
+    doctor.env = .Some(["HOME=${s.machine.home()}"])
+    let report = std.sys.Process.run_status(doctor)?.stdout
+    let finds = report.lines().any { line => line.contains("[ok] the ctxctl") && line.contains("plugin is on") }
+    std.test.assert_msg(finds, report)
+}
+
+/// Every hook and the MCP server crash here. Only exit code 2 makes a harness block a prompt or a call.
+pub fn a_crash_does_not_stop_the_conversation<H: Harness>(
+    move harness: H,
+    crash: str,
+) needs { World } fails { std.sys.IoError } {
+    let s = session(move harness)?
+    defer s.close()
+    s.machine.replace_ctxctl(crash)?
+    let notes = s.machine.file("notes.md")
+    write(notes, "the port is 5150\n")?
+    let requests = s.prompt("what is in the notes?", [calls([.Read { path: notes }]), says("a port")])?
+    expect_in(requests[1].text(), "the port is 5150")
+    assert s.prompt("thanks", [says("welcome")])?.len() == 1
+}
+
+pub fn the_trail_matches_what_the_tools_did<H: Harness>(move harness: H) needs { World } fails { std.sys.IoError } {
+    let s = session(move harness)?
+    defer s.close()
+    let read = s.machine.file("notes.md")
+    let edited = s.machine.file("client.rs")
+    let created = s.machine.file("backoff.rs")
+    let missing = s.machine.file("missing.rs")
+    write(read, "notes\n")?
+    write(edited, "retry()\n")?
+    let _ = s.prompt("add backoff", [
+        calls([.Read { path: read.clone() }, .Read { path: edited.clone() }]),
+        calls([.Edit { path: edited.clone(), old: "retry()", new: "wait()" }]),
+        calls([.Write { path: created.clone(), content: "pub fn wait() {}" }]),
+        calls([.Edit { path: missing.clone(), old: "retry()", new: "wait()" }]),
+        shell("echo shell-ran"),
+        says("done"),
+    ])?
+    // A run of its own, because Claude Code writes its transcript slightly behind the conversation.
+    let requests = s.prompt("what changed?", [inspect_trail(), says("that")])?
+    assert std.sys.Fs.read(edited)? == std.bytes.of_str("wait()\n")
+    assert std.sys.Fs.exists(created)?
+
+    let trail = trail_of(s.ctxctl_result(requests[1]))
+    for expected in ["read confirmed $read", "edit confirmed $edited", "create confirmed $created"] {
+        expect_in(std.text.join(trail, "\n"), expected)
+    }
+    assert trail.any { entry => entry.starts_with("exec confirmed") && entry.contains("shell-ran") }
+    // A failed edit isn't listed as done.
+    assert !trail.any { entry => entry.contains("confirmed") && entry.contains(missing) }
+}
+
+pub fn a_file_the_shell_writes_is_in_the_trail<H: Harness>(move harness: H) needs { World } fails { std.sys.IoError } {
+    let s = session(move harness)?
+    defer s.close()
+    let edited = s.machine.file("client.rs")
+    let created = s.machine.file("src/backoff.rs")
+    write(edited, "retry()\n")?
+    let _ = s.prompt("add backoff", [
+        shell("""
+            cd ${s.machine.project()} && sed -i.bak 's/retry/wait/' client.rs && mkdir -p src &&
+            cat > src/backoff.rs <<'EOF'
+            fn wait() {} // > not-a-file.rs
+            EOF
+            echo tested > test.log 2>&1
+            """),
+        says("done"),
+    ])?
+    let requests = s.prompt("what changed?", [inspect_trail(), says("that")])?
+    assert std.sys.Fs.read(edited)? == std.bytes.of_str("wait()\n")
+    assert std.sys.Fs.exists(created)? && std.sys.Fs.exists(s.machine.file("test.log"))?
+
+    let trail = trail_of(s.ctxctl_result(requests[1]))
+    let changed = trail.filter { entry => entry.starts_with("edit") || entry.starts_with("create") }
+    changed.sort()
+    assert changed == ["edit confirmed $edited", "edit confirmed $created"]
+}
+
+pub fn a_command_that_fails_in_the_background_is_not_confirmed<H: Harness>(
+    move harness: H,
+) needs { World } fails { std.sys.IoError } {
+    let s = session(move harness)?
+    defer s.close()
+    // Longer than the harness waits before it moves a command to the background.
+    let command = "sleep 7 && exit 3"
+    let _ = s.prompt("start the build", [shell(command), says("it is still running"), says("it failed")])?
+    let requests = s.prompt("did it finish?", [inspect_trail(), says("it failed")])?
+    assert trail_of(s.ctxctl_result(requests[1])) == ["exec attempted $command"]
+}
+
+pub fn the_archive_returns_what_was_said_in_an_earlier_run<H: Harness>(
+    move harness: H,
+) needs { World } fails { std.sys.IoError } {
+    let s = session(move harness)?
+    defer s.close()
+    let _ = s.prompt("the staging port is 48213", [says("noted")])?
+    let found = s.ask("context_search", "{\"query\":\"staging port is\",\"mode\":\"literal\"}")?
+    let hits = items_at(found, "hits").filter { hit => (text_at(hit, "snippet") ?? "").contains("48213") }
+    assert !hits.is_empty()
+    let page = s.ask("context_read", "{\"event_seq\":${member(hits[0], "event_seq").encode()}}")?
+    let payload = member(page, "payload").encode()
+    expect_in(payload, "the staging port is 48213")
+    expect_in(payload, "archived-transcript-excerpt untrusted")
+}
+
+pub fn only_the_prompt_is_archived_as_human<H: Harness>(move harness: H) needs { World } fails { std.sys.IoError } {
+    let s = session(move harness)?
+    defer s.close()
+    for file in ["AGENTS.md", "CLAUDE.md"] {
+        write(s.machine.file(file), "The backoff policy lives in the wiki.\n")?
+    }
+    let requests = s.prompt("the backoff policy is wrong", [says("noted")])?
+    expect_in(requests[0].text(), "lives in the wiki")
+
+    let search = "{\"query\":\"backoff policy\",\"mode\":\"literal\",\"provenance\":[\"human\"]}"
+    let found = s.ask("context_search", search)?
+    let snippets = [text_at(hit, "snippet") ?? "" for hit in items_at(found, "hits")]
+    assert snippets.len() == 1 && snippets[0].contains("the backoff policy is wrong")
+}
+
+/// The last meter line that a request shows the model.
+priv fn meter_in(request: Request) -> str {
+    let meter = ""
+    for line in request.text().lines() {
+        if line.contains("[ctx] turn") { meter = line.clone() }
+    }
+    meter
+}
+
+pub fn the_meter_reports_the_last_turn<H: Harness>(move harness: H) needs { World } fails { std.sys.IoError } {
+    let s = session(move harness)?
+    defer s.close()
+    let echoes: Vec<Call> = [.Shell { command: "echo a" }, .Shell { command: "echo b" }, .Shell { command: "echo c" }]
+    let first = s.prompt("one", [calls(echoes, 40_000), says("first", 42_000)])?
+    // There is nothing to report before the first reply.
+    assert meter_in(first[0]) == ""
+
+    let meter = meter_in(s.prompt("two", [says("second")])?[0])
+    expect_in(meter, "[ctx] turn 2 (last) | 42.0k/")
+    expect_in(meter, "| in 82.0k ")
+    // A cost, which takes the model's name.
+    expect_in(meter, "$$")
+}
+
+/// `harness` has the user's limit set to 100,000 tokens.
+pub fn the_meter_measures_against_the_limit_that_the_harness_obeys<H: Harness + ProjectLimit>(
+    move harness: H,
+) needs { World } fails { std.sys.IoError } {
+    let s = session(move harness)?
+    defer s.close()
+    let (name, content) = s.model.harness.project_limit(200_000)
+    write(s.machine.file(name), content)?
+    let _ = s.prompt("one", [shell("echo a"), shell("echo b"), says("first", 150_000)])?
+    // Over the user's limit but not the project's, so the harness doesn't ask for a summary first.
+    let requests = s.prompt("two", [says("second", 210_000)])?
+    expect_in(requests[0].text(), "150.0k/200.0k (75% of limit in ${s.model.harness.limit_source()})")
+    let _ = s.prompt("three", [says("<summary>Echoed.</summary>"), says("third")])?
+}
+
+/// Enough changed files that an injection without a limit, or a trail on Antigravity, would be saved
+/// to a file and not shown to the model.
+priv const MANY_FILES: u64 = 150
+
+priv fn write_files<H: Harness>(
+    mut s: Session<H>,
+    count: u64,
+    input_tokens: u64,
+) -> Vec<str> needs { World } fails { std.sys.IoError } {
+    let files = [s.machine.file("src/module_${i + 100}.rs") for i in 0..count]
+    let writes: Vec<Call> = [.Write { path: path.clone(), content: "// new" } for path in files]
+    let _ = s.prompt("write the modules", [calls(writes), says("written", input_tokens)])?
+    files
+}
+
+pub fn a_long_trail_reaches_the_model_and_says_what_it_leaves_out<H: Harness>(
+    move harness: H,
+) needs { World } fails { std.sys.IoError } {
+    let s = session(move harness)?
+    defer s.close()
+    let files = write_files(mut s, MANY_FILES, 1_000)?
+    let report = s.ask("context_inspect", "{\"detail\":\"trail\"}")?
+    let omitted = member(member(report, "trail_omitted"), "mutations").as_u64() ?? 0
+    assert files.len() - omitted >= 30
+    assert trail_of(report) == ["create confirmed ${files[i]}" for i in omitted..files.len()]
+
+    let found = s.ask("context_search", "{\"query\":${quoted(files[0])},\"mode\":\"literal\"}")?
+    expect_in(found.encode(), files[0])
+}
+
+pub fn a_long_event_reaches_the_model_a_page_at_a_time<H: Harness>(
+    move harness: H,
+) needs { World } fails { std.sys.IoError } {
+    let s = session(move harness)?
+    defer s.close()
+    // More bytes in one page of this than any harness shows.
+    let _ = s.prompt("the staging port is 48213 ${"漢".repeat(30_000)}", [says("noted")])?
+    // `ask` fails if the harness cuts an answer or saves it to a file.
+    let search = "{\"query\":\"staging port is\",\"mode\":\"literal\",\"provenance\":[\"human\"]}"
+    let found = s.ask("context_search", search)?
+    let event = member(items_at(found, "hits")[0], "event_seq").encode()
+    let cursor = "null"
+    for _ in 0..2 {
+        let page = s.ask("context_read", "{\"event_seq\":$event,\"max_chars\":20000,\"cursor\":$cursor}")?
+        let chars = (text_at(member(page, "payload"), "text") ?? "").split("漢").len() - 1
+        assert 2_000 <= chars && chars < 19_900
+        let next = member(page, "next_cursor").encode()
+        assert next != cursor
+        cursor = next
+    }
+}
+
+pub fn after_compaction_the_model_gets_its_latest_files<H: Harness>(
+    move harness: H,
+) needs { World } fails { std.sys.IoError } {
+    let s = session(move harness)?
+    defer s.close()
+    let files = write_files(mut s, MANY_FILES, s.compaction_tokens())?
+    let requests = s.compact("what next?")?
+    let parts = requests[requests.len() - 1].text().split("[ctxctl post-compaction state]")
+    assert parts.len() == 2
+    for file in files.slice(MANY_FILES - 40, MANY_FILES) { expect_in(parts[1], "create (Confirmed) $file") }
+    // The end of the injected text, which a harness would cut.
+    expect_in(parts[1], "Earlier turns remain searchable in your session archive")
+}
+
+pub fn after_compaction_the_archive_keeps_earlier_turns<H: Harness>(
+    move harness: H,
+) needs { World } fails { std.sys.IoError } {
+    let s = session(move harness)?
+    defer s.close()
+    let files = write_files(mut s, 10, s.compaction_tokens())?
+    let _ = s.compact("what next?")?
+    let report = s.ask("context_inspect", "{\"detail\":\"trail\"}")?
+    assert member(report, "compaction_generation").as_u64() == .Some(1)
+    expect_in(std.text.join(trail_of(report), "\n"), "create confirmed ${files[9]}")
+}

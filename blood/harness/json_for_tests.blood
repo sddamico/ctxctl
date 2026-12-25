@@ -1,0 +1,18 @@
+/// Reading and writing the JSON that the harnesses and the model exchange.
+namespace harness
+
+pub fn parsed(text: str) -> std.json.Value { std.json.Value.parse(text) ?? .Null }
+
+pub fn member(json: std.json.Value, key: str) -> std.json.Value { json.get(key) ?? .Null }
+
+pub fn text_at(json: std.json.Value, key: str) -> Option<str> { member(json, key).as_str() }
+
+/// The items of a list, or none if there is no list there.
+pub fn items_at(json: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let list = member(json, key)
+    if !list.is_array() { return [] }
+    [list.at(i) ?? .Null for i in 0..list.len()]
+}
+
+/// A text as JSON.
+pub fn quoted(text: str) -> str { std.json.encode(text) }

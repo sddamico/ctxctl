@@ -1,0 +1,8 @@
+/// Tests of the `ctxctl` that `CTXCTL_TEST_BINARY` names, tagged `binary`. Those tagged `harness` too run the
+/// real Claude Code, Codex and Antigravity, which have to be installed, with the shipped plugin against a
+/// scripted model, and check what that model receives. They use no account and no network.
+Package {
+    name: "harness"
+    test_deps: [Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process]
+}

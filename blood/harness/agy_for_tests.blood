@@ -1,0 +1,94 @@
+namespace harness
+
+@derive(Copy)
+pub struct Agy {}
+
+impl Harness for Agy {
+    fn bin(_h: Self) -> str { "agy" }
+
+    fn settings(_h: Self, _model_url: str, _project: str) -> (str, str) {
+        (".gemini/antigravity-cli/settings.json", "{\"modelProvider\":\"gemini\"}")
+    }
+
+    fn install(_h: Self, repo: str) -> Vec<Vec<str>> { [["plugin", "install", "$repo/plugin"]] }
+
+    fn prompt(_h: Self, prompt: Prompt) -> Invocation {
+        let args: Vec<str> = ["--model", "gemini-4-neon-high", "--no-server", "--dangerously-skip-permissions"]
+        args.push("--output-format")
+        args.push("json")
+        if prompt.resume is .Some(id) {
+            args.push("--conversation")
+            args.push(id.clone())
+        }
+        args.push("-p")
+        args.push(prompt.text.clone())
+        Invocation {
+            args,
+            env: [
+                "GOOGLE_GEMINI_BASE_URL=${prompt.model_url}",
+                "GEMINI_API_KEY=mock",
+                // A prompt starts an updater that replaces the installed binary. Its lock is in the home, so the
+                // updaters of parallel tests write over each other's download while other tests run the binary.
+                "AGY_CLI_DISABLE_AUTO_UPDATE=1",
+            ],
+        }
+    }
+
+    fn session_id(_h: Self, stdout: str) -> Option<str> { text_at(parsed(stdout), "conversation_id") }
+
+    fn is_model_turn(_h: Self, path: str) -> bool { path.contains(":streamGenerateContent") }
+
+    fn side_response(_h: Self) -> str {
+        let content = "{\"role\":\"model\",\"parts\":[{\"text\":\"mock\"}]}"
+        "{\"totalTokens\":1000,\"candidates\":[{\"content\":$content,\"finishReason\":\"STOP\"}]}"
+    }
+
+    fn encode(_h: Self, _turn: u64, reply: Reply) -> str {
+        let parts: Vec<str> = match reply.say {
+            .Text { text } => ["{\"text\":${quoted(text)}}"],
+            .Calls { calls } => ["{\"functionCall\":${function_call(call)}}" for call in calls],
+        }
+        let content = "{\"role\":\"model\",\"parts\":[${std.text.join(parts, ",")}]}"
+        let tokens = reply.input_tokens
+        let usage = "{\"promptTokenCount\":$tokens,\"candidatesTokenCount\":5,\"totalTokenCount\":${tokens + 5}}"
+        let candidate = "{\"index\":0,\"content\":$content,\"finishReason\":\"STOP\"}"
+        "data: {\"candidates\":[$candidate],\"usageMetadata\":$usage}\n\n"
+    }
+
+    fn tool_results(_h: Self, request: Request) -> Vec<str> {
+        let results: Vec<str> = []
+        for content in items_at(request.body, "contents") {
+            for part in items_at(content, "parts") {
+                let response = member(member(part, "functionResponse"), "response")
+                if response == .Null { continue }
+                results.push(text_at(response, "output") ?? text_at(response, "result") ?? response.encode())
+            }
+        }
+        results
+    }
+
+    fn compaction(_h: Self) -> Compaction { .Command }
+}
+
+pub fn function_call(call: Call) -> str {
+    let (name, args) = match call {
+        .Read { path } => ("read_file", "{\"Path\":${quoted(path)}}"),
+        .Write { path, content } => {
+            let texts = "\"Path\":${quoted(path)},\"Content\":${quoted(content)}"
+            ("write_file", "{$texts,\"Overwrite\":true}")
+        }
+        .Edit { path, old, new } => {
+            let texts = "\"Target\":${quoted(old)},\"Replacement\":${quoted(new)}"
+            ("edit_file", "{\"Path\":${quoted(path)},$texts}")
+        }
+        .Shell { command } => {
+            let texts = "\"CommandLine\":${quoted(command)},\"toolSummary\":\"Running a command\""
+            ("run_command", "{$texts,\"WaitMsBeforeAsync\":5000}")
+        }
+        .Ctxctl { tool, args } => {
+            ("call_mcp_tool", "{\"ServerName\":\"ctxctl_ctxctl\",\"ToolName\":\"$tool\",\"Arguments\":$args}")
+        }
+        .Native { tool, args } => (tool.clone(), args.clone()),
+    }
+    "{\"name\":\"$name\",\"args\":$args}"
+}

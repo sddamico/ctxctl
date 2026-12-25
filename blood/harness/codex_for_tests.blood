@@ -1,0 +1,116 @@
+namespace harness
+
+@derive(Copy)
+pub struct Codex {}
+
+/// Low enough for one large reply to trigger compaction, high enough that nothing else does.
+pub const COMPACT_AT: u64 = 100_000
+
+impl Harness for Codex {
+    fn bin(_h: Self) -> str { "codex" }
+
+    fn settings(_h: Self, model_url: str, project: str) -> (str, str) {
+        (".codex/config.toml", """
+            model = "gpt-6.2-sol"
+            model_provider = "mock"
+            model_auto_compact_token_limit = $COMPACT_AT
+
+            [model_providers.mock]
+            name = "mock"
+            base_url = "$model_url/v1"
+            wire_api = "responses"
+            env_key = "MOCK_KEY"
+
+            [projects.${quoted(project)}]
+            trust_level = "trusted"
+
+            """)
+    }
+
+    fn install(_h: Self, repo: str) -> Vec<Vec<str>> {
+        [["plugin", "marketplace", "add", repo.clone()], ["plugin", "add", "ctxctl@ctxctl"]]
+    }
+
+    fn prompt(_h: Self, prompt: Prompt) -> Invocation {
+        let args: Vec<str> = ["exec"]
+        if prompt.resume is .Some(_) { args.push("resume") }
+        args.push("--json")
+        args.push("--skip-git-repo-check")
+        args.push("--dangerously-bypass-approvals-and-sandbox")
+        args.push("--dangerously-bypass-hook-trust")
+        if prompt.resume is .Some(id) { args.push(id.clone()) }
+        args.push(prompt.text.clone())
+        Invocation { args, env: ["MOCK_KEY=mock"] }
+    }
+
+    fn session_id(_h: Self, stdout: str) -> Option<str> {
+        for line in stdout.lines() {
+            if text_at(parsed(line), "thread_id") is .Some(id) { return .Some(id) }
+        }
+        .None
+    }
+
+    fn is_model_turn(_h: Self, path: str) -> bool { path.starts_with("/v1/responses") }
+
+    fn side_response(_h: Self) -> str { "{\"models\":[]}" }
+
+    fn encode(_h: Self, turn: u64, reply: Reply) -> str {
+        let item = match reply.say {
+            .Text { text } => {
+                let content = "[{\"type\":\"output_text\",\"text\":${quoted(text)}}]"
+                "{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg_$turn\",\"content\":$content}"
+            }
+            .Calls { calls } => {
+                let script = quoted(std.text.join([script_of(call) for call in calls], ""))
+                "{\"type\":\"custom_tool_call\",\"name\":\"exec\",\"call_id\":\"call_$turn\",\"input\":$script}"
+            }
+        }
+        let tokens = reply.input_tokens
+        let input = "\"input_tokens\":$tokens,\"input_tokens_details\":{\"cached_tokens\":0}"
+        let output = "\"output_tokens\":5,\"output_tokens_details\":{\"reasoning_tokens\":0}"
+        let usage = "{$input,$output,\"total_tokens\":${tokens + 5}}"
+        typed_events([
+            ("response.created", "\"response\":{\"id\":\"resp_$turn\"}"),
+            ("response.output_item.done", "\"output_index\":0,\"item\":$item"),
+            ("response.completed", "\"response\":{\"id\":\"resp_$turn\",\"usage\":$usage}"),
+        ])
+    }
+
+    fn tool_results(_h: Self, request: Request) -> Vec<str> {
+        let results: Vec<str> = []
+        for item in items_at(request.body, "input") {
+            if text_at(item, "type") != .Some("custom_tool_call_output") { continue }
+            for part in items_at(item, "output") {
+                if text_at(part, "text") is .Some(text) { results.push(text) }
+            }
+        }
+        results
+    }
+
+    fn compaction(_h: Self) -> Compaction { .OverLimit { tokens: COMPACT_AT + 1 } }
+}
+
+/// Codex's model calls tools from a script. A failed call throws, so each is caught on its own.
+pub fn script_of(call: Call) -> str {
+    let made = match call {
+        .Read { path } => "exec_command({\"cmd\":${quoted("cat $path")}})",
+        .Shell { command } => "exec_command({\"cmd\":${quoted(command)}})",
+        .Write { path, content } => patch("*** Add File: $path\n+$content\n"),
+        .Edit { path, old, new } => patch("*** Update File: $path\n@@\n-$old\n+$new\n"),
+        .Ctxctl { tool, args } => "mcp__ctxctl__$tool($args).then(r => r.content[0].text)",
+        .Native { tool, args } => "$tool($args)",
+    }
+    "try { text(await tools.$made) } catch (e) { text(String(e)) }\n"
+}
+
+pub fn patch(body: str) -> str {
+    "apply_patch(${quoted("*** Begin Patch\n$body*** End Patch")})"
+}
+
+impl ProjectLimit for Codex {
+    fn project_limit(_h: Self, tokens: u64) -> (str, str) {
+        (".codex/config.toml", "model_auto_compact_token_limit = $tokens\n")
+    }
+
+    fn limit_source(_h: Self) -> str { "project config.toml" }
+}

@@ -59,8 +59,8 @@ Review has to catch the rest: a rule in a handler, a handler that binds its sess
 
 `blood/` is ctxctl's rewrite in [Blood](https://github.com/anomalyco/blood), tracked in `ctxctl-0vh`. We still release the Rust build. Until Blood replaces it, the Rust gets fixes only.
 
-- **Both builds share archives**: they use one `registry.db` and the same versions, so Blood must make the archive that Rust makes. Its tests read the same `tests/golden/` and `tests/fixtures/`, and Rust's hook, doctor and harness tests run on either build. A fix that raises a version goes into both builds in one commit
-- **One package per crate**, under the crate's name without `ctxctl-`. Beside them are `sqlite`, the binding to SQLite, `planted`, which writes secrets into texts for the property tests, and `compare`, which does what `xtask compare` does and may read the SQLite files of two builds for the same reason. `caps` in `package.blood` says what a package may do, and `domain` and `transcript` may do nothing
+- **Both builds share archives**: they use one `registry.db` and the same versions, so Blood must make the archive that Rust makes. Its tests read the same `tests/golden/` and `tests/fixtures/`. A fix that raises a version goes into both builds in one commit
+- **One package per crate**, under the crate's name without `ctxctl-`. Beside them are `sqlite`, the binding to SQLite, `planted`, which writes secrets into texts for the property tests, `compare`, which does what `xtask compare` does and may read the SQLite files of two builds for the same reason, and `harness`, whose tests run a built `ctxctl` and have the tag `binary`. `caps` in `package.blood` says what a package may do, and `domain` and `transcript` may do nothing
 - **The evals stay in Rust**: `ctxctl-eval` isn't ported, and it runs from the last Rust tag. So Blood leaves out what only the evals call, such as reading a whole history back
 - **`app` answers in types only**: its errors have no wording, which the frontend adds. `the app words nothing for its callers` lists every text that it puts together, so add a path or a key there. A `BoundSession` is `linear`, so a handler has to give it to exactly one use case. Check a tool's arguments before binding its session
 - **A trap can't be caught**: an index out of bounds or an overflow ends the process with exit code 101. That doesn't block a harness, as only exit code 2 does, but the hook then says nothing. The compiler doesn't point out code that can trap, so give a new parser or rule a property test. CI runs those with other seeds every time
@@ -72,15 +72,14 @@ Review has to catch the rest: a rule in a handler, a handler that binds its sess
 ```sh
 cd blood
 export SOURCE_DATE_EPOCH=0
-blood test && blood check && blood lint
-blood test --release --seeds 1:100                       # property tests only
+blood pkg fetch                                          # once, in a new checkout
+blood test --skip-tag binary && blood check && blood lint
+blood test --release --skip-tag binary --seeds 1:100     # property tests only
 blood run --release compare.main -- <old ctxctl> <new>   # needs local transcripts
 
-# Rust's hook, doctor and harness tests against the Blood build
+# The harness tests, which need claude, codex and agy installed
 blood build ctxctl.main --release -o /tmp/ctxctl-blood
-export CTXCTL_TEST_BINARY=/tmp/ctxctl-blood
-cargo test -p ctxctl --test hooks --test doctor
-cargo test -p ctxctl --test harness -- --ignored
+CTXCTL_TEST_BINARY=/tmp/ctxctl-blood blood test harness --tag binary
 ```
 
 ## Architectural rules
@@ -190,7 +189,7 @@ Schemas and `_meta` keys come from live captures in [docs/phase0-verification.md
 
 ## Harness tests
 
-`crates/ctxctl/tests/harness` runs the real `claude`, `codex` and `agy` with the shipped plugin and an empty home. A local server plays the model from a script, so runs need no account and no network. CI runs them on every push and daily against the latest releases.
+`crates/ctxctl/tests/harness`, and `blood/harness` for the Blood build, run the real `claude`, `codex` and `agy` with the shipped plugin and an empty home. A local server plays the model from a script, so runs need no account and no network. CI runs them on every push and daily against the latest releases.
 
 - Assert on what the model receives, not on ctxctl's own output. `ctxctl doctor` is the exception, because no model sees it
 - Write a scenario once, against `Harness`, and list it for every harness that supports it

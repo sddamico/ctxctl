@@ -1,0 +1,358 @@
+/// Every scenario on every harness that supports it. `blood test harness --tag binary` runs them.
+namespace harness
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Claude: doctor finds the plugin that the harness installed" {
+    provide { std.sys.Host } {
+        doctor_finds_the_plugin_that_the_harness_installed(Claude {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Claude: a crash doesn't stop the conversation" {
+    provide { std.sys.Host } {
+        // How a panic in the Rust build and a trap in the Blood one end, and then a signal.
+        for crash in ["exit 101", "kill -KILL $$$$"] { a_crash_does_not_stop_the_conversation(Claude {}, crash)? }
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Claude: the trail matches what the tools did" {
+    provide { std.sys.Host } {
+        the_trail_matches_what_the_tools_did(Claude {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Claude: a file the shell writes is in the trail" {
+    provide { std.sys.Host } {
+        a_file_the_shell_writes_is_in_the_trail(Claude {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Claude: the archive returns what was said in an earlier run" {
+    provide { std.sys.Host } {
+        the_archive_returns_what_was_said_in_an_earlier_run(Claude {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Claude: only the prompt is archived as human" {
+    provide { std.sys.Host } {
+        only_the_prompt_is_archived_as_human(Claude {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Claude: the meter reports the last turn" {
+    provide { std.sys.Host } {
+        the_meter_reports_the_last_turn(Claude {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Claude: a long trail reaches the model and says what it leaves out" {
+    provide { std.sys.Host } {
+        a_long_trail_reaches_the_model_and_says_what_it_leaves_out(Claude {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Claude: a long event reaches the model a page at a time" {
+    provide { std.sys.Host } {
+        a_long_event_reaches_the_model_a_page_at_a_time(Claude {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Claude: after compaction the archive keeps earlier turns" {
+    provide { std.sys.Host } {
+        after_compaction_the_archive_keeps_earlier_turns(Claude {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Claude: the meter measures against the limit that the harness obeys" {
+    provide { std.sys.Host } {
+        the_meter_measures_against_the_limit_that_the_harness_obeys(Claude { limit: .Some(100_000) })?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Claude: after compaction the model gets its latest files" {
+    provide { std.sys.Host } {
+        after_compaction_the_model_gets_its_latest_files(Claude {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Codex: doctor finds the plugin that the harness installed" {
+    provide { std.sys.Host } {
+        doctor_finds_the_plugin_that_the_harness_installed(Codex {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Codex: a crash doesn't stop the conversation" {
+    provide { std.sys.Host } {
+        // How a panic in the Rust build and a trap in the Blood one end, and then a signal.
+        for crash in ["exit 101", "kill -KILL $$$$"] { a_crash_does_not_stop_the_conversation(Codex {}, crash)? }
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Codex: the trail matches what the tools did" {
+    provide { std.sys.Host } {
+        the_trail_matches_what_the_tools_did(Codex {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Codex: a file the shell writes is in the trail" {
+    provide { std.sys.Host } {
+        a_file_the_shell_writes_is_in_the_trail(Codex {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Codex: the archive returns what was said in an earlier run" {
+    provide { std.sys.Host } {
+        the_archive_returns_what_was_said_in_an_earlier_run(Codex {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Codex: only the prompt is archived as human" {
+    provide { std.sys.Host } {
+        only_the_prompt_is_archived_as_human(Codex {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Codex: the meter reports the last turn" {
+    provide { std.sys.Host } {
+        the_meter_reports_the_last_turn(Codex {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Codex: a long trail reaches the model and says what it leaves out" {
+    provide { std.sys.Host } {
+        a_long_trail_reaches_the_model_and_says_what_it_leaves_out(Codex {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Codex: a long event reaches the model a page at a time" {
+    provide { std.sys.Host } {
+        a_long_event_reaches_the_model_a_page_at_a_time(Codex {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Codex: after compaction the archive keeps earlier turns" {
+    provide { std.sys.Host } {
+        after_compaction_the_archive_keeps_earlier_turns(Codex {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Codex: the meter measures against the limit that the harness obeys" {
+    provide { std.sys.Host } {
+        the_meter_measures_against_the_limit_that_the_harness_obeys(Codex {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Codex: after compaction the model gets its latest files" {
+    provide { std.sys.Host } {
+        after_compaction_the_model_gets_its_latest_files(Codex {})?
+    }
+}
+
+// Antigravity has no compaction hook, so nothing can be injected, and no settings file for its limit.
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Agy: doctor finds the plugin that the harness installed" {
+    provide { std.sys.Host } {
+        doctor_finds_the_plugin_that_the_harness_installed(Agy {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Agy: a crash doesn't stop the conversation" {
+    provide { std.sys.Host } {
+        // How a panic in the Rust build and a trap in the Blood one end, and then a signal.
+        for crash in ["exit 101", "kill -KILL $$$$"] { a_crash_does_not_stop_the_conversation(Agy {}, crash)? }
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Agy: the trail matches what the tools did" {
+    provide { std.sys.Host } {
+        the_trail_matches_what_the_tools_did(Agy {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Agy: a file the shell writes is in the trail" {
+    provide { std.sys.Host } {
+        a_file_the_shell_writes_is_in_the_trail(Agy {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Agy: the archive returns what was said in an earlier run" {
+    provide { std.sys.Host } {
+        the_archive_returns_what_was_said_in_an_earlier_run(Agy {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Agy: only the prompt is archived as human" {
+    provide { std.sys.Host } {
+        only_the_prompt_is_archived_as_human(Agy {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Agy: the meter reports the last turn" {
+    provide { std.sys.Host } {
+        the_meter_reports_the_last_turn(Agy {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Agy: a long trail reaches the model and says what it leaves out" {
+    provide { std.sys.Host } {
+        a_long_trail_reaches_the_model_and_says_what_it_leaves_out(Agy {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Agy: a long event reaches the model a page at a time" {
+    provide { std.sys.Host } {
+        a_long_event_reaches_the_model_a_page_at_a_time(Agy {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Agy: after compaction the archive keeps earlier turns" {
+    provide { std.sys.Host } {
+        after_compaction_the_archive_keeps_earlier_turns(Agy {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Agy: a command that fails in the background isn't confirmed" {
+    provide { std.sys.Host } {
+        a_command_that_fails_in_the_background_is_not_confirmed(Agy {})?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Agy: a prompt checks for no update" {
+    provide { std.sys.Host } {
+        let s = session(Agy {})?
+        defer s.close()
+        let _ = s.prompt("hello", [says("hi")])?
+        let data = "${s.machine.home()}/.gemini/antigravity-cli"
+        assert std.sys.Fs.exists("$data/conversations")?
+        for trace in ["last_check.timestamp", "updater"] { assert !std.sys.Fs.exists("$data/$trace")? }
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Claude: a subagent sees its own session and never its parent's" {
+    provide { std.sys.Host } {
+        let s = session(Claude {})?
+        defer s.close()
+        let search = "{\"query\":\"the port is\",\"mode\":\"literal\"}"
+        let requests = s.prompt("the port is 48213", [
+            calls([subagent("general-purpose", "the port is 5150")], 90_000),
+            // Long enough for Claude Code to write what the subagent has done so far to its transcript.
+            shell("sleep 1; echo waited", 40_000),
+            calls([.Ctxctl { tool: "context_search", args: search }], 41_000),
+            says("5150"),
+            says("done"),
+        ])?
+        // The first request and the last are the parent's.
+        let last = requests[3]
+        let found = member(s.ctxctl_result(last), "hits").encode()
+        expect_in(found, "the port is 5150")
+        assert !found.contains("48213")
+
+        let meters = std.text.join(last.text().lines().filter { line => line.contains("[ctx] turn") }, "\n")
+        expect_in(meters, "[ctx] turn 1 (last) | 40.0k/")
+        assert !meters.contains("90.0k")
+    }
+}
+
+// The scripted model always gives its name as one with a window of 1M, so a smaller one can only come
+// from the harness.
+@tag("binary", "harness")
+@timeout(ms: 180000)
+test "Claude: the window is the one that the harness reports for the model in use" {
+    provide { std.sys.Host } {
+        let small = "claude-haiku-4-5"
+        let s = session(Claude {})?
+        defer s.close()
+        let definition = "---\nname: $small\ndescription: a subagent\nmodel: $small\n---\nDo it.\n"
+        write(s.machine.file(".claude/agents/$small.md"), definition)?
+        let requests = s.prompt("one", [
+            calls([subagent(small, "wait")], 90_000),
+            shell("sleep 1; echo waited", 40_000),
+            inspect_summary(),
+            says("waited"),
+            says("done", 91_000),
+        ])?
+        expect_in(requests[3].text(), "40.0k/200.0k (20% of window)")
+        assert member(s.ctxctl_result(requests[3]), "context_window").as_u64() == .Some(200_000)
+        expect_in(requests[4].text(), "90.0k/1.0M (9% of window)")
+
+        s.model.harness.model = small.clone()
+        let after = s.prompt("two", [shell("sleep 1; echo waited", 50_000), inspect_summary(), says("done")])?
+        expect_in(after[2].text(), "50.0k/200.0k (25% of window)")
+        assert member(s.ctxctl_result(after[2]), "context_window").as_u64() == .Some(200_000)
+    }
+}
+
+priv fn inspect_summary() -> Reply { calls([.Ctxctl { tool: "context_inspect", args: "{\"detail\":\"summary\"}" }]) }

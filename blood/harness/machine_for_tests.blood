@@ -1,0 +1,134 @@
+/// What a test needs to know about a harness, and the throwaway machine it runs on.
+namespace harness
+
+pub bundle World = {
+    std.sys.Clock,
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Net,
+    std.sys.Poll,
+    std.sys.Process,
+    std.test.Asserts,
+}
+
+pub trait Harness {
+    /// Its executable's name on `PATH`.
+    fn bin(h: Self) -> str
+    /// The file in the home that points the harness at the model, and what is in it.
+    fn settings(h: Self, model_url: str, project: str) -> (str, str)
+    /// The arguments of the commands that install the plugin the way a user would.
+    fn install(h: Self, repo: str) -> Vec<Vec<str>>
+    fn prompt(h: Self, prompt: Prompt) -> Invocation
+    /// The session's ID, from what a run printed.
+    fn session_id(h: Self, stdout: str) -> Option<str>
+    /// Whether a request is a turn of the conversation, and not a token count or a title.
+    fn is_model_turn(h: Self, path: str) -> bool
+    /// The answer to any other request.
+    fn side_response(h: Self) -> str
+    /// A reply as the vendor's streaming response.
+    fn encode(h: Self, turn: u64, reply: Reply) -> str
+    /// The text of every tool result in a request, oldest first.
+    fn tool_results(h: Self, request: Request) -> Vec<str>
+    /// How to compact a conversation without a terminal.
+    fn compaction(h: Self) -> Compaction
+}
+
+/// A harness whose compaction limit can be set in a file of the project's, which overrides the user's.
+pub trait ProjectLimit {
+    fn project_limit(h: Self, tokens: u64) -> (str, str)
+    /// What the meter calls that file.
+    fn limit_source(h: Self) -> str
+}
+
+pub struct Prompt { text: str, resume: Option<str>, model_url: str }
+
+/// How to run a harness, on top of what every run has in its environment.
+pub struct Invocation { args: Vec<str>, env: Vec<str> = [] }
+
+@derive(Copy)
+pub enum Compaction {
+    /// `/compact`, sent as a prompt of its own.
+    Command,
+    /// The next prompt compacts first once the last reply reported this many tokens.
+    OverLimit { tokens: u64 },
+}
+
+/// An empty home and project, with the `ctxctl` under test as the only one on `PATH`.
+pub linear struct Machine { root: std.r#test.TempDir, bin: str }
+
+pub fn Machine.new(harness: str) -> Machine needs { World } fails { std.sys.IoError } {
+    // Codex refuses to install its helpers under the system's temporary directory.
+    let target = "${repo()?}/target"
+    std.sys.Fs.make_dir_all(target)?
+    let root = std.r#test.TempDir.new_in(target, "harness")?
+    errdefer root.close_quiet()
+    for dir in ["home", "work", "bin"] { std.sys.Fs.make_dir_all("${root.path()}/$dir")? }
+    std.sys.Fs.symlink(ctxctl_under_test(), "${root.path()}/bin/ctxctl")?
+    Machine { root, bin: installed(harness)? }
+}
+
+pub fn Machine.close(move machine: Machine) needs { std.sys.Fs } {
+    let Machine { root, .. } = move machine
+    root.close_quiet()
+}
+
+pub fn ctxctl_under_test() -> str needs { std.sys.Env, std.test.Asserts } {
+    let path = std.sys.Env.var("CTXCTL_TEST_BINARY") ?? ""
+    std.test.assert_msg(path.starts_with("/"), "CTXCTL_TEST_BINARY has to be the whole path of the ctxctl to test")
+    path
+}
+
+/// The checkout, which is also the plugin's marketplace.
+pub fn repo() -> str needs { std.sys.Fs } fails { std.sys.IoError } { std.path.resolve("..")? }
+
+pub fn Machine.home(machine: Machine) -> str { "${machine.root.path()}/home" }
+
+pub fn Machine.project(machine: Machine) -> str { "${machine.root.path()}/work" }
+
+/// The absolute path of a file in the project.
+pub fn Machine.file(machine: Machine, name: str) -> str { "${machine.project()}/$name" }
+
+/// Puts a shell script in the place of `ctxctl`.
+pub fn Machine.replace_ctxctl(machine: Machine, script: str) needs { World } fails { std.sys.IoError } {
+    let path = "${machine.root.path()}/bin/ctxctl"
+    std.sys.Fs.remove(path)?
+    write(path, "#!/bin/sh\n$script\n")?
+    let executable = std.sys.command("chmod")
+    executable.args = ["755", path]
+    let _ = std.sys.Process.run_status(executable)?
+}
+
+/// The harness with none of the developer's environment, credentials or settings.
+pub fn Machine.command(machine: Machine, move run: Invocation) -> std.sys.Command {
+    let Invocation { args, env } = move run
+    let root = machine.root.path()
+    let command = std.sys.command(machine.bin)
+    command.args = args
+    env.push("HOME=$root/home")
+    env.push("PATH=$root/bin:/usr/bin:/bin")
+    env.push("TERM=dumb")
+    command.env = .Some(env)
+    command.cwd = machine.project()
+    command
+}
+
+/// Writes a file, and the directories above it if they are missing.
+pub fn write(path: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.write_text(path, content)?
+}
+
+/// Where the program is that `PATH` names.
+priv fn installed(name: str) -> str needs { World } fails { std.sys.IoError } {
+    for dir in (std.sys.Env.var("PATH") ?? "").split(":") {
+        if !std.sys.Fs.exists("$dir/$name")? { continue }
+        let found = std.path.resolve("$dir/$name")?
+        // A mise shim needs the developer's home to find its tool, which the test hides.
+        if !found.ends_with("/mise") { return found }
+        let which = std.sys.command(found)
+        which.args = ["which", name.clone()]
+        return std.sys.Process.run_status(which)?.stdout.trim()
+    }
+    std.test.fail_msg("`$name` is not installed")
+    ""
+}

@@ -29,20 +29,20 @@ jobs:
         with:
           working_directory: blood
           install_args: github:anomalyco/blood
+      - run: blood pkg fetch
       - run: blood check
       - run: blood lint
-      - run: blood test
-      - run: blood test --release
+      - run: blood test --skip-tag binary
+      - run: blood test --release --skip-tag binary
       # Only running the code finds a trap, so each run tries other inputs. Runs the property tests only.
-      - run: blood test --release --seeds "$((GITHUB_RUN_NUMBER * 20)):20"
+      - run: blood test --release --skip-tag binary --seeds "$((GITHUB_RUN_NUMBER * 20)):20"
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install --yes musl-dev
       # `scripts/release-blood` publishes this binary, so it has to start on older CPUs too.
       - run: blood build ctxctl.main --release --target ${{ matrix.target }} -o "$CTXCTL_TEST_BINARY"
         env:
           BLOOD_CPU: generic
-      - run: rustup toolchain install --no-self-update
-      - run: cargo test --locked -p ctxctl --test hooks --test doctor
+      - run: blood test harness --tag binary --skip-tag harness
       - uses: actions/upload-artifact@v7
         with:
           name: ctxctl-${{ matrix.target }}
@@ -51,7 +51,11 @@ jobs:
   harness:
     needs: test
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: blood
     env:
+      SOURCE_DATE_EPOCH: 0
       CTXCTL_TEST_BINARY: ${{ github.workspace }}/ctxctl-x86_64-unknown-linux-musl
     steps:
       - uses: actions/checkout@v5
@@ -59,7 +63,10 @@ jobs:
         with:
           name: ctxctl-x86_64-unknown-linux-musl
       - run: chmod +x "$CTXCTL_TEST_BINARY"
-      - run: rustup toolchain install --no-self-update
-      - run: cargo test --locked -p ctxctl --test harness --no-run
       - uses: ./.github/actions/install-harnesses
-      - run: cargo test --locked -p ctxctl --test harness -- --ignored
+      - uses: jdx/mise-action@v5
+        with:
+          working_directory: blood
+          install_args: github:anomalyco/blood
+      - run: blood pkg fetch
+      - run: blood test harness --tag harness

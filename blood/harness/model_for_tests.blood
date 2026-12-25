@@ -1,0 +1,85 @@
+/// A scripted model behind a local HTTP server, in the place of the vendor's API.
+namespace harness
+
+/// A tool call, which each harness turns into its own tool names and arguments.
+pub enum Call {
+    Read { path: str },
+    Write { path: str, content: str },
+    Edit { path: str, old: str, new: str },
+    Shell { command: str },
+    /// `args` is JSON.
+    Ctxctl { tool: str, args: str },
+    /// A tool of the harness's own, by its own name.
+    Native { tool: str, args: str },
+}
+
+/// What the model says on one turn.
+pub enum Say { Text { text: str }, Calls { calls: Vec<Call> } }
+
+pub struct Reply { say: Say, input_tokens: u64 }
+
+pub fn says(text: str, input_tokens: u64 = 1_000) -> Reply {
+    Reply { say: .Text { text: text.clone() }, input_tokens }
+}
+
+pub fn calls(move calls: Vec<Call>, input_tokens: u64 = 1_000) -> Reply {
+    Reply { say: .Calls { calls }, input_tokens }
+}
+
+/// One request that the harness sent, which is exactly what the model would have seen.
+pub struct Request { path: str, body: std.json.Value }
+
+/// Every string in the request, so a check doesn't depend on where a harness puts injected text.
+pub fn Request.text(request: Request) -> str {
+    let out = ""
+    push_strings(request.body, mut out)
+    out
+}
+
+priv fn push_strings(json: std.json.Value, mut out: str) {
+    match json {
+        .Str { value } => out.push("$value\n"),
+        .List { items } => for item in items.view_of() { push_strings(item, mut out) },
+        .Object { values, .. } => for value in values.view_of() { push_strings(value, mut out) },
+        _ => {}
+    }
+}
+
+/// Answers the harness from a script, and keeps what it asked. The nth request gets the nth reply.
+pub struct Model<H: Harness> { harness: H, script: Vec<Reply> = [], requests: Vec<Request> = [] }
+
+impl<H: Harness> http.Handler for Model<H> {
+    fn check_head(mut _model: Self, _head: http.RequestHead, _rx: [u8], _date: [u8], mut _tx: std.bytes.Bytes) -> bool {
+        true
+    }
+
+    fn handle(mut model: Self, req: http.WireRequest, rx: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) {
+        let request = Request {
+            path: std.bytes.to_str(spanned(rx, req.head.target)) ?? "",
+            body: std.json.Value.parse_bytes(spanned(rx, req.body)) ?? .Null,
+        }
+        if !model.harness.is_model_turn(request.path) {
+            let answer = model.harness.side_response()
+            http.write_bytes_response(mut tx, 200, "application/json", std.bytes.of_str(answer).view_of(), date, close)
+            return
+        }
+        model.requests.push(request)
+        let turn = model.requests.len()
+        let answer = if model.script.get_view(turn - 1) is .Some(reply) {
+            model.harness.encode(turn, reply)
+        } else {
+            model.harness.encode(turn, says("unscripted"))
+        }
+        http.write_bytes_response(mut tx, 200, "text/event-stream", std.bytes.of_str(answer).view_of(), date, close)
+    }
+}
+
+priv fn spanned(bytes: [u8], span: std.bytes.Span) -> [u8] {
+    let start = span.off.to_u64()
+    bytes[start..start + span.len.to_u64()]
+}
+
+/// Server-sent events in the `event:`/`data:` form that Anthropic and OpenAI both use.
+pub fn typed_events(events: Vec<(str, str)>) -> str {
+    std.text.join(["event: $kind\ndata: {\"type\":\"$kind\",$fields}\n\n" for (kind, fields) in events], "")
+}

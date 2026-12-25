@@ -182,6 +182,7 @@ Schemas and `_meta` keys come from live captures in [docs/phase0-verification.md
 
 - Commit the pass/fail gates before running a held-out set, and use that set once. Fix bugs against `dev`
 - Open every archive that a replay reads with `ReadCutoff::At(t_cut)`, so it can't read its own future
+- A window is only for the build that made it, because another parser numbers events differently and moves its cutoff. `replay run` refuses a window with other versions, or with none, and a `ctxctl` that isn't the eval's own build. Run `replay extract` again after a version changes. Two builds with the same versions look the same, so also extract again after changing how a window or the post-compaction message is made
 - Never count missing data as zero: a probe without a readable answer is `Failed`, a mean with no scores and a cost that nobody reported are `None`, and a gate that needs one of them is `Inconclusive`
 - Give intervals from the session-cluster bootstrap, and state the sample size when it's small
 - A coding benchmark only tests recall if its sessions compact. Check the compaction count before drawing a conclusion

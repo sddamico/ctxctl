@@ -2,9 +2,11 @@ mod bootstrap;
 mod checkpoint;
 mod corpus;
 mod gates;
+mod made_by;
 mod probes;
 mod runner;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -18,9 +20,10 @@ use ctxctl_store::ArchiveStore;
 use crate::bootstrap::BootstrapResult;
 use crate::corpus::{CorpusManifest, Split, scan_local_corpus, summarize_manifest};
 use crate::gates::{EvalGates, GateDecision};
-use crate::probes::{ReplayWindow, extract_windows};
+use crate::probes::{ReplayWindow, extract_windows, read_windows};
 use crate::runner::{
-    ArmSummary, EvalArm, EvalRun, EvalRunReport, ProbeOutcome, aggregate_report, default_ctxctl_bin, execute_probe,
+    ArmSummary, EvalArm, EvalRun, EvalRunReport, ProbeOutcome, aggregate_report, check_ctxctl, default_ctxctl_bin,
+    execute_probe,
 };
 
 #[derive(Parser)]
@@ -232,9 +235,8 @@ fn run_replay(cfg: &AppConfig, action: ReplayAction) -> Result<(), String> {
             let target_harness: Harness = harness.into();
             let model = model.unwrap_or_else(|| default_model_for(target_harness).to_string());
             let win_path = dir.join(format!("windows-{}.json", split_slug(target_split)));
-            let windows: Vec<ReplayWindow> =
-                serde_json::from_str(&fs::read_to_string(&win_path).map_err(|e| e.to_string())?)
-                    .map_err(|e| e.to_string())?;
+            let windows = read_windows(&fs::read_to_string(&win_path).map_err(|e| e.to_string())?)
+                .map_err(|e| format!("{}: {e}", win_path.display()))?;
             let bin = ctxctl_bin.unwrap_or_else(default_ctxctl_bin);
             let eval_state_dir = dir.join("archive-state");
 
@@ -252,6 +254,13 @@ fn run_replay(cfg: &AppConfig, action: ReplayAction) -> Result<(), String> {
                 }
                 if probes_selected >= max_probes {
                     break;
+                }
+            }
+
+            let mut made_by = BTreeMap::new();
+            for (_, window, ..) in &jobs {
+                if made_by.insert(window.harness, window.made_by.clone()).is_none() {
+                    check_ctxctl(&bin, window)?;
                 }
             }
 
@@ -286,6 +295,7 @@ fn run_replay(cfg: &AppConfig, action: ReplayAction) -> Result<(), String> {
 
             let report = aggregate_report(EvalRun {
                 harness: Some(target_harness),
+                made_by: Some(made_by),
                 model,
                 gates: EvalGates::default(),
                 records,
@@ -322,6 +332,14 @@ fn print_report(r: &EvalRunReport) {
         "=== ctxctl Tier 1 Replay Report (harness: {harness_label}, model: {}) ===",
         r.run.model
     );
+    match &r.run.made_by {
+        Some(made_by) => {
+            for (harness, made_by) in made_by {
+                println!("Windows of {} sessions made by {made_by}", harness.as_str());
+            }
+        }
+        None => println!("Windows made by unknown versions"),
+    }
     println!(
         "{:<20} {:>7} {:>7} {:>10} {:>10} {:>10} {:>10} {:>10}",
         "Arm", "Scored", "Failed", "Overall", "Trail", "ExactID", "HumanAsk", "Total $"
@@ -414,6 +432,72 @@ fn verdict(decision: &GateDecision) -> String {
         GateDecision::Inconclusive(reasons) => {
             let reasons: Vec<&str> = reasons.iter().map(|reason| reason.as_str()).collect();
             format!("Inconclusive ({})", reasons.join("; "))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::made_by::MadeBy;
+
+    /// Goes through a run up to its first probe.
+    fn run_without_probes(made_by: Option<Value>) -> Result<(), String> {
+        let dir = TempDir::new().unwrap();
+        let mut window = json!({
+            "window_id": "codex:t#k1",
+            "session_id": "codex:t",
+            "session_key": {"Codex": {"thread_id": "t"}},
+            "harness": "codex",
+            "split": "dev",
+            "project_lineage": "repo:demo",
+            "transcript_path": "/work/rollout.jsonl",
+            "compaction_k": 1,
+            "cutoff_seq": 211,
+            "native_summary": "summary",
+            "domain_checkpoint": "summary",
+            "stage1_injection": "injection",
+            "probes": [],
+        });
+        if let Some(made_by) = made_by {
+            window["made_by"] = made_by;
+        }
+        fs::write(dir.path().join("windows-dev.json"), json!([window]).to_string()).unwrap();
+        let action = ReplayAction::Run {
+            corpus_dir: Some(dir.path().into()),
+            split: SplitArg::Dev,
+            harness: HarnessArg::Codex,
+            model: None,
+            max_probes: 0,
+            concurrency: 1,
+            ctxctl_bin: Some("/no/such/ctxctl".into()),
+            output: None,
+        };
+        run_replay(&AppConfig::rooted_at(dir.path()), action)
+    }
+
+    #[test]
+    fn a_run_refuses_windows_that_other_versions_made() {
+        let ours = json!(MadeBy::this_build(Harness::Codex));
+        assert_eq!(run_without_probes(Some(ours.clone())), Ok(()));
+
+        let refused = run_without_probes(None).unwrap_err();
+        assert!(refused.contains("codex:t#k1 doesn't say what made it"), "{refused}");
+        assert!(refused.contains("replay extract"), "{refused}");
+        for (name, other) in [
+            ("ctxctl", json!("0.0.1")),
+            ("schema", json!(0)),
+            ("parser", json!(3)),
+            ("redactor", json!(0)),
+        ] {
+            let mut theirs = ours.clone();
+            theirs[name] = other.clone();
+            let refused = run_without_probes(Some(theirs)).unwrap_err();
+            let difference = format!("({name} {}, not ", other.to_string().trim_matches('"'));
+            assert!(refused.contains(&difference), "{refused}");
         }
     }
 }

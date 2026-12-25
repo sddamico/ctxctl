@@ -1,16 +1,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
 
-use ctxctl_domain::{Harness, ModelCatalog, UsageSnapshot};
+use ctxctl_app::{AppConfig, CtxApp, InspectRequest, PinnedSession, SystemClock};
+use ctxctl_domain::{Harness, InspectDetail, ModelCatalog, ReadCutoff, UsageSnapshot};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::bootstrap::{BootstrapResult, PairedObservation, session_cluster_bootstrap};
 use crate::gates::{EvalGates, GateDecision};
+use crate::made_by::MadeBy;
 use crate::probes::{EvalProbe, ProbeCategory, ReplayWindow, score_answer_deterministic};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -153,6 +157,9 @@ fn preview(text: &str) -> String {
 pub struct EvalRun {
     #[serde(default)]
     pub harness: Option<Harness>,
+    /// What made the windows of each harness's sessions. `None` in a file saved before runs recorded it.
+    #[serde(default)]
+    pub made_by: Option<BTreeMap<Harness, MadeBy>>,
     pub model: String,
     pub gates: EvalGates,
     pub records: Vec<ProbeRunRecord>,
@@ -200,7 +207,7 @@ fn build_prompt(
         EvalArm::NativeCompact => window.native_summary.clone(),
         EvalArm::NativePlusLookup => format!("{}\n\n{}", window.native_summary, window.stage1_injection),
         EvalArm::ClearNoLookup | EvalArm::ClearPlusLookup => {
-            window.checkpoint().ok_or(ProbeFailure::NoCheckpoint)?.to_string()
+            window.domain_checkpoint.clone().ok_or(ProbeFailure::NoCheckpoint)?
         }
     };
     let hint = if arm.uses_lookup() {
@@ -821,6 +828,104 @@ pub fn default_ctxctl_bin() -> PathBuf {
     PathBuf::from("ctxctl")
 }
 
+/// Refuses a `ctxctl` that isn't the build this eval is. Starts it as a probe does, on an empty transcript
+/// of the window's harness, and compares the archive it makes with this build's: an archive's name has the
+/// versions of its schema, parser and redactor, which can change while ctxctl's own stays the same.
+pub fn check_ctxctl(ctxctl_bin: &Path, window: &ReplayWindow) -> Result<(), String> {
+    let (version, archive) = answer_of(ctxctl_bin, window).map_err(|e| format!("{}: {e}", ctxctl_bin.display()))?;
+    let ours = &window.made_by.ctxctl;
+    let our_archive = archive_of_this_build(window)?;
+    let problem = if version != *ours {
+        format!("is ctxctl {version}, not {ours}")
+    } else if archive != our_archive {
+        format!(
+            "has another version of the schema, parser or redactor: it names a {} archive {archive}, not {our_archive}",
+            window.harness.as_str()
+        )
+    } else {
+        return Ok(());
+    };
+    Err(format!(
+        "{} {problem}. Build ctxctl and ctxctl-eval from the same checkout, or name another with --ctxctl-bin",
+        ctxctl_bin.display()
+    ))
+}
+
+/// The version that a `ctxctl` reports, and the name of the archive that it makes.
+fn answer_of(ctxctl_bin: &Path, window: &ReplayWindow) -> Result<(String, String), String> {
+    let scratch = TempDir::new().map_err(|e| e.to_string())?;
+    let window = ReplayWindow {
+        transcript_path: empty_transcript(scratch.path())?,
+        ..window.clone()
+    };
+    let state_dir = scratch.path().join("state");
+    let mut server = Command::new(ctxctl_bin)
+        .args(eval_mcp_args(&window, window.harness))
+        .env("CTXCTL_STATE_DIR", &state_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let requests = format!(
+        "{}\n{}\n",
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "context_inspect"}}),
+    );
+    // A server that refuses its arguments exits without reading, and then its status and stderr say more.
+    let sent = server
+        .stdin
+        .take()
+        .map_or(Ok(()), |mut stdin| stdin.write_all(requests.as_bytes()));
+    let out = server.wait_with_output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("{}: {}", out.status, stderr.trim()));
+    }
+    sent.map_err(|e| e.to_string())?;
+    let version = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find_map(|answer| string_field(answer.pointer("/result/serverInfo")?, "version"))
+        .ok_or("it doesn't say its version")?;
+    Ok((version, archive_in(&state_dir)?))
+}
+
+fn archive_of_this_build(window: &ReplayWindow) -> Result<String, String> {
+    let scratch = TempDir::new().map_err(|e| e.to_string())?;
+    let config = AppConfig::rooted_at(scratch.path());
+    let state_dir = config.state_dir.clone();
+    let app = CtxApp::open(config, Arc::new(SystemClock)).map_err(|e| e.to_string())?;
+    let pinned = PinnedSession {
+        key: window.session_key.clone(),
+        transcript_path: empty_transcript(scratch.path())?,
+        cutoff: ReadCutoff::Live,
+        reader: None,
+    };
+    let request = InspectRequest {
+        detail: InspectDetail::Summary,
+        limit: None,
+    };
+    app.inspect(pinned.bind(), request).map_err(|e| e.to_string())?;
+    archive_in(&state_dir)
+}
+
+fn empty_transcript(dir: &Path) -> Result<PathBuf, String> {
+    let path = dir.join("transcript.jsonl");
+    fs::write(&path, "").map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// The name of the only archive in a state directory.
+fn archive_in(state_dir: &Path) -> Result<String, String> {
+    fs::read_dir(state_dir.join("sessions"))
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .map(|file| file.file_name().to_string_lossy().into_owned())
+        .find(|name| name.ends_with(".db"))
+        .ok_or("it made no archive".into())
+}
+
 #[cfg(test)]
 mod tests {
     use ctxctl_domain::{EventSeq, SessionKey};
@@ -840,14 +945,15 @@ mod tests {
             question: "Which ticket was referenced?".into(),
             expected_tokens: vec!["PROJ-123".into(), "src/lib.rs".into()],
         };
-        let window = saved_window(&probe, "Domain checkpoint text".into());
+        let window = saved_window(&probe, Some("Domain checkpoint text"));
         (window, probe)
     }
 
     /// A window as `extract` saves it.
-    fn saved_window(probe: &EvalProbe, domain_checkpoint: Value) -> ReplayWindow {
+    fn saved_window(probe: &EvalProbe, domain_checkpoint: Option<&str>) -> ReplayWindow {
         serde_json::from_value(json!({
             "window_id": "claude:sess-1#k3",
+            "made_by": MadeBy::this_build(Harness::Claude),
             "session_id": "claude:sess-1",
             "session_key": SessionKey::Claude { session_id: "sess-1".into(), agent_id: None },
             "harness": Harness::Claude,
@@ -961,24 +1067,21 @@ mod tests {
     #[test]
     fn a_window_without_a_checkpoint_fails_only_the_arms_that_need_one() {
         let (_, probe) = sample_window_and_probe();
-        // Older files hold the native summary where there was no checkpoint.
-        for saved in [Value::Null, json!("Native summary text")] {
-            let window = saved_window(&probe, saved);
-            for arm in EvalArm::ALL {
-                let prepared = prepare_probe(
-                    Harness::Claude,
-                    Path::new("ctxctl"),
-                    Path::new("/eval"),
-                    "opus",
-                    &window,
-                    &probe,
-                    arm,
-                );
-                match arm {
-                    EvalArm::NativeCompact | EvalArm::NativePlusLookup => assert!(prepared.is_ok(), "{arm:?}"),
-                    EvalArm::ClearNoLookup | EvalArm::ClearPlusLookup => {
-                        assert_eq!(prepared.unwrap_err(), ProbeFailure::NoCheckpoint, "{arm:?}");
-                    }
+        let window = saved_window(&probe, None);
+        for arm in EvalArm::ALL {
+            let prepared = prepare_probe(
+                Harness::Claude,
+                Path::new("ctxctl"),
+                Path::new("/eval"),
+                "opus",
+                &window,
+                &probe,
+                arm,
+            );
+            match arm {
+                EvalArm::NativeCompact | EvalArm::NativePlusLookup => assert!(prepared.is_ok(), "{arm:?}"),
+                EvalArm::ClearNoLookup | EvalArm::ClearPlusLookup => {
+                    assert_eq!(prepared.unwrap_err(), ProbeFailure::NoCheckpoint, "{arm:?}");
                 }
             }
         }
@@ -1007,6 +1110,7 @@ mod tests {
     fn report(records: Vec<ProbeRunRecord>) -> EvalRunReport {
         aggregate_report(EvalRun {
             harness: Some(Harness::Claude),
+            made_by: Some(BTreeMap::from([(Harness::Claude, MadeBy::this_build(Harness::Claude))])),
             model: "opus".into(),
             gates: EvalGates::default(),
             records,
@@ -1122,6 +1226,7 @@ mod tests {
             "stage2_decision": "go",
         });
         let older = aggregate_report(serde_json::from_value(older).unwrap());
+        assert_eq!(older.run.made_by, None);
         assert_eq!(older.stage2_vs_stage1_k3.map(|k3| k3.n_probes), Some(1));
         assert_eq!(
             older.stage2_decision,
@@ -1244,6 +1349,54 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, ProbeFailure::NotLaunched { .. }), "{err:?}");
         assert!(!scratch_path.exists());
+    }
+
+    /// A program at `path` that does what `script` says. A shell writes it, because a file that this process
+    /// has open for writing can't be run, and a process that another test starts would keep it open.
+    fn write_program(path: &Path, script: &str) {
+        let written = Command::new("sh")
+            .args(["-c", r#"printf '#!/bin/sh\n%s\n' "$1" > "$0" && chmod +x "$0""#])
+            .args([path.as_os_str(), script.as_ref()])
+            .status();
+        assert!(written.unwrap().success());
+    }
+
+    #[test]
+    fn a_ctxctl_from_another_build_is_refused() {
+        let (window, _) = sample_window_and_probe();
+        let dir = TempDir::new().unwrap();
+        let bin = dir.path().join("ctxctl");
+        let check = |script: &str| {
+            write_program(&bin, script);
+            check_ctxctl(&bin, &window)
+        };
+        let server = |version: &str, archive: &str| {
+            let answer = json!({"id": 1, "result": {"serverInfo": {"version": version}}});
+            format!(
+                r#"cat > /dev/null; mkdir -p "$CTXCTL_STATE_DIR/sessions"
+                   touch "$CTXCTL_STATE_DIR/sessions/{archive}"; echo '{answer}'"#
+            )
+        };
+        let version = env!("CARGO_PKG_VERSION");
+        let archive = archive_of_this_build(&window).unwrap();
+
+        assert_eq!(check(&server(version, &archive)), Ok(()));
+        for (script, reason) in [
+            (server("0.0.1", &archive), "is ctxctl 0.0.1, not "),
+            (
+                server(version, "a-0.0.0.db"),
+                "it names a claude archive a-0.0.0.db, not ",
+            ),
+            (
+                "echo 'unexpected argument --eval-reader' >&2; exit 2".into(),
+                "unexpected argument --eval-reader",
+            ),
+            ("cat > /dev/null".into(), "it doesn't say its version"),
+        ] {
+            let refused = check(&script).unwrap_err();
+            assert!(refused.contains(reason), "{refused}");
+        }
+        assert!(check_ctxctl(&dir.path().join("missing"), &window).is_err());
     }
 
     /// Stands in for a harness that prints `stdout` and exits normally.

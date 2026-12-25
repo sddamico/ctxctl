@@ -17,6 +17,7 @@ mod git;
 mod inspect;
 mod lifecycle;
 mod session;
+mod versions;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -35,6 +36,7 @@ pub use diagnose::{Finding, SetIn, Severity, diagnose};
 pub use inspect::{ContextUsage, InspectRequest, InspectResult, InspectedDetail};
 pub use lifecycle::{SessionStarted, StepError};
 pub use session::{BoundSession, CallIdentity, HookIdentity, LocalTranscript, PinnedSession, local_transcripts};
+pub use versions::ArchiveVersions;
 
 /// The text of an `Archive` or `OpenArchive` leaves the cause to `source`, which can quote SQLite and
 /// name files. That is for stderr, not for the agent.

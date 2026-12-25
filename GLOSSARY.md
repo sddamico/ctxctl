@@ -56,7 +56,7 @@
 
 **Checkpoint**: a self-contained replacement for a session's history (handoff, `ArtifactTrail`, `Human` quotes and an archive pointer, at most 40,000 characters), compiled by `build_checkpoint`. Only the `clear-*` arms of `ctxctl-eval` use it; `ctxctl` never replaces a live session's history. As a `Provenance`, it marks a checkpoint found in a transcript.
 
-**Replay Window**: a frozen pre-compaction history cut off strictly at `t_cut` for Tier 1 memory-retention evaluation.
+**Replay Window**: a frozen pre-compaction history cut off strictly at `t_cut` for Tier 1 memory-retention evaluation. It records the versions that made it (`MadeBy`: ctxctl, schema, parser and redactor), and only a build with the same ones can run it.
 
 **Probe**: a ground-truth question derived strictly from events before `t_cut`, evaluated in an isolated single-turn conversation with `ReadCutoff::At(t_cut)` enforced on every retrieval path.
 

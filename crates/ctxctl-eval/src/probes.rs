@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::checkpoint::{CheckpointInput, build_checkpoint_within_limit};
 use crate::corpus::{CandidateSession, Split};
+use crate::made_by::MadeBy;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -38,6 +39,7 @@ pub struct EvalProbe {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ReplayWindow {
     pub window_id: String,
+    pub made_by: MadeBy,
     pub session_id: String,
     pub session_key: SessionKey,
     pub harness: Harness,
@@ -50,20 +52,42 @@ pub struct ReplayWindow {
     /// The actual native compaction summary recorded in the transcript right after `cutoff_seq`.
     pub native_summary: String,
     /// The checkpoint, with the native summary as its handoff. `None` if it doesn't fit its limit.
-    domain_checkpoint: Option<String>,
+    pub domain_checkpoint: Option<String>,
     /// What the hook tells the model after compaction.
     pub stage1_injection: String,
     pub probes: Vec<EvalProbe>,
 }
 
-impl ReplayWindow {
-    /// What the `clear-*` arms give the model. Some saved windows hold the bare native summary where
-    /// the checkpoint didn't fit, and a score for that would be a `native-*` score.
-    pub fn checkpoint(&self) -> Option<&str> {
-        self.domain_checkpoint
-            .as_deref()
-            .filter(|checkpoint| *checkpoint != self.native_summary)
+/// Reads the windows that `extract` saved, and refuses them if anything but this build made one.
+pub fn read_windows(json: &str) -> Result<Vec<ReplayWindow>, String> {
+    /// The rest of a window can have another shape in another version.
+    #[derive(Deserialize)]
+    struct Origin {
+        window_id: String,
+        harness: Harness,
+        made_by: Option<MadeBy>,
     }
+
+    let origins: Vec<Origin> = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    for Origin {
+        window_id,
+        harness,
+        made_by,
+    } in origins
+    {
+        let problem = match made_by {
+            None => Some("doesn't say what made it".to_string()),
+            Some(made_by) => made_by
+                .differences(&MadeBy::this_build(harness))
+                .map(|differences| format!("was made by other versions ({differences})")),
+        };
+        if let Some(problem) = problem {
+            return Err(format!(
+                "window {window_id} {problem}: run `ctxctl-eval replay extract` again"
+            ));
+        }
+    }
+    serde_json::from_str(json).map_err(|e| e.to_string())
 }
 
 struct ZeroClock;
@@ -152,6 +176,7 @@ pub fn extract_windows(
 
         windows.push(ReplayWindow {
             window_id: format!("{}#k{k}", candidate.canonical_id),
+            made_by: MadeBy::this_build(candidate.harness),
             session_id: candidate.canonical_id.clone(),
             session_key: candidate.session_key.clone(),
             harness: candidate.harness,

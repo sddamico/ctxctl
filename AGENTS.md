@@ -51,7 +51,7 @@ The checks below enforce this. A change that needs an exception changes the chec
 - **Signatures**: `every_crate_keeps_to_its_layer` also reads `ctxctl-app`'s public signatures, and fails on one that names a type from the store, the parsers, `serde_json` or `toml`, or that borrows a `BoundSession`
 - **One use case per handler**: a use case takes its `BoundSession` by value and it can't be cloned, so a second one on the same binding doesn't compile
 - **Wording**: clippy denies `format!`, and `write!` to a `String`, in `ctxctl-app`. Say what failed in a `thiserror` message. A path or a key gets an `#[expect(clippy::disallowed_macros)]`
-- **Printing**: the backend crates and `ctxctl-render` deny `clippy::print_stdout` and `clippy::print_stderr`
+- **Printing**: the backend crates and `ctxctl-render` deny `clippy::print_stdout` and `clippy::print_stderr`. In `ctxctl-eval` only `print.rs` may print
 
 Review has to catch the rest: a rule in a handler, a handler that binds its session twice, text that `ctxctl-app` joins without `format!` or `write!`, and wording in the crates below it.
 

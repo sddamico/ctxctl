@@ -6,13 +6,22 @@ use ctxctl_app::{AppError, CtxApp, InspectRequest, LocalTranscript, PinnedSessio
 use ctxctl_domain::{Harness, InspectDetail, ReadCutoff, SessionKey};
 use serde::{Deserialize, Serialize};
 
-use crate::with_causes;
+use crate::backend::with_causes;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Split {
     Dev,
     HeldOut,
+}
+
+impl Split {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dev => "dev",
+            Self::HeldOut => "held-out",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -164,10 +173,7 @@ fn normalize_claude_lineage(slug: &str) -> String {
 pub fn summarize_manifest(manifest: &CorpusManifest) -> BTreeMap<String, usize> {
     let mut counts = BTreeMap::new();
     for s in &manifest.sessions {
-        let split_name = match s.split {
-            Split::Dev => "dev",
-            Split::HeldOut => "held-out",
-        };
+        let split_name = s.split.as_str();
         let mut add_one = |label: &str| {
             let count: &mut usize = counts.entry(format!("{split_name}_{label}")).or_default();
             *count = count.saturating_add(1);

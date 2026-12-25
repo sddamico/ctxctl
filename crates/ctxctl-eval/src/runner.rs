@@ -4,14 +4,14 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 
-use ctxctl_app::{AppConfig, CtxApp, InspectRequest, PinnedSession, SystemClock};
+use ctxctl_app::{AppConfig, InspectRequest, PinnedSession};
 use ctxctl_domain::{Harness, InspectDetail, ModelCatalog, ReadCutoff, UsageSnapshot};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use crate::backend::{open_app, with_causes};
 use crate::bootstrap::{BootstrapResult, PairedObservation, session_cluster_bootstrap};
 use crate::gates::{EvalGates, GateDecision};
 use crate::made_by::MadeBy;
@@ -893,9 +893,8 @@ fn answer_of(ctxctl_bin: &Path, window: &ReplayWindow) -> Result<(String, String
 
 fn archive_of_this_build(window: &ReplayWindow) -> Result<String, String> {
     let scratch = TempDir::new().map_err(|e| e.to_string())?;
-    let config = AppConfig::rooted_at(scratch.path());
-    let state_dir = config.state_dir.clone();
-    let app = CtxApp::open(config, Arc::new(SystemClock)).map_err(|e| e.to_string())?;
+    let state_dir = scratch.path().join("state");
+    let app = open_app(&AppConfig::rooted_at(scratch.path()), state_dir.clone())?;
     let pinned = PinnedSession {
         key: window.session_key.clone(),
         transcript_path: empty_transcript(scratch.path())?,
@@ -906,7 +905,7 @@ fn archive_of_this_build(window: &ReplayWindow) -> Result<String, String> {
         detail: InspectDetail::Summary,
         limit: None,
     };
-    app.inspect(pinned.bind(), request).map_err(|e| e.to_string())?;
+    app.inspect(pinned.bind(), request).map_err(|e| with_causes(&e))?;
     archive_in(&state_dir)
 }
 

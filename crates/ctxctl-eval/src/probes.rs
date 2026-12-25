@@ -9,10 +9,10 @@ use ctxctl_domain::{
 use ctxctl_render::post_compaction_message;
 use serde::{Deserialize, Serialize};
 
+use crate::backend::with_causes;
 use crate::checkpoint::{CheckpointInput, build_checkpoint_within_limit};
 use crate::corpus::{CandidateSession, Split};
 use crate::made_by::MadeBy;
-use crate::with_causes;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

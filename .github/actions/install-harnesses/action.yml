@@ -1,0 +1,21 @@
+name: Install the harnesses
+description: Puts the latest Claude Code, Codex and Antigravity on the PATH
+runs:
+  using: composite
+  steps:
+    - uses: jdx/mise-action@v5
+      with:
+        install: false
+    # mise only warns when it can't look up a version, so each harness has to run before the tests do.
+    - shell: bash
+      run: |
+        for attempt in 1 2 3; do
+          if mise use --global --pin claude@latest codex@latest agy@latest &&
+            claude --version && codex --version && agy --version; then
+            exit 0
+          fi
+          echo "::warning::Attempt $attempt didn't install every harness"
+          sleep "$((attempt * 10))"
+        done
+        echo "::error::A harness is missing, so the tests can't run"
+        exit 1

@@ -14,21 +14,5 @@ jobs:
       - uses: actions/checkout@v5
       - run: rustup toolchain install --no-self-update
       - run: cargo test --locked -p ctxctl --test harness --no-run
-      - uses: jdx/mise-action@v5
-        with:
-          install: false
-      # mise only warns when it can't look up a version, so each harness has to run before the tests do.
-      - name: Install the latest Claude Code, Codex and Antigravity
-        run: |
-          for attempt in 1 2 3; do
-            if mise use --global --pin claude@latest codex@latest agy@latest &&
-              claude --version && codex --version && agy --version; then
-              exit 0
-            fi
-            echo "::warning::Attempt $attempt didn't install every harness"
-            sleep "$((attempt * 10))"
-          done
-          echo "::error::A harness is missing, so the tests can't run"
-          exit 1
-      - name: Run the tests against them
-        run: cargo test --locked -p ctxctl --test harness -- --ignored
+      - uses: ./.github/actions/install-harnesses
+      - run: cargo test --locked -p ctxctl --test harness -- --ignored

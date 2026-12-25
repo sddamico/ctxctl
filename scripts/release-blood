@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Attaches the binaries that the Blood workflow built and tested for the tagged
+# commit to the GitHub release of the tag HEAD carries, creating the release if
+# it doesn't exist yet. Run it after pushing the tag and waiting for the
+# workflow to pass. Needs an authenticated gh.
+# It replaces release-binaries when Blood replaces the Rust build.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+targets=(x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-apple-darwin)
+
+tag=$(git describe --exact-match --tags HEAD) || { echo "HEAD has no tag" >&2; exit 1; }
+if ! grep -qxF "priv const VERSION: str = \"${tag#v}\"" blood/ctxctl/main.blood; then
+  echo "HEAD is tagged $tag, but blood/ctxctl/main.blood has another version" >&2
+  exit 1
+fi
+
+commit=$(git rev-parse HEAD)
+run=$(gh run list --commit "$commit" --workflow Blood --status success --limit 1 --json databaseId --jq '.[0].databaseId // ""')
+if [ -z "$run" ]; then
+  echo "Blood has no successful run for tagged commit $commit ($tag)" >&2
+  exit 1
+fi
+
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+gh run download "$run" --dir "$out" --pattern 'ctxctl-*'
+for target in "${targets[@]}"; do
+  staged="$out/ctxctl-$target"
+  mv "$staged/ctxctl-$target" "$staged/ctxctl"
+  chmod +x "$staged/ctxctl"
+  cp README.md LICENSE "$staged/"
+  tar -C "$staged" -czf "$out/ctxctl-$tag-$target.tar.gz" ctxctl README.md LICENSE
+done
+(
+  cd "$out"
+  if command -v sha256sum >/dev/null; then sha256sum ./*.tar.gz; else shasum -a 256 ./*.tar.gz; fi
+) > "$out/SHA256SUMS"
+
+if ! gh release view "$tag" >/dev/null 2>&1; then
+  if previous=$(git describe --tags --abbrev=0 "$tag^" 2>/dev/null); then
+    notes=$(git log --format='- %s' "$previous..$tag")
+  else
+    notes=$(git log --format='- %s' "$tag")
+  fi
+  gh release create "$tag" --verify-tag --title "$tag" --notes "$notes"
+fi
+gh release upload "$tag" "$out"/*.tar.gz "$out/SHA256SUMS" --clobber

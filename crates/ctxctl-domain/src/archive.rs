@@ -2,10 +2,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{EventSeq, Provenance, REDACTOR_VERSION, ReadCutoff, ReadError, RedactedName, RedactedText};
 
-/// Explicit search mode (no punctuation auto-sniffing).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// How a search matches. The query's punctuation never decides it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SearchMode {
+    #[default]
     Literal,
     Fts,
 }

@@ -37,7 +37,7 @@ impl ToolCall {
                 let args: SearchArgs = typed(arguments)?;
                 Self::Search(SearchRequest {
                     query: args.query,
-                    mode: args.mode,
+                    mode: args.mode.unwrap_or_default(),
                     provenance: args.provenance,
                     limit: args.limit,
                 })
@@ -65,7 +65,7 @@ struct InspectArgs {
 #[serde(deny_unknown_fields)]
 struct SearchArgs {
     query: String,
-    mode: SearchMode,
+    mode: Option<SearchMode>,
     provenance: Option<Vec<Provenance>>,
     limit: Option<usize>,
 }
@@ -147,13 +147,13 @@ fn tools(limits: PolicyLimits) -> [Tool; 3] {
         Tool {
             kind: Kind::Search,
             name: "context_search",
-            description: "Search archived and compacted events in this session using exact literal matching or FTS5 full-text search. Returns untrusted snippets and event_seq IDs. `hits_omitted` counts hits left out to keep the answer short.",
+            description: "Search archived and compacted events in this session for an exact piece of text, or for keywords with mode `fts`. Returns untrusted snippets and event_seq IDs. `hits_omitted` counts hits left out to keep the answer short.",
             arguments: vec![
                 argument("query", Takes::NonEmptyText, Without::Refusal),
                 argument(
                     "mode",
                     Takes::OneOf(SearchMode::ALL.map(SearchMode::as_str).into()),
-                    Without::Refusal,
+                    Without::Default(SearchMode::default().as_str().into()),
                 ),
                 argument(
                     "provenance",

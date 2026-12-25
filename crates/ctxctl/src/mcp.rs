@@ -411,8 +411,13 @@ mod tests {
             ("context_inspect", json!([]), "`arguments` must be an object"),
             (
                 "context_search",
-                json!({"query": "port"}),
-                "context_search needs `mode`: `literal` or `fts`",
+                json!({"mode": "fts"}),
+                "context_search needs `query`: a string that isn't empty",
+            ),
+            (
+                "context_search",
+                json!({"query": "port", "mode": "regex"}),
+                "`mode` must be `literal` or `fts`",
             ),
             (
                 "context_search",
@@ -470,6 +475,7 @@ mod tests {
             ("context_inspect", json!({})),
             ("context_inspect", json!({"detail": "trail", "limit": 200})),
             ("context_inspect", json!({"detail": null, "limit": null})),
+            ("context_search", json!({"query": "port"})),
             (
                 "context_search",
                 json!({"query": "port", "mode": "literal", "limit": 100}),
@@ -487,6 +493,18 @@ mod tests {
         ] {
             assert!(call(&session, tool, arguments.clone()).is_ok(), "{arguments}");
         }
+    }
+
+    #[test]
+    fn a_search_that_names_no_mode_looks_for_the_exact_text() {
+        let tmp = TempDir::new().unwrap();
+        let session = pinned(&tmp, &["the port is 5150".to_string()], Harness::Claude);
+        let finds = |query: &str| {
+            let answer = call(&session, "context_search", json!({ "query": query })).unwrap();
+            answer.contains("archived-transcript-excerpt")
+        };
+        assert!(finds("ort is 51"));
+        assert!(!finds("5150 port"));
     }
 
     #[test]

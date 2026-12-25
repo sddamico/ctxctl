@@ -78,3 +78,7 @@
 {"type":"compacted"}
 {"type":"world_state","payload":{}}
 {"payload":{}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"Reasoning"}}}
+{"type":"event_msg","payload":{"type":"new_event"}}
+{"type":"response_item","payload":{"type":"new_item"}}
+{"type":"new_row"}

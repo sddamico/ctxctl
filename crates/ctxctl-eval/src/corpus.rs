@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use ctxctl_app::{AppConfig, LocalTranscript, local_transcripts};
 use ctxctl_domain::{Harness, SessionKey};
-use ctxctl_transcript::parse_line;
+use ctxctl_transcript::{ParseOutcome, parse_line};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,10 +130,9 @@ fn count_compactions(path: &Path, harness: Harness) -> Option<(usize, usize)> {
         let Ok(l) = line else {
             continue;
         };
-        // Fast string pre-filter for non-compaction bookkeeping lines while still counting real events.
-        if let Ok(Some(ev)) = parse_line(harness, &l) {
+        if let Ok(ParseOutcome::Event(event, _)) = parse_line(harness, &l) {
             events = events.saturating_add(1);
-            if ev.is_compaction_boundary {
+            if event.is_compaction_boundary {
                 compactions = compactions.saturating_add(1);
             }
         }

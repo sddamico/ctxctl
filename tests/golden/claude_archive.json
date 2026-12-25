@@ -84,7 +84,9 @@
         "{\"type\":\"assistant\",\"cwd\":\"/home/me/repo\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"synthetic text\"}],\"id\":\"m5\",\"model\":\"<synthetic>\",\"usage\":{\"input_tokens\":1,\"cache_creation_input_tokens\":1,\"cache_read_input_tokens\":1,\"output_tokens\":1}}}\n",
         "{\"type\":\"assistant\",\"cwd\":\"/home/me/repo\",\"message\":{\"role\":\"assistant\",\"content\":[],\"id\":\"m6\",\"usage\":{\"input_tokens\":9,\"cache_creation_input_tokens\":9,\"cache_read_input_tokens\":9,\"output_tokens\":9}}}\n",
         "{\"type\":\"assistant\",\"cwd\":\"/home/me/repo\",\"message\":{\"role\":\"assistant\",\"content\":[],\"model\":\"claude-opus-5-6\",\"usage\":{\"input_tokens\":9,\"cache_creation_input_tokens\":9,\"cache_read_input_tokens\":9,\"output_tokens\":9}}}\n",
-        "{\"type\":\"assistant\",\"cwd\":\"/home/me/repo\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"no usage\"}],\"model\":\"claude-fable-5\"}}\n"
+        "{\"type\":\"assistant\",\"cwd\":\"/home/me/repo\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"no usage\"}],\"model\":\"claude-fable-5\"}}\n",
+        "{\"type\":\"attachment\",\"attachment\":{\"type\":\"hook_success\",\"content\":\"bookkeeping\"}}\n",
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":7}}\n"
       ],
       "output": {
         "events": [
@@ -884,14 +886,14 @@
         ],
         "session": [
           {
-            "byte_offset": 11732,
+            "byte_offset": 11869,
             "compaction_gen": 2,
             "context_window": null,
             "id": 1,
             "ingest_state": "synced",
             "last_seq": 52,
             "model": "claude-fable-5",
-            "pre_offset_hash": "0fd17ea7942e02ca",
+            "pre_offset_hash": "39f44cf55f706f3f",
             "usage_json": {
               "cumulative": {
                 "cache_read_tokens": 305,

@@ -1,7 +1,7 @@
-#![expect(clippy::unwrap_used, reason = "a panic is how a test fails")]
+#![expect(clippy::panic, clippy::unwrap_used, reason = "a panic is how a test fails")]
 
 use ctxctl_domain::{Harness, ToolEffect};
-use ctxctl_transcript::parse_line;
+use ctxctl_transcript::{ParseOutcome, parse_line};
 use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::property_test;
@@ -12,7 +12,9 @@ use serde_json::json;
 fn changed_files(command: &str) -> Vec<String> {
     let row = json!({"type": "assistant", "cwd": "/repo", "message": {"content": [
         {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": command}}]}});
-    let event = parse_line(Harness::Claude, &row.to_string()).unwrap().unwrap();
+    let ParseOutcome::Event(event, _) = parse_line(Harness::Claude, &row.to_string()).unwrap() else {
+        panic!("{command:?} is no event");
+    };
     let effects = event.tool_effects.into_iter().map(|(_, effect)| effect);
     effects
         .filter_map(|effect| match effect {

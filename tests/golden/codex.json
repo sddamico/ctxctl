@@ -12,15 +12,7 @@
       "output": {
         "confirmations": [],
         "context_window": null,
-        "effects": [],
-        "indexed": "",
-        "is_compaction_boundary": false,
         "model": "gpt-6.2-sol",
-        "payload": {
-          "text": ""
-        },
-        "provenance": "system",
-        "tool_name": null,
         "usage": null
       }
     },
@@ -458,37 +450,11 @@
     },
     {
       "input": "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\",\"output\":\"\"}}",
-      "output": {
-        "confirmations": [],
-        "context_window": null,
-        "effects": [],
-        "indexed": "",
-        "is_compaction_boundary": false,
-        "model": null,
-        "payload": {
-          "text": ""
-        },
-        "provenance": "tool_result",
-        "tool_name": null,
-        "usage": null
-      }
+      "output": null
     },
     {
       "input": "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\"}}",
-      "output": {
-        "confirmations": [],
-        "context_window": null,
-        "effects": [],
-        "indexed": "",
-        "is_compaction_boundary": false,
-        "model": null,
-        "payload": {
-          "text": ""
-        },
-        "provenance": "tool_result",
-        "tool_name": null,
-        "usage": null
-      }
+      "output": null
     },
     {
       "input": "{\"type\":\"response_item\",\"payload\":{\"type\":\"reasoning\",\"summary\":[]}}",
@@ -496,26 +462,22 @@
     },
     {
       "input": "{\"type\":\"response_item\",\"payload\":{}}",
-      "output": null
+      "output": {
+        "unrecognized": "response_item"
+      }
     },
     {
       "input": "{\"type\":\"response_item\"}",
-      "output": null
+      "output": {
+        "unrecognized": "response_item"
+      }
     },
     {
       "input": "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"model_context_window\":200000,\"last_token_usage\":{\"input_tokens\":1000,\"cached_input_tokens\":400,\"output_tokens\":30},\"total_token_usage\":{\"input_tokens\":1000,\"cached_input_tokens\":400,\"output_tokens\":30}}}}",
       "output": {
         "confirmations": [],
         "context_window": 200000,
-        "effects": [],
-        "indexed": "",
-        "is_compaction_boundary": false,
         "model": null,
-        "payload": {
-          "text": ""
-        },
-        "provenance": "system",
-        "tool_name": null,
         "usage": {
           "reply": "{\"cached_input_tokens\":400,\"input_tokens\":1000,\"output_tokens\":30}",
           "tokens": {
@@ -533,15 +495,7 @@
       "output": {
         "confirmations": [],
         "context_window": 200000,
-        "effects": [],
-        "indexed": "",
-        "is_compaction_boundary": false,
         "model": null,
-        "payload": {
-          "text": ""
-        },
-        "provenance": "system",
-        "tool_name": null,
         "usage": {
           "reply": "{\"cached_input_tokens\":400,\"input_tokens\":1000,\"output_tokens\":30}",
           "tokens": {
@@ -559,15 +513,7 @@
       "output": {
         "confirmations": [],
         "context_window": null,
-        "effects": [],
-        "indexed": "",
-        "is_compaction_boundary": false,
         "model": null,
-        "payload": {
-          "text": ""
-        },
-        "provenance": "system",
-        "tool_name": null,
         "usage": {
           "reply": "{\"cached_input_tokens\":1300,\"input_tokens\":3000,\"output_tokens\":90}",
           "tokens": {
@@ -585,15 +531,7 @@
       "output": {
         "confirmations": [],
         "context_window": null,
-        "effects": [],
-        "indexed": "",
-        "is_compaction_boundary": false,
         "model": null,
-        "payload": {
-          "text": ""
-        },
-        "provenance": "system",
-        "tool_name": null,
         "usage": {
           "reply": "{}",
           "tokens": {
@@ -611,15 +549,7 @@
       "output": {
         "confirmations": [],
         "context_window": 258400,
-        "effects": [],
-        "indexed": "",
-        "is_compaction_boundary": false,
         "model": null,
-        "payload": {
-          "text": ""
-        },
-        "provenance": "system",
-        "tool_name": null,
         "usage": null
       }
     },
@@ -645,11 +575,15 @@
     },
     {
       "input": "{\"type\":\"event_msg\",\"payload\":{}}",
-      "output": null
+      "output": {
+        "unrecognized": "event_msg"
+      }
     },
     {
       "input": "{\"type\":\"event_msg\"}",
-      "output": null
+      "output": {
+        "unrecognized": "event_msg"
+      }
     },
     {
       "input": "{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"item\":{\"type\":\"FileChange\",\"status\":\"completed\",\"changes\":{\"/repo/new.rs\":{\"type\":\"add\"},\"/repo/old.rs\":{\"type\":\"update\"},\"/repo/from.rs\":{\"type\":\"update\",\"move_path\":\"/repo/to.rs\"},\"/repo/gone.rs\":{\"type\":\"delete\"},\"/repo/ghp_fakefakefakefake\":{\"type\":\"add\"}}}}}",
@@ -1281,15 +1215,21 @@
     },
     {
       "input": "{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"item\":{\"type\":\"WebSearch\"}}}",
-      "output": null
+      "output": {
+        "unrecognized": "event_msg.item_completed.WebSearch"
+      }
     },
     {
       "input": "{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"item\":{}}}",
-      "output": null
+      "output": {
+        "unrecognized": "event_msg.item_completed"
+      }
     },
     {
       "input": "{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\"}}",
-      "output": null
+      "output": {
+        "unrecognized": "event_msg.item_completed"
+      }
     },
     {
       "input": "{\"type\":\"compacted\",\"payload\":{\"message\":\"a summary\"}}",
@@ -1365,7 +1305,31 @@
     },
     {
       "input": "{\"payload\":{}}",
+      "output": {
+        "unrecognized": ""
+      }
+    },
+    {
+      "input": "{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"item\":{\"type\":\"Reasoning\"}}}",
       "output": null
+    },
+    {
+      "input": "{\"type\":\"event_msg\",\"payload\":{\"type\":\"new_event\"}}",
+      "output": {
+        "unrecognized": "event_msg.new_event"
+      }
+    },
+    {
+      "input": "{\"type\":\"response_item\",\"payload\":{\"type\":\"new_item\"}}",
+      "output": {
+        "unrecognized": "response_item.new_item"
+      }
+    },
+    {
+      "input": "{\"type\":\"new_row\"}",
+      "output": {
+        "unrecognized": "new_row"
+      }
     },
     {
       "input": "{\"timestamp\":\"2026-12-16T01:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"01a2821e-0000-7000-8000-000000000001\",\"cwd\":\"/repo\"}}",
@@ -1444,15 +1408,7 @@
       "output": {
         "confirmations": [],
         "context_window": 200000,
-        "effects": [],
-        "indexed": "",
-        "is_compaction_boundary": false,
         "model": null,
-        "payload": {
-          "text": ""
-        },
-        "provenance": "system",
-        "tool_name": null,
         "usage": {
           "reply": "{\"cached_input_tokens\":30000,\"input_tokens\":42000,\"output_tokens\":450}",
           "tokens": {
@@ -1635,11 +1591,15 @@
     },
     {
       "input": "[1]",
-      "output": null
+      "output": {
+        "error": "invalid JSONL record: invalid type: sequence, expected a map at line 1 column 0"
+      }
     },
     {
       "input": "null",
-      "output": null
+      "output": {
+        "error": "invalid JSONL record: invalid type: null, expected a map at line 1 column 4"
+      }
     },
     {
       "input": "{\"payload\":{\"item\":{\"command\":[\"/bin/zsh\",\"-lc\",\"cat > src/a.rs <<'EOF'\\nfn a() {}\\nEOF\"],\"cwd\":\"file:///home/me/repo\",\"status\":\"completed\",\"type\":\"CommandExecution\"},\"type\":\"item_completed\"},\"type\":\"event_msg\"}",

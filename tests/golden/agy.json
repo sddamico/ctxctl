@@ -108,20 +108,7 @@
     },
     {
       "input": "{\"step_index\":6,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\"}",
-      "output": {
-        "confirmations": [],
-        "context_window": null,
-        "effects": [],
-        "indexed": "",
-        "is_compaction_boundary": false,
-        "model": null,
-        "payload": {
-          "text": ""
-        },
-        "provenance": "human",
-        "tool_name": null,
-        "usage": null
-      }
+      "output": null
     },
     {
       "input": "{\"type\":\"USER_INPUT\",\"content\":\"no source\"}",
@@ -272,20 +259,7 @@
     },
     {
       "input": "{\"step_index\":12,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\"}",
-      "output": {
-        "confirmations": [],
-        "context_window": null,
-        "effects": [],
-        "indexed": "",
-        "is_compaction_boundary": false,
-        "model": null,
-        "payload": {
-          "text": ""
-        },
-        "provenance": "assistant",
-        "tool_name": null,
-        "usage": null
-      }
+      "output": null
     },
     {
       "input": "{\"step_index\":13,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"read_file\",\"args\":{\"Path\":\"/repo/a.rs\"}},{\"name\":\"view_file\",\"args\":{\"AbsolutePath\":\"/repo/ghp_fakefakefakefake\"}}],\"content\":\"reading\"}",
@@ -353,15 +327,7 @@
           ]
         ],
         "context_window": null,
-        "effects": [],
-        "indexed": "",
-        "is_compaction_boundary": false,
         "model": null,
-        "payload": {
-          "text": ""
-        },
-        "provenance": "tool_result",
-        "tool_name": null,
         "usage": null
       }
     },
@@ -517,15 +483,7 @@
           ]
         ],
         "context_window": null,
-        "effects": [],
-        "indexed": "",
-        "is_compaction_boundary": false,
         "model": null,
-        "payload": {
-          "text": ""
-        },
-        "provenance": "tool_result",
-        "tool_name": null,
         "usage": null
       }
     },
@@ -539,15 +497,7 @@
           ]
         ],
         "context_window": null,
-        "effects": [],
-        "indexed": "",
-        "is_compaction_boundary": false,
         "model": null,
-        "payload": {
-          "text": ""
-        },
-        "provenance": "tool_result",
-        "tool_name": null,
         "usage": null
       }
     },
@@ -603,15 +553,7 @@
           ]
         ],
         "context_window": null,
-        "effects": [],
-        "indexed": "",
-        "is_compaction_boundary": false,
         "model": null,
-        "payload": {
-          "text": ""
-        },
-        "provenance": "tool_result",
-        "tool_name": null,
         "usage": null
       }
     },
@@ -708,7 +650,12 @@
     {
       "input": "{\"step_index\":28,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"RUNNING\",\"content\":\"in the background\"}",
       "output": {
-        "confirmations": [],
+        "confirmations": [
+          [
+            "28",
+            null
+          ]
+        ],
         "context_window": null,
         "effects": [],
         "indexed": "in the background",
@@ -759,7 +706,12 @@
     {
       "input": "{\"step_index\":30,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"PAUSED\",\"content\":\"later status\"}",
       "output": {
-        "confirmations": [],
+        "confirmations": [
+          [
+            "30",
+            null
+          ]
+        ],
         "context_window": null,
         "effects": [],
         "indexed": "later status",
@@ -802,7 +754,12 @@
     {
       "input": "{\"step_index\":32,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"content\":\"no status\"}",
       "output": {
-        "confirmations": [],
+        "confirmations": [
+          [
+            "32",
+            null
+          ]
+        ],
         "context_window": null,
         "effects": [],
         "indexed": "no status",
@@ -892,20 +849,7 @@
     },
     {
       "input": "{\"step_index\":36,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[]}",
-      "output": {
-        "confirmations": [],
-        "context_window": null,
-        "effects": [],
-        "indexed": "",
-        "is_compaction_boundary": false,
-        "model": null,
-        "payload": {
-          "text": ""
-        },
-        "provenance": "assistant",
-        "tool_name": null,
-        "usage": null
-      }
+      "output": null
     },
     {
       "input": "{\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"read_file\",\"args\":{\"Path\":\"/repo/no-step.rs\"}}]}",
@@ -1073,11 +1017,15 @@
     },
     {
       "input": "{\"step_index\":45,\"source\":\"SYSTEM\",\"type\":\"EPHEMERAL_MESSAGE\",\"content\":\"unknown\"}",
-      "output": null
+      "output": {
+        "unrecognized": "EPHEMERAL_MESSAGE"
+      }
     },
     {
       "input": "{\"content\":\"no type\"}",
-      "output": null
+      "output": {
+        "unrecognized": ""
+      }
     },
     {
       "input": "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"2026-12-16T01:00:00Z\",\"content\":\"Inspect src/main.rs for panic paths\"}",
@@ -1208,11 +1156,15 @@
     },
     {
       "input": "[1]",
-      "output": null
+      "output": {
+        "error": "invalid JSONL record: invalid type: sequence, expected a map at line 1 column 0"
+      }
     },
     {
       "input": "null",
-      "output": null
+      "output": {
+        "error": "invalid JSONL record: invalid type: null, expected a map at line 1 column 4"
+      }
     },
     {
       "input": "{\"step_index\":4,\"tool_calls\":[{\"args\":{\"CommandLine\":\"cd /home/me/repo; cat > src/a.rs <<'EOF'\\nfn a() {}\\nEOF\"},\"name\":\"run_command\"}],\"type\":\"PLANNER_RESPONSE\"}",

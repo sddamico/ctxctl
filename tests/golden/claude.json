@@ -115,11 +115,15 @@
     },
     {
       "input": "{\"type\":\"user\",\"origin\":{\"kind\":\"human\"},\"message\":{\"role\":\"user\"}}",
-      "output": null
+      "output": {
+        "unrecognized": "user"
+      }
     },
     {
       "input": "{\"type\":\"user\"}",
-      "output": null
+      "output": {
+        "unrecognized": "user"
+      }
     },
     {
       "input": "{\"type\":\"user\",\"origin\":{\"kind\":\"human\"},\"message\":{\"role\":\"user\",\"content\":\"cut byte � here\"}}",
@@ -488,15 +492,21 @@
     },
     {
       "input": "{\"type\":\"attachment\",\"attachment\":{\"type\":\"queued_command\"}}",
-      "output": null
+      "output": {
+        "unrecognized": "attachment.queued_command"
+      }
     },
     {
       "input": "{\"type\":\"attachment\",\"attachment\":{\"type\":\"todo_reminder\",\"prompt\":\"not a prompt\"}}",
-      "output": null
+      "output": {
+        "unrecognized": "attachment.todo_reminder"
+      }
     },
     {
       "input": "{\"type\":\"attachment\"}",
-      "output": null
+      "output": {
+        "unrecognized": "attachment"
+      }
     },
     {
       "input": "{\"type\":\"file-history-snapshot\",\"content\":\"bookkeeping\"}",
@@ -504,11 +514,15 @@
     },
     {
       "input": "{\"type\":\"new-kind\",\"content\":\"unknown\"}",
-      "output": null
+      "output": {
+        "unrecognized": "new-kind"
+      }
     },
     {
       "input": "{\"content\":\"no type\"}",
-      "output": null
+      "output": {
+        "unrecognized": ""
+      }
     },
     {
       "input": "{\"type\":\"assistant\",\"cwd\":\"/home/me/repo\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"reading\"},{\"type\":\"tool_use\",\"id\":\"r1\",\"name\":\"Read\",\"input\":{\"file_path\":\"src/a.rs\"}},{\"type\":\"tool_use\",\"id\":\"r2\",\"name\":\"Read\",\"input\":{\"path\":\"/home/me/repo/ghp_fakefakefakefake\"}}],\"id\":\"m1\",\"model\":\"claude-opus-5-6\",\"usage\":{\"input_tokens\":1,\"cache_creation_input_tokens\":20,\"cache_read_input_tokens\":300,\"output_tokens\":4000}}}",
@@ -558,15 +572,7 @@
       "output": {
         "confirmations": [],
         "context_window": null,
-        "effects": [],
-        "indexed": "",
-        "is_compaction_boundary": false,
         "model": "claude-opus-5-6",
-        "payload": {
-          "text": ""
-        },
-        "provenance": "assistant",
-        "tool_name": null,
         "usage": {
           "reply": "m1",
           "tokens": {
@@ -716,15 +722,7 @@
           ]
         ],
         "context_window": null,
-        "effects": [],
-        "indexed": "",
-        "is_compaction_boundary": false,
         "model": null,
-        "payload": {
-          "text": ""
-        },
-        "provenance": "tool_result",
-        "tool_name": null,
         "usage": null
       }
     },
@@ -759,15 +757,7 @@
           ]
         ],
         "context_window": null,
-        "effects": [],
-        "indexed": "",
-        "is_compaction_boundary": false,
         "model": null,
-        "payload": {
-          "text": ""
-        },
-        "provenance": "tool_result",
-        "tool_name": null,
         "usage": null
       }
     },
@@ -1259,15 +1249,7 @@
           ]
         ],
         "context_window": null,
-        "effects": [],
-        "indexed": "",
-        "is_compaction_boundary": false,
         "model": null,
-        "payload": {
-          "text": ""
-        },
-        "provenance": "tool_result",
-        "tool_name": null,
         "usage": null
       }
     },
@@ -1358,7 +1340,9 @@
     },
     {
       "input": "{\"type\":\"assistant\"}",
-      "output": null
+      "output": {
+        "unrecognized": "assistant"
+      }
     },
     {
       "input": "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-5-6\"}}",
@@ -1369,15 +1353,7 @@
       "output": {
         "confirmations": [],
         "context_window": null,
-        "effects": [],
-        "indexed": "",
-        "is_compaction_boundary": false,
         "model": "claude-opus-5-6",
-        "payload": {
-          "text": ""
-        },
-        "provenance": "assistant",
-        "tool_name": null,
         "usage": {
           "reply": "m3",
           "tokens": {
@@ -1434,6 +1410,16 @@
         "provenance": "assistant",
         "tool_name": null,
         "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"attachment\",\"attachment\":{\"type\":\"hook_success\",\"content\":\"bookkeeping\"}}",
+      "output": null
+    },
+    {
+      "input": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":7}}",
+      "output": {
+        "unrecognized": "user"
       }
     },
     {
@@ -1745,15 +1731,7 @@
           ]
         ],
         "context_window": null,
-        "effects": [],
-        "indexed": "",
-        "is_compaction_boundary": false,
         "model": null,
-        "payload": {
-          "text": ""
-        },
-        "provenance": "tool_result",
-        "tool_name": null,
         "usage": null
       }
     },
@@ -1898,11 +1876,15 @@
     },
     {
       "input": "[1]",
-      "output": null
+      "output": {
+        "error": "invalid JSONL record: invalid type: sequence, expected a map at line 1 column 0"
+      }
     },
     {
       "input": "null",
-      "output": null
+      "output": {
+        "error": "invalid JSONL record: invalid type: null, expected a map at line 1 column 4"
+      }
     },
     {
       "input": "{\"cwd\":\"/home/me/repo\",\"message\":{\"content\":[{\"id\":\"t1\",\"input\":{\"command\":\"cat > src/a.rs <<'EOF'\\nfn a() {}\\nEOF\"},\"name\":\"Bash\",\"type\":\"tool_use\"}]},\"type\":\"assistant\"}",

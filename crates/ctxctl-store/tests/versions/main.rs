@@ -18,7 +18,7 @@ use std::{env, fs};
 
 use ctxctl_domain::{Clock, Harness, REDACTOR_VERSION, Redactor, SessionKey};
 use ctxctl_store::{ArchiveStore, SCHEMA_VERSION};
-use ctxctl_transcript::{EventPayload, ParsedEvent, parse_line, parser_version};
+use ctxctl_transcript::{EventPayload, ParseOutcome, ToolOutcome, parse_line, parser_version};
 use rusqlite::Connection;
 use rusqlite::types::ValueRef;
 use serde::de::DeserializeOwned;
@@ -109,28 +109,45 @@ fn redactor() -> (String, u32) {
 }
 
 /// What an archive takes from a row. It names each field, so that moving one to another type changes nothing here.
-fn describe(event: ParsedEvent) -> Value {
-    let payload = match event.payload {
-        EventPayload::Text { text } => json!({ "text": text }),
-        EventPayload::Image { media_type } => json!({ "image": media_type }),
-        EventPayload::Truncated {
-            preview,
-            original_bytes,
-        } => json!({ "truncated": preview, "original_bytes": original_bytes }),
+fn describe(outcome: ParseOutcome) -> Value {
+    let (event, facts) = match outcome {
+        ParseOutcome::Event(event, facts) => (Some(event), facts),
+        ParseOutcome::Facts(facts) => (None, facts),
+        ParseOutcome::Bookkeeping => return Value::Null,
+        ParseOutcome::Unrecognized { kind } => return json!({ "unrecognized": kind }),
     };
-    let confirmations = event.confirmations.iter().map(|c| json!([c.call_id, c.is_error]));
-    json!({
-        "provenance": event.provenance.as_str(),
-        "payload": payload,
-        "indexed": event.text_for_index,
-        "tool_name": event.tool_name,
-        "effects": event.tool_effects,
-        "confirmations": confirmations.collect::<Vec<_>>(),
-        "is_compaction_boundary": event.is_compaction_boundary,
-        "model": event.model,
-        "usage": event.usage.map(|reply| json!({ "reply": reply.reply_id, "tokens": reply.usage })),
-        "context_window": event.context_window,
-    })
+    // Whether each call failed, and `null` when the row doesn't say.
+    let confirmations = facts.confirmations.iter().map(|call| {
+        let failed = match call.outcome {
+            ToolOutcome::Succeeded => Some(false),
+            ToolOutcome::Failed => Some(true),
+            ToolOutcome::Unknown => None,
+        };
+        json!([call.call_id, failed])
+    });
+    let mut taken = Map::new();
+    taken.insert("confirmations".into(), confirmations.collect());
+    taken.insert("model".into(), json!(facts.model));
+    let usage = facts.usage;
+    let usage = usage.map(|reply| json!({ "reply": reply.reply_id, "tokens": reply.usage }));
+    taken.insert("usage".into(), json!(usage));
+    taken.insert("context_window".into(), json!(facts.context_window));
+    if let Some(event) = event {
+        let payload = match event.payload {
+            EventPayload::Text => json!({ "text": event.text }),
+            EventPayload::Image { media_type } => json!({ "image": media_type }),
+            EventPayload::Truncated { original_bytes } => {
+                json!({ "truncated": event.text, "original_bytes": original_bytes })
+            }
+        };
+        taken.insert("payload".into(), payload);
+        taken.insert("provenance".into(), json!(event.provenance.as_str()));
+        taken.insert("indexed".into(), json!(event.text));
+        taken.insert("tool_name".into(), json!(event.tool_name));
+        taken.insert("effects".into(), json!(event.tool_effects));
+        taken.insert("is_compaction_boundary".into(), json!(event.is_compaction_boundary));
+    }
+    taken.into()
 }
 
 /// The harness's transcripts in `tests/fixtures/transcripts/`, whose names start with its own.
@@ -184,7 +201,7 @@ fn a_parser_reads_a_row_the_same_way_until_its_version_goes_up() {
             Versions::from([parser(harness)]),
             rows.chain(commands).collect(),
             |row: &String| match parse_line(harness, row) {
-                Ok(event) => event.map_or(Value::Null, describe),
+                Ok(outcome) => describe(outcome),
                 Err(e) => json!({ "error": e.to_string() }),
             },
         );

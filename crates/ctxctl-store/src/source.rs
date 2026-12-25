@@ -7,7 +7,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use ctxctl_domain::{EventSeq, Harness, ReadError, RedactedName, RedactedText, Redactor, UnreadableCause};
-use ctxctl_transcript::{EventPayload, ParsedEvent, parse_line};
+use ctxctl_transcript::{EventPayload, ParseOutcome, ParsedEvent, parse_line};
 
 use crate::{SessionRecord, StoreError};
 
@@ -28,16 +28,16 @@ pub(crate) fn read_redacted_event(
     let unreadable = |cause| ReadError::Unreadable { seq, cause };
     let file = File::open(&session.transcript_path).ok();
     let file = file.ok_or(unreadable(UnreadableCause::TranscriptUnavailable))?;
-    let parsed = parse_line_at(file, source_offset, source_len, session.harness)
+    let event = parse_event_at(file, source_offset, source_len, session.harness)
         .ok_or(unreadable(UnreadableCause::TranscriptChanged))?;
-    let kind = match parsed.payload {
-        EventPayload::Text { .. } => EventKind::Text,
+    let kind = match event.payload {
+        EventPayload::Text => EventKind::Text,
         EventPayload::Image { media_type } => EventKind::Image {
             media_type: redact_name(media_type),
         },
-        EventPayload::Truncated { original_bytes, .. } => EventKind::Truncated { original_bytes },
+        EventPayload::Truncated { original_bytes } => EventKind::Truncated { original_bytes },
     };
-    Ok((Redactor.redact(&parsed.text_for_index), kind))
+    Ok((Redactor.redact(&event.text), kind))
 }
 
 /// The archive stores a tool's and a model's name as the transcript gives it.
@@ -45,14 +45,17 @@ pub(crate) fn redact_name(name: Option<String>) -> Option<RedactedName> {
     name.map(|name| Redactor.redact_name(&name))
 }
 
-fn parse_line_at(mut file: File, offset: u64, len: u64, harness: Harness) -> Option<ParsedEvent> {
+fn parse_event_at(mut file: File, offset: u64, len: u64, harness: Harness) -> Option<ParsedEvent> {
     file.seek(SeekFrom::Start(offset)).ok()?;
     let mut line = String::new();
     file.take(len).read_to_string(&mut line).ok()?;
     if line.len() as u64 != len {
         return None;
     }
-    parse_line(harness, &line).ok()?
+    match parse_line(harness, &line) {
+        Ok(ParseOutcome::Event(event, _)) => Some(event),
+        Ok(ParseOutcome::Facts(_) | ParseOutcome::Bookkeeping | ParseOutcome::Unrecognized { .. }) | Err(_) => None,
+    }
 }
 
 pub(crate) fn hash_prefix_before_offset(path: &Path, offset: u64) -> Result<String, StoreError> {

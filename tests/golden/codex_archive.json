@@ -86,7 +86,11 @@
         "{\"type\":\"compacted\",\"payload\":{}}\n",
         "{\"type\":\"compacted\"}\n",
         "{\"type\":\"world_state\",\"payload\":{}}\n",
-        "{\"payload\":{}}\n"
+        "{\"payload\":{}}\n",
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"item\":{\"type\":\"Reasoning\"}}}\n",
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"new_event\"}}\n",
+        "{\"type\":\"response_item\",\"payload\":{\"type\":\"new_item\"}}\n",
+        "{\"type\":\"new_row\"}\n"
       ],
       "output": {
         "events": [
@@ -838,14 +842,14 @@
         ],
         "session": [
           {
-            "byte_offset": 11028,
+            "byte_offset": 11239,
             "compaction_gen": 4,
             "context_window": 258400,
             "id": 1,
             "ingest_state": "synced",
             "last_seq": 45,
             "model": "gpt-6.2-sol",
-            "pre_offset_hash": "ff26b32bfcd7aaf4",
+            "pre_offset_hash": "2cfc00107eb130b2",
             "usage_json": {
               "cumulative": {
                 "cache_read_tokens": 1300,

@@ -1,109 +1,146 @@
 use std::path::Path;
 
 use ctxctl_domain::{EffectStatus, METER_PREFIX, Provenance, ReplyUsage, ToolEffect, UsageSnapshot};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::shell::command_effects;
-use crate::{EventPayload, ParseError, ParsedEvent, ToolConfirmation};
+use crate::{EventPayload, Facts, ParseOutcome, ParsedEvent, ToolConfirmation, ToolOutcome, type_of};
 
 /// Model name on the rows Claude Code writes for tools that ran inside its `REPL`. No model replied,
 /// and their usage is all zeros.
 const SYNTHETIC_MODEL: &str = "<synthetic>";
 
-const SKIPPED_TYPES: &[&str] = &[
-    "data-flow-records",
-    "api-request-blob",
+/// Types of row that are left out. One that is in neither of these lists is `Unrecognized`.
+const BOOKKEEPING: &[&str] = &[
+    "agent-name",
+    "ai-title",
     "api-request",
-    "queue-operation",
-    "last-prompt",
-    "session-owner",
+    "api-request-blob",
+    "api-request-route",
+    "api-request-shape",
     "atis-latch",
     "bridge-session",
-    "mode",
+    "call-started",
+    "continued-in",
+    "cost-state",
     "custom-title",
-    "agent-name",
-    "permission-mode",
-    "repl-mode",
-    "progress",
+    "data-flow-incomplete",
+    "data-flow-records",
+    "declined-call",
+    "derived-from",
+    "file-history-delta",
     "file-history-snapshot",
+    "fork-context-ref",
+    "last-prompt",
+    "mode",
+    "permission-mode",
+    "pr-link",
+    "progress",
+    "queue-operation",
+    "relocated",
+    "repl-mode",
+    "session-owner",
+    "tools-used",
 ];
 
-pub fn parse_claude_line(line: &str) -> Result<Option<ParsedEvent>, ParseError> {
-    let v: Value = serde_json::from_str(line)?;
-    let Some(obj) = v.as_object() else {
-        return Ok(None);
-    };
-    let kind = obj.get("type").and_then(Value::as_str).unwrap_or("");
-    if SKIPPED_TYPES.contains(&kind) {
-        return Ok(None);
-    }
+const BOOKKEEPING_ATTACHMENTS: &[&str] = &[
+    "agent_listing_delta",
+    "auto_mode",
+    "auto_mode_exit",
+    "command_permissions",
+    "compact_file_reference",
+    "credential_org",
+    "critical_system_reminder",
+    "date",
+    "date_change",
+    "deferred_tools_delta",
+    "deferred_tools_record",
+    "diagnostics",
+    "edited_text_file",
+    "environment",
+    "file",
+    "hook_additional_context",
+    "hook_cancelled",
+    "hook_non_blocking_error",
+    "hook_success",
+    "hook_system_message",
+    "inlined_image_paths",
+    "instructions",
+    "invoked_skills",
+    "mcp_instructions_delta",
+    "model",
+    "nested_memory",
+    "output_style",
+    "output_style_instructions",
+    "peer_mention",
+    "plan_file_reference",
+    "plan_mode",
+    "plan_mode_exit",
+    "plan_mode_reentry",
+    "prompt_snapshot",
+    "read_truncation_notice",
+    "remote_session_change",
+    "repl_mcp_needs_auth",
+    "repl_mcp_servers",
+    "session_context",
+    "session_cron_carry",
+    "silent_turn_reminder",
+    "skill_listing",
+    "skill_mention",
+    "task_reminder",
+    "task_status",
+    "team_context",
+    "thinking_drop",
+    "total_tokens_reminder",
+];
 
-    match kind {
-        "system" => parse_system(obj),
-        "user" => parse_message(obj, obj.get("message").and_then(|m| m.get("content"))),
-        "attachment" => parse_attachment(obj),
-        "assistant" => parse_assistant(obj),
-        _ => Ok(None),
-    }
+pub(crate) fn parse_row(row: &Map<String, Value>) -> ParseOutcome {
+    let kind = type_of(row);
+    let parsed = match kind {
+        "system" => Some(parse_system(row)),
+        "user" => parse_message(row, row.get("message").and_then(|m| m.get("content"))),
+        "attachment" => return parse_attachment(row),
+        "assistant" => parse_assistant(row),
+        kind if BOOKKEEPING.contains(&kind) => Some(ParseOutcome::Bookkeeping),
+        _ => None,
+    };
+    parsed.unwrap_or_else(|| ParseOutcome::unrecognized(&[kind]))
 }
 
-fn parse_system(obj: &serde_json::Map<String, Value>) -> Result<Option<ParsedEvent>, ParseError> {
-    let subtype = obj.get("subtype").and_then(Value::as_str).unwrap_or("");
-    let content = obj.get("content").and_then(Value::as_str).unwrap_or("").to_string();
-    if subtype == "compact_boundary" || subtype == "microcompact_boundary" {
-        return Ok(Some(ParsedEvent {
-            provenance: Provenance::CompactSummary,
-            payload: EventPayload::Text { text: content.clone() },
-            text_for_index: content,
-            tool_name: None,
-            tool_call_ids: Vec::new(),
-            tool_effects: Vec::new(),
-            confirmations: Vec::new(),
-            is_compaction_boundary: true,
-            model: None,
-            usage: None,
-            context_window: None,
-        }));
-    }
-    if content.is_empty() {
-        return Ok(None);
-    }
-    let provenance = if content.starts_with(METER_PREFIX) {
+fn parse_system(row: &Map<String, Value>) -> ParseOutcome {
+    let subtype = row.get("subtype").and_then(Value::as_str);
+    let content = row.get("content").and_then(Value::as_str).unwrap_or("").to_string();
+    let is_compaction_boundary = matches!(subtype, Some("compact_boundary" | "microcompact_boundary"));
+    let provenance = if is_compaction_boundary {
+        Provenance::CompactSummary
+    } else if content.starts_with(METER_PREFIX) {
         Provenance::HookInjected
     } else {
         Provenance::System
     };
-    Ok(Some(ParsedEvent {
-        provenance,
-        payload: EventPayload::Text { text: content.clone() },
-        text_for_index: content,
-        tool_name: None,
-        tool_call_ids: Vec::new(),
-        tool_effects: Vec::new(),
-        confirmations: Vec::new(),
-        is_compaction_boundary: false,
-        model: None,
-        usage: None,
-        context_window: None,
-    }))
+    let event = ParsedEvent {
+        is_compaction_boundary,
+        ..ParsedEvent::new(provenance, content)
+    };
+    ParseOutcome::new(event, Facts::default())
 }
 
 /// A prompt sent while the model works is recorded only as a `queued_command` attachment. One that
 /// waits for the turn to end gets a `user` row and no attachment, so neither is archived twice.
-fn parse_attachment(obj: &serde_json::Map<String, Value>) -> Result<Option<ParsedEvent>, ParseError> {
-    match obj.get("attachment").and_then(Value::as_object) {
-        Some(queued) if queued.get("type").and_then(Value::as_str) == Some("queued_command") => {
-            parse_message(queued, queued.get("prompt"))
-        }
-        _ => Ok(None),
-    }
+fn parse_attachment(row: &Map<String, Value>) -> ParseOutcome {
+    let attachment = row.get("attachment").and_then(Value::as_object);
+    let kind = attachment.map_or("", type_of);
+    let parsed = match (kind, attachment) {
+        ("queued_command", Some(queued)) => parse_message(queued, queued.get("prompt")),
+        (kind, _) if BOOKKEEPING_ATTACHMENTS.contains(&kind) => Some(ParseOutcome::Bookkeeping),
+        _ => None,
+    };
+    parsed.unwrap_or_else(|| ParseOutcome::unrecognized(&["attachment", kind]))
 }
 
-/// Parses `content` under the sender that `envelope`, the object holding it, names.
-fn parse_message(
-    envelope: &serde_json::Map<String, Value>,
-    content: Option<&Value>,
-) -> Result<Option<ParsedEvent>, ParseError> {
+/// Parses `content` under the sender that `envelope`, the object holding it, names. `None` when there is
+/// no content that a message can have.
+fn parse_message(envelope: &Map<String, Value>, content: Option<&Value>) -> Option<ParseOutcome> {
     let is_compact_summary = envelope
         .get("isCompactSummary")
         .and_then(Value::as_bool)
@@ -137,7 +174,11 @@ fn parse_message(
                             let is_error = block.get("is_error").and_then(Value::as_bool).unwrap_or(false);
                             confirmations.push(ToolConfirmation {
                                 call_id: id.to_string(),
-                                is_error,
+                                outcome: if is_error {
+                                    ToolOutcome::Failed
+                                } else {
+                                    ToolOutcome::Succeeded
+                                },
                             });
                         }
                         match block.get("content") {
@@ -175,7 +216,7 @@ fn parse_message(
                 }
             }
         }
-        _ => return Ok(None),
+        _ => return None,
     }
 
     let joined = texts.join("\n");
@@ -198,46 +239,33 @@ fn parse_message(
         }
     };
 
-    let payload = if joined.is_empty() {
-        if let Some(media_type) = saw_image {
-            EventPayload::Image { media_type }
-        } else if !confirmations.is_empty() {
-            // Claude Code emits empty-string tool_result bodies on silent Write/Edit success;
-            // keep the parsed event so the store correlates confirmations back to Attempted effects.
-            EventPayload::Text { text: String::new() }
-        } else {
-            return Ok(None);
-        }
-    } else {
-        EventPayload::Text { text: joined.clone() }
+    let payload = match saw_image {
+        Some(media_type) if joined.is_empty() => EventPayload::Image { media_type },
+        _ => EventPayload::Text,
     };
-
-    Ok(Some(ParsedEvent {
-        provenance,
+    let event = ParsedEvent {
         payload,
-        text_for_index: joined,
         tool_name,
-        tool_call_ids: Vec::new(),
-        tool_effects: Vec::new(),
+        ..ParsedEvent::new(provenance, joined)
+    };
+    // Claude Code leaves the result of a `Write` or `Edit` empty when it succeeds. It still confirms the call.
+    let facts = Facts {
         confirmations,
-        is_compaction_boundary: false,
-        model: None,
-        usage: None,
-        context_window: None,
-    }))
+        ..Facts::default()
+    };
+    Some(ParseOutcome::new(event, facts))
 }
 
-fn parse_assistant(obj: &serde_json::Map<String, Value>) -> Result<Option<ParsedEvent>, ParseError> {
-    let Some(msg) = obj.get("message").and_then(Value::as_object) else {
-        return Ok(None);
-    };
+/// `None` for a row without a message.
+fn parse_assistant(row: &Map<String, Value>) -> Option<ParseOutcome> {
+    let msg = row.get("message")?.as_object()?;
     let model = msg
         .get("model")
         .and_then(Value::as_str)
         .filter(|m| *m != SYNTHETIC_MODEL)
         .map(str::to_string);
     // Each content block gets its own row, and every one repeats the message's ID and usage.
-    let reply_id = msg.get("id").or_else(|| obj.get("uuid")).and_then(Value::as_str);
+    let reply_id = msg.get("id").or_else(|| row.get("uuid")).and_then(Value::as_str);
     let usage = msg
         .get("usage")
         .and_then(Value::as_object)
@@ -256,9 +284,8 @@ fn parse_assistant(obj: &serde_json::Map<String, Value>) -> Result<Option<Parsed
             }
         });
 
-    let cwd = obj.get("cwd").and_then(Value::as_str).map(Path::new);
+    let cwd = row.get("cwd").and_then(Value::as_str).map(Path::new);
     let mut texts = Vec::new();
-    let mut tool_call_ids = Vec::new();
     let mut tool_effects = Vec::new();
     let mut first_tool_name = None;
 
@@ -276,9 +303,6 @@ fn parse_assistant(obj: &serde_json::Map<String, Value>) -> Result<Option<Parsed
                     if first_tool_name.is_none() && !name.is_empty() {
                         first_tool_name = Some(name.to_string());
                     }
-                    if let Some(id) = block.get("id").and_then(Value::as_str) {
-                        tool_call_ids.push(id.to_string());
-                    }
                     let input = block.get("input");
                     let call_id = block.get("id").and_then(Value::as_str).map(str::to_string);
                     let effects = extract_claude_tool_effects(name, input, cwd);
@@ -294,24 +318,21 @@ fn parse_assistant(obj: &serde_json::Map<String, Value>) -> Result<Option<Parsed
         texts.push(s.clone());
     }
 
-    let joined = texts.join("\n");
-    if joined.is_empty() && usage.is_none() && tool_effects.is_empty() {
-        return Ok(None);
+    let text = texts.join("\n");
+    if text.is_empty() && usage.is_none() && tool_effects.is_empty() {
+        return Some(ParseOutcome::Bookkeeping);
     }
-
-    Ok(Some(ParsedEvent {
-        provenance: Provenance::Assistant,
-        payload: EventPayload::Text { text: joined.clone() },
-        text_for_index: joined,
+    let event = ParsedEvent {
         tool_name: first_tool_name,
-        tool_call_ids,
         tool_effects,
-        confirmations: Vec::new(),
-        is_compaction_boundary: false,
+        ..ParsedEvent::new(Provenance::Assistant, text)
+    };
+    let facts = Facts {
         model,
         usage,
-        context_window: None,
-    }))
+        ..Facts::default()
+    };
+    Some(ParseOutcome::new(event, facts))
 }
 
 fn extract_claude_tool_effects(name: &str, input: Option<&Value>, cwd: Option<&Path>) -> Vec<ToolEffect> {
@@ -340,11 +361,14 @@ mod tests {
 
         let events: Vec<ParsedEvent> = include_str!("../../../tests/fixtures/transcripts/claude_prompts.jsonl")
             .lines()
-            .filter_map(|line| parse_claude_line(line).unwrap())
+            .filter_map(|line| match parse_row(&serde_json::from_str(line).unwrap()) {
+                ParseOutcome::Event(event, _) => Some(event),
+                ParseOutcome::Facts(_) | ParseOutcome::Bookkeeping | ParseOutcome::Unrecognized { .. } => None,
+            })
             .collect();
         let archived: Vec<(Provenance, &str)> = events
             .iter()
-            .map(|event| (event.provenance, event.text_for_index.as_str()))
+            .map(|event| (event.provenance, event.text.as_str()))
             .collect();
         assert_eq!(
             archived,

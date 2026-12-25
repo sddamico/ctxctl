@@ -1,10 +1,49 @@
 use std::path::Path;
 
 use ctxctl_domain::{EffectStatus, Provenance, ReplyUsage, ToolEffect, UsageSnapshot};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::shell::command_effects;
-use crate::{EventPayload, ParseError, ParsedEvent};
+use crate::{Facts, ParseOutcome, ParsedEvent, type_of};
+
+/// Types of row that are left out. One that is in none of these lists is `Unrecognized`.
+const BOOKKEEPING: &[&str] = &[
+    "inter_agent_communication_metadata",
+    "session_meta",
+    "token_usage_record",
+    "world_state",
+];
+
+const BOOKKEEPING_EVENTS: &[&str] = &[
+    "agent_message",
+    "agent_reasoning",
+    "context_compacted",
+    "entered_review_mode",
+    "exited_review_mode",
+    "patch_apply_end",
+    "task_complete",
+    "task_started",
+    "thread_goal_updated",
+    "thread_rolled_back",
+    "thread_settings_applied",
+    "turn_aborted",
+    "user_message",
+    "web_search_end",
+];
+
+const BOOKKEEPING_COMPLETED_ITEMS: &[&str] = &[
+    "AgentMessage",
+    "CollabAgentToolCall",
+    "ContextCompaction",
+    "Extension",
+    "ImageView",
+    "McpToolCall",
+    "Reasoning",
+    "SubAgentActivity",
+    "UserMessage",
+];
+
+const BOOKKEEPING_RESPONSE_ITEMS: &[&str] = &["additional_tools", "configuration_update", "reasoning"];
 
 /// The thread ID that ends a rollout's name, `rollout-<timestamp>-<uuid>.jsonl`.
 pub fn codex_thread_id(rollout: &Path) -> Option<String> {
@@ -13,62 +52,49 @@ pub fn codex_thread_id(rollout: &Path) -> Option<String> {
     (uuid.len() == 36 && uuid.chars().all(|c| c.is_ascii_hexdigit() || c == '-')).then_some(uuid)
 }
 
-pub fn parse_codex_line(line: &str) -> Result<Option<ParsedEvent>, ParseError> {
-    let v: Value = serde_json::from_str(line)?;
-    let Some(obj) = v.as_object() else {
-        return Ok(None);
-    };
-    let kind = obj.get("type").and_then(Value::as_str).unwrap_or("");
-    let payload = obj.get("payload").and_then(Value::as_object);
-
-    match kind {
+pub(crate) fn parse_row(row: &Map<String, Value>) -> ParseOutcome {
+    let payload = row.get("payload").and_then(Value::as_object);
+    match type_of(row) {
         "compacted" => {
-            let msg = payload
-                .and_then(|p| p.get("message"))
-                .and_then(Value::as_str)
+            let summary = payload
+                .and_then(|p| p.get("message")?.as_str())
                 // Empty when Codex keeps the summary encrypted.
                 .filter(|m| !m.trim().is_empty())
-                .unwrap_or("Conversation compacted")
-                .to_string();
-            Ok(Some(ParsedEvent {
-                provenance: Provenance::CompactSummary,
-                payload: EventPayload::Text { text: msg.clone() },
-                text_for_index: msg,
-                tool_name: None,
-                tool_call_ids: Vec::new(),
-                tool_effects: Vec::new(),
-                confirmations: Vec::new(),
+                .unwrap_or("Conversation compacted");
+            let event = ParsedEvent {
                 is_compaction_boundary: true,
-                model: None,
-                usage: None,
-                context_window: None,
-            }))
+                ..ParsedEvent::new(Provenance::CompactSummary, summary.to_string())
+            };
+            ParseOutcome::Event(event, Facts::default())
         }
-        "turn_context" => Ok(payload
-            .and_then(|p| p.get("model")?.as_str())
-            .map(|model| session_facts(Some(model.to_string()), None, None))),
+        "turn_context" => {
+            let model = payload.and_then(|p| p.get("model")?.as_str());
+            ParseOutcome::from(Facts {
+                model: model.map(str::to_string),
+                ..Facts::default()
+            })
+        }
         "event_msg" => parse_event_msg(payload),
         "response_item" => parse_response_item(payload),
-        _ => Ok(None),
+        kind if BOOKKEEPING.contains(&kind) => ParseOutcome::Bookkeeping,
+        kind => ParseOutcome::unrecognized(&[kind]),
     }
 }
 
-fn parse_event_msg(payload: Option<&serde_json::Map<String, Value>>) -> Result<Option<ParsedEvent>, ParseError> {
-    let Some(p) = payload else {
-        return Ok(None);
-    };
-    match p.get("type").and_then(Value::as_str) {
-        Some("token_count") => {}
-        Some("item_completed") => return Ok(p.get("item").and_then(parse_completed_item)),
-        _ => return Ok(None),
+fn parse_event_msg(payload: Option<&Map<String, Value>>) -> ParseOutcome {
+    match (payload.map_or("", type_of), payload) {
+        ("token_count", Some(count)) => parse_token_count(count),
+        ("item_completed", Some(completed)) => parse_completed_item(completed.get("item")),
+        (kind, _) if BOOKKEEPING_EVENTS.contains(&kind) => ParseOutcome::Bookkeeping,
+        (kind, _) => ParseOutcome::unrecognized(&["event_msg", kind]),
     }
-    let Some(info) = p.get("info").and_then(Value::as_object) else {
-        return Ok(None);
-    };
+}
+
+fn parse_token_count(count: &Map<String, Value>) -> ParseOutcome {
+    let info = |field: &str| count.get("info")?.get(field);
     // Codex sometimes repeats a count. The session total only moves when the model replies.
-    let usage = info
-        .get("last_token_usage")
-        .zip(info.get("total_token_usage"))
+    let usage = info("last_token_usage")
+        .zip(info("total_token_usage"))
         .map(|(last, total)| {
             let tokens = |field: &str| last.get(field).and_then(Value::as_u64).unwrap_or(0);
             ReplyUsage {
@@ -80,61 +106,35 @@ fn parse_event_msg(payload: Option<&serde_json::Map<String, Value>>) -> Result<O
                 ),
             }
         });
-    let context_window = info.get("model_context_window").and_then(Value::as_u64);
-    if usage.is_none() && context_window.is_none() {
-        return Ok(None);
-    }
-    Ok(Some(session_facts(None, usage, context_window)))
-}
-
-/// An event without text, which the archive reads for these facts and doesn't list.
-fn session_facts(model: Option<String>, usage: Option<ReplyUsage>, context_window: Option<u64>) -> ParsedEvent {
-    ParsedEvent {
-        provenance: Provenance::System,
-        payload: EventPayload::Text { text: String::new() },
-        text_for_index: String::new(),
-        tool_name: None,
-        tool_call_ids: Vec::new(),
-        tool_effects: Vec::new(),
-        confirmations: Vec::new(),
-        is_compaction_boundary: false,
-        model,
+    ParseOutcome::from(Facts {
         usage,
-        context_window,
-    }
+        context_window: info("model_context_window").and_then(Value::as_u64),
+        ..Facts::default()
+    })
 }
 
 /// Codex runs its tools from inside a script, so the call itself doesn't say what ran.
 /// These records do: one per command and per patch, written when it finishes.
-fn parse_completed_item(item: &Value) -> Option<ParsedEvent> {
-    let status = if item.get("status").and_then(Value::as_str) == Some("completed") {
+fn parse_completed_item(item: Option<&Value>) -> ParseOutcome {
+    let field = |name: &str| item.and_then(|item| item.get(name)?.as_str());
+    let status = if field("status") == Some("completed") {
         EffectStatus::Confirmed
     } else {
         EffectStatus::Attempted
     };
-    let effects = match item.get("type").and_then(Value::as_str)? {
-        "FileChange" => file_change_effects(item, status),
-        "CommandExecution" => executed_effects(item, status),
-        _ => return None,
+    let effects = match (field("type").unwrap_or(""), item) {
+        ("FileChange", Some(item)) => file_change_effects(item, status),
+        ("CommandExecution", Some(item)) => executed_effects(item, status),
+        (kind, _) if BOOKKEEPING_COMPLETED_ITEMS.contains(&kind) => return ParseOutcome::Bookkeeping,
+        (kind, _) => return ParseOutcome::unrecognized(&["event_msg", "item_completed", kind]),
     };
-    if effects.is_empty() {
-        return None;
-    }
     let changed: Vec<&str> = effects.iter().filter_map(changed_path).collect();
     let text = changed.join("\n");
-    Some(ParsedEvent {
-        provenance: Provenance::ToolResult,
-        payload: EventPayload::Text { text: text.clone() },
-        text_for_index: text,
-        tool_name: None,
-        tool_call_ids: Vec::new(),
-        tool_effects: effects.into_iter().map(|e| (None, e)).collect(),
-        confirmations: Vec::new(),
-        is_compaction_boundary: false,
-        model: None,
-        usage: None,
-        context_window: None,
-    })
+    let event = ParsedEvent {
+        tool_effects: effects.into_iter().map(|effect| (None, effect)).collect(),
+        ..ParsedEvent::new(Provenance::ToolResult, text)
+    };
+    ParseOutcome::new(event, Facts::default())
 }
 
 fn changed_path(effect: &ToolEffect) -> Option<&str> {
@@ -185,7 +185,7 @@ fn executed_effects(item: &Value, status: EffectStatus) -> Vec<ToolEffect> {
     script.map_or_else(Vec::new, |script| command_effects(script, Some(cwd), status))
 }
 
-fn content_text(item: &serde_json::Map<String, Value>) -> String {
+fn content_text(item: &Map<String, Value>) -> String {
     let texts: Vec<&str> = match item.get("content") {
         Some(Value::Array(parts)) => parts.iter().filter_map(|part| part.get("text")?.as_str()).collect(),
         Some(Value::String(text)) => vec![text],
@@ -196,7 +196,7 @@ fn content_text(item: &serde_json::Map<String, Value>) -> String {
 
 /// What Codex says each part of a message is, such as `user.text` or `agents_md.instructions`.
 /// Empty in rows from versions that didn't record it.
-fn content_kinds(message: &serde_json::Map<String, Value>) -> Vec<&str> {
+fn content_kinds(message: &Map<String, Value>) -> Vec<&str> {
     message
         .get("internal_chat_message_metadata_passthrough")
         .and_then(|metadata| metadata.get("content_item_kinds")?.as_array())
@@ -217,98 +217,36 @@ fn message_provenance(role: &str, kinds: &[&str]) -> Provenance {
     }
 }
 
-fn parse_response_item(payload: Option<&serde_json::Map<String, Value>>) -> Result<Option<ParsedEvent>, ParseError> {
-    let Some(p) = payload else {
-        return Ok(None);
+fn parse_response_item(payload: Option<&Map<String, Value>>) -> ParseOutcome {
+    let event = match (payload.map_or("", type_of), payload) {
+        ("message", Some(message)) => {
+            let role = message.get("role").and_then(Value::as_str).unwrap_or("");
+            ParsedEvent::new(message_provenance(role, &content_kinds(message)), content_text(message))
+        }
+        // What another agent sent to this one. The part that it encrypts can't be archived.
+        ("agent_message", Some(message)) => ParsedEvent::new(Provenance::Peer, content_text(message)),
+        ("function_call" | "custom_tool_call", Some(call)) => {
+            let name = call.get("name").and_then(Value::as_str).unwrap_or("");
+            let args = call.get("arguments").or_else(|| call.get("input"));
+            let text = format!("[tool_call:{name}] {}", args.map(as_text).unwrap_or_default());
+            ParsedEvent {
+                tool_name: (!name.is_empty()).then(|| name.to_string()),
+                ..ParsedEvent::new(Provenance::Assistant, text)
+            }
+        }
+        ("function_call_output" | "custom_tool_call_output", Some(result)) => {
+            let output = result.get("output").map(as_text).unwrap_or_default();
+            ParsedEvent::new(Provenance::ToolResult, output)
+        }
+        (kind, _) if BOOKKEEPING_RESPONSE_ITEMS.contains(&kind) => return ParseOutcome::Bookkeeping,
+        (kind, _) => return ParseOutcome::unrecognized(&["response_item", kind]),
     };
-    let ptype = p.get("type").and_then(Value::as_str).unwrap_or("");
-    match ptype {
-        "message" => {
-            let text = content_text(p);
-            if text.is_empty() {
-                return Ok(None);
-            }
-            let role = p.get("role").and_then(Value::as_str).unwrap_or("");
-            let provenance = message_provenance(role, &content_kinds(p));
-            Ok(Some(ParsedEvent {
-                provenance,
-                payload: EventPayload::Text { text: text.clone() },
-                text_for_index: text,
-                tool_name: None,
-                tool_call_ids: Vec::new(),
-                tool_effects: Vec::new(),
-                confirmations: Vec::new(),
-                is_compaction_boundary: false,
-                model: None,
-                usage: None,
-                context_window: None,
-            }))
-        }
-        "agent_message" => {
-            // What another agent sent to this one. The part that it encrypts can't be archived.
-            let text = content_text(p);
-            if text.is_empty() {
-                return Ok(None);
-            }
-            Ok(Some(ParsedEvent {
-                provenance: Provenance::Peer,
-                payload: EventPayload::Text { text: text.clone() },
-                text_for_index: text,
-                tool_name: None,
-                tool_call_ids: Vec::new(),
-                tool_effects: Vec::new(),
-                confirmations: Vec::new(),
-                is_compaction_boundary: false,
-                model: None,
-                usage: None,
-                context_window: None,
-            }))
-        }
-        "function_call" | "custom_tool_call" => {
-            let name = p.get("name").and_then(Value::as_str).unwrap_or("").to_string();
-            let call_id = p.get("call_id").and_then(Value::as_str).map(str::to_string);
-            let args_raw = p
-                .get("arguments")
-                .or_else(|| p.get("input"))
-                .map(|a| a.as_str().map_or_else(|| a.to_string(), str::to_string))
-                .unwrap_or_default();
-            let text = format!("[tool_call:{name}] {args_raw}");
-            Ok(Some(ParsedEvent {
-                provenance: Provenance::Assistant,
-                payload: EventPayload::Text { text: text.clone() },
-                text_for_index: text,
-                tool_name: (!name.is_empty()).then_some(name),
-                tool_call_ids: call_id.iter().cloned().collect(),
-                tool_effects: Vec::new(),
-                confirmations: Vec::new(),
-                is_compaction_boundary: false,
-                model: None,
-                usage: None,
-                context_window: None,
-            }))
-        }
-        "function_call_output" | "custom_tool_call_output" => {
-            let output = match p.get("output") {
-                Some(Value::String(s)) => s.clone(),
-                Some(other) => other.to_string(),
-                None => String::new(),
-            };
-            Ok(Some(ParsedEvent {
-                provenance: Provenance::ToolResult,
-                payload: EventPayload::Text { text: output.clone() },
-                text_for_index: output,
-                tool_name: None,
-                tool_call_ids: Vec::new(),
-                tool_effects: Vec::new(),
-                confirmations: Vec::new(),
-                is_compaction_boundary: false,
-                model: None,
-                usage: None,
-                context_window: None,
-            }))
-        }
-        _ => Ok(None),
-    }
+    ParseOutcome::new(event, Facts::default())
+}
+
+/// A string's own text, and any other value as JSON.
+fn as_text(value: &Value) -> String {
+    value.as_str().map_or_else(|| value.to_string(), str::to_string)
 }
 
 #[cfg(test)]
@@ -318,7 +256,10 @@ mod tests {
     use super::*;
 
     fn parse(row: &Value) -> ParsedEvent {
-        parse_codex_line(&row.to_string()).unwrap().unwrap()
+        let ParseOutcome::Event(event, _) = parse_row(row.as_object().unwrap()) else {
+            panic!("{row} is no event");
+        };
+        event
     }
 
     /// A row of one text part per `(kind, text)`, as Codex 0.179.0 writes it.
@@ -413,8 +354,8 @@ mod tests {
                 "author": "/root/reviewer", "recipient": "/root", "content": content}}),
             );
             assert_eq!(event.provenance, Provenance::Peer);
-            assert!(event.text_for_index.contains(said), "{}", event.text_for_index);
-            assert!(!event.text_for_index.contains("b3BhcXVl"), "{}", event.text_for_index);
+            assert!(event.text.contains(said), "{}", event.text);
+            assert!(!event.text.contains("b3BhcXVl"), "{}", event.text);
         }
     }
 
@@ -423,10 +364,10 @@ mod tests {
         for payload in [json!({"message": ""}), json!({})] {
             let event = parse(&json!({"type": "compacted", "payload": payload}));
             assert!(event.is_compaction_boundary);
-            assert_eq!(event.text_for_index, "Conversation compacted");
+            assert_eq!(event.text, "Conversation compacted");
         }
         let event = parse(&json!({"type": "compacted", "payload": {"message": "The retry is fixed"}}));
-        assert_eq!(event.text_for_index, "The retry is fixed");
+        assert_eq!(event.text, "The retry is fixed");
     }
 
     #[test]
@@ -440,7 +381,7 @@ mod tests {
                     "/repo/src/old.rs": {"type": "update", "unified_diff": "@@", "move_path": "/repo/src/new.rs"}}}}}),
             );
             assert_eq!(
-                event.text_for_index,
+                event.text,
                 "/repo/src/backoff.rs\n/repo/src/client.rs\n/repo/src/new.rs"
             );
         }

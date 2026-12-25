@@ -7,7 +7,7 @@ use std::path::Path;
 use ctxctl_domain::{
     Clock, EffectStatus, EventSeq, IngestState, Redactor, SessionKey, SessionUsage, ToolEffect, estimate_tokens,
 };
-use ctxctl_transcript::{EventPayload, parse_line};
+use ctxctl_transcript::{EventPayload, ParseOutcome, ToolOutcome, parse_line};
 use rusqlite::{Transaction, params};
 
 use crate::connection::{begin_write, open_conn};
@@ -102,45 +102,42 @@ impl ArchiveStore {
             let Ok(line_str) = std::str::from_utf8(line_bytes) else {
                 continue;
             };
-            let Ok(Some(parsed)) = parse_line(key.harness(), line_str) else {
-                continue;
+            let (event, facts) = match parse_line(key.harness(), line_str) {
+                Ok(ParseOutcome::Event(event, facts)) => (Some(event), facts),
+                Ok(ParseOutcome::Facts(facts)) => (None, facts),
+                Ok(ParseOutcome::Bookkeeping | ParseOutcome::Unrecognized { .. }) | Err(_) => continue,
             };
 
-            if let Some(m) = parsed.model {
+            if let Some(m) = facts.model {
                 model = Some(m);
             }
-            if let Some(win) = parsed.context_window {
+            if let Some(win) = facts.context_window {
                 context_window = Some(win);
             }
-            if let Some(u) = parsed.usage {
+            if let Some(u) = facts.usage {
                 usage.record(u);
             }
-            if parsed.is_compaction_boundary {
-                compaction_gen = compaction_gen.saturating_add(1);
-            }
-
             // Correlate tool_result confirmations back to prior Attempted ToolEffects.
-            for conf in &parsed.confirmations {
-                if !conf.is_error {
-                    confirm_tool_call(&tx, &conf.call_id)?;
+            for confirmation in &facts.confirmations {
+                match confirmation.outcome {
+                    ToolOutcome::Succeeded => confirm_tool_call(&tx, &confirmation.call_id)?,
+                    ToolOutcome::Failed | ToolOutcome::Unknown => {}
                 }
             }
 
-            let redacted = redactor.redact(&parsed.text_for_index);
+            let Some(event) = event else { continue };
+            if event.is_compaction_boundary {
+                compaction_gen = compaction_gen.saturating_add(1);
+            }
+            let redacted = redactor.redact(&event.text);
             let char_len = redacted.char_len();
             let est_tokens = estimate_tokens(char_len);
-            let (call_ids, effects): (Vec<Option<String>>, Vec<ToolEffect>) = parsed
+            let (call_ids, effects): (Vec<Option<String>>, Vec<ToolEffect>) = event
                 .tool_effects
                 .into_iter()
                 .map(|(call_id, effect)| (call_id, effect.redacted(redactor)))
                 .unzip();
             let effect_json = serde_json::to_string(&effects)?;
-            let payload_kind = payload_kind_str(&parsed.payload);
-
-            // Skip empty metadata-only token_count rows from archive event list unless they carry text/effects/boundary.
-            if char_len == 0 && effects.is_empty() && !parsed.is_compaction_boundary && payload_kind == "text" {
-                continue;
-            }
 
             last_seq = last_seq.saturating_add(1);
             new_events = new_events.saturating_add(1);
@@ -151,12 +148,12 @@ impl ArchiveStore {
                     last_seq,
                     line_start,
                     line_bytes.len(),
-                    parsed.provenance.as_str(),
-                    parsed.tool_name,
+                    event.provenance.as_str(),
+                    event.tool_name,
                     est_tokens,
                     char_len,
-                    i64::from(parsed.is_compaction_boundary),
-                    payload_kind,
+                    i64::from(event.is_compaction_boundary),
+                    payload_kind_str(&event.payload),
                     effect_json
                 ],
             )?;
@@ -264,7 +261,7 @@ fn confirm_tool_call(tx: &Transaction<'_>, call_id: &str) -> Result<(), StoreErr
 
 fn payload_kind_str(p: &EventPayload) -> &'static str {
     match p {
-        EventPayload::Text { .. } => "text",
+        EventPayload::Text => "text",
         EventPayload::Image { .. } => "image",
         EventPayload::Truncated { .. } => "truncated",
     }

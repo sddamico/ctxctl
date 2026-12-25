@@ -2,201 +2,122 @@ use ctxctl_domain::{EffectStatus, METER_PREFIX, Provenance, ReplyUsage, ToolEffe
 use serde_json::{Map, Value};
 
 use crate::shell::command_effects;
-use crate::{EventPayload, ParseError, ParsedEvent, ToolConfirmation};
+use crate::{EventPayload, Facts, ParseOutcome, ParsedEvent, ToolConfirmation, ToolOutcome, type_of};
 
-/// How far the step that a row describes has got.
-enum StepStatus {
-    Done,
-    Failed,
-    /// A command that `agy` moved to the background. It never gets a second row.
-    Running,
-    /// A status this parser doesn't know, which says nothing about the outcome.
-    Unrecognized,
-}
-
-impl StepStatus {
-    fn of(row: &Map<String, Value>) -> Self {
-        let exit_code = row.get("exit_code").and_then(Value::as_i64);
-        match row.get("status").and_then(Value::as_str) {
-            Some("DONE") if exit_code.is_none_or(|code| code == 0) => Self::Done,
-            Some("DONE" | "ERROR" | "INVALID" | "CANCELED") => Self::Failed,
-            Some("RUNNING") => Self::Running,
-            _ => Self::Unrecognized,
-        }
+fn tool_outcome(step: &Map<String, Value>) -> ToolOutcome {
+    let exit_code = step.get("exit_code").and_then(Value::as_i64);
+    match step.get("status").and_then(Value::as_str) {
+        Some("DONE") if exit_code.is_none_or(|code| code == 0) => ToolOutcome::Succeeded,
+        Some("DONE" | "ERROR" | "INVALID" | "CANCELED") => ToolOutcome::Failed,
+        // `RUNNING` is a command that `agy` moved to the background. It never gets a second row.
+        _ => ToolOutcome::Unknown,
     }
 }
 
-pub fn parse_agy_line(line: &str) -> Result<Option<ParsedEvent>, ParseError> {
-    let v: Value = serde_json::from_str(line)?;
-    let Some(obj) = v.as_object() else {
-        return Ok(None);
-    };
-    let kind = obj.get("type").and_then(Value::as_str).unwrap_or("");
-    let source = obj.get("source").and_then(Value::as_str).unwrap_or("");
-    let content = obj.get("content").and_then(Value::as_str).unwrap_or("").to_string();
-    let step_index = obj.get("step_index").and_then(Value::as_u64);
-    let truncated = obj
+pub(crate) fn parse_row(row: &Map<String, Value>) -> ParseOutcome {
+    let source = row.get("source").and_then(Value::as_str).unwrap_or("");
+    let content = row.get("content").and_then(Value::as_str).unwrap_or("").to_string();
+    let step_index = row.get("step_index").and_then(Value::as_u64);
+    let is_cut_short = row
         .get("truncated_fields")
         .and_then(Value::as_array)
-        .is_some_and(|a| !a.is_empty());
+        .is_some_and(|fields| !fields.is_empty());
+    let payload = if is_cut_short {
+        EventPayload::Truncated { original_bytes: None }
+    } else {
+        EventPayload::Text
+    };
 
-    match kind {
+    let (event, facts) = match type_of(row) {
         "USER_INPUT" => {
             let provenance = if source == "USER_EXPLICIT" {
                 Provenance::Human
             } else {
                 Provenance::Unattributed
             };
-            Ok(Some(ParsedEvent {
-                provenance,
-                payload: make_payload(&content, truncated),
-                text_for_index: content,
-                tool_name: None,
-                tool_call_ids: Vec::new(),
-                tool_effects: Vec::new(),
-                confirmations: Vec::new(),
-                is_compaction_boundary: false,
-                model: None,
-                usage: None,
-                context_window: None,
-            }))
+            (ParsedEvent::new(provenance, content), Facts::default())
         }
-        "PLANNER_RESPONSE" => {
-            let model = obj.get("model").and_then(Value::as_str).map(str::to_string);
-            let usage = if obj.contains_key("input_tokens") || obj.contains_key("cache_read_tokens") {
-                let tokens = |field: &str| obj.get(field).and_then(Value::as_u64).unwrap_or(0);
-                step_index.map(|step| ReplyUsage {
-                    reply_id: step.to_string(),
-                    usage: UsageSnapshot::from_agy(
-                        tokens("input_tokens"),
-                        tokens("cache_read_tokens"),
-                        tokens("output_tokens"),
-                    ),
-                })
-            } else {
-                None
-            };
-            let mut texts = Vec::new();
-            if !content.is_empty() {
-                texts.push(content);
-            }
-            let mut tool_effects = Vec::new();
-            let mut first_tool_name = None;
-            if let Some(Value::Array(calls)) = obj.get("tool_calls") {
-                for (steps_after_reply, call) in (1u64..).zip(calls) {
-                    let name = call.get("name").and_then(Value::as_str).unwrap_or("");
-                    if first_tool_name.is_none() && !name.is_empty() {
-                        first_tool_name = Some(name.to_string());
-                    }
-                    let args = call.get("args");
-                    // Results carry no call ID. They take the steps right after the reply, in call order.
-                    let result_step = step_index
-                        .and_then(|step| step.checked_add(steps_after_reply))
-                        .map(|step| step.to_string());
-                    let effects = extract_agy_tool_effects(name, args);
-                    tool_effects.extend(effects.into_iter().map(|effect| (result_step.clone(), effect)));
-                    if let Some(a) = args {
-                        texts.push(format!("[tool_call:{name}] {a}"));
-                    }
-                }
-            }
-            let joined = texts.join("\n");
-            Ok(Some(ParsedEvent {
-                provenance: Provenance::Assistant,
-                payload: make_payload(&joined, truncated),
-                text_for_index: joined,
-                tool_name: first_tool_name,
-                tool_call_ids: Vec::new(),
-                tool_effects,
-                confirmations: Vec::new(),
-                is_compaction_boundary: false,
-                model,
-                usage,
-                context_window: None,
-            }))
-        }
+        "PLANNER_RESPONSE" => parse_reply(row, step_index, content),
         "GENERIC" => {
-            let is_error = match StepStatus::of(obj) {
-                StepStatus::Done => Some(false),
-                StepStatus::Failed => Some(true),
-                StepStatus::Running | StepStatus::Unrecognized => None,
+            let confirmation = step_index.map(|step| ToolConfirmation {
+                call_id: step.to_string(),
+                outcome: tool_outcome(row),
+            });
+            let facts = Facts {
+                confirmations: confirmation.into_iter().collect(),
+                ..Facts::default()
             };
-            let confirmations = step_index
-                .zip(is_error)
-                .map(|(step, is_error)| ToolConfirmation {
-                    call_id: step.to_string(),
-                    is_error,
-                })
-                .into_iter()
-                .collect();
-            Ok(Some(ParsedEvent {
-                provenance: Provenance::ToolResult,
-                payload: make_payload(&content, truncated),
-                text_for_index: content,
-                tool_name: None,
-                tool_call_ids: Vec::new(),
-                tool_effects: Vec::new(),
-                confirmations,
-                is_compaction_boundary: false,
-                model: None,
-                usage: None,
-                context_window: None,
-            }))
+            (ParsedEvent::new(Provenance::ToolResult, content), facts)
         }
+        "SYSTEM_MESSAGE" | "CHECKPOINT" if content.is_empty() => return ParseOutcome::Bookkeeping,
         "SYSTEM_MESSAGE" => {
-            if content.is_empty() {
-                return Ok(None);
-            }
             let provenance = if content.trim_start().starts_with(METER_PREFIX) {
                 Provenance::HookInjected
             } else {
                 Provenance::System
             };
-            Ok(Some(ParsedEvent {
-                provenance,
-                payload: make_payload(&content, truncated),
-                text_for_index: content,
-                tool_name: None,
-                tool_call_ids: Vec::new(),
-                tool_effects: Vec::new(),
-                confirmations: Vec::new(),
-                is_compaction_boundary: false,
-                model: None,
-                usage: None,
-                context_window: None,
-            }))
+            (ParsedEvent::new(provenance, content), Facts::default())
         }
         "CHECKPOINT" => {
-            if content.is_empty() {
-                return Ok(None);
-            }
-            Ok(Some(ParsedEvent {
-                provenance: Provenance::CompactSummary,
-                payload: make_payload(&content, truncated),
-                text_for_index: content,
-                tool_name: None,
-                tool_call_ids: Vec::new(),
-                tool_effects: Vec::new(),
-                confirmations: Vec::new(),
+            let event = ParsedEvent {
                 is_compaction_boundary: true,
-                model: None,
-                usage: None,
-                context_window: None,
-            }))
+                ..ParsedEvent::new(Provenance::CompactSummary, content)
+            };
+            (event, Facts::default())
         }
-        _ => Ok(None),
-    }
+        kind => return ParseOutcome::unrecognized(&[kind]),
+    };
+    ParseOutcome::new(ParsedEvent { payload, ..event }, facts)
 }
 
-fn make_payload(text: &str, truncated: bool) -> EventPayload {
-    if truncated {
-        EventPayload::Truncated {
-            preview: text.to_string(),
-            original_bytes: None,
+fn parse_reply(row: &Map<String, Value>, step_index: Option<u64>, content: String) -> (ParsedEvent, Facts) {
+    let has_usage = row.contains_key("input_tokens") || row.contains_key("cache_read_tokens");
+    let usage = step_index.filter(|_| has_usage).map(|step| {
+        let tokens = |field: &str| row.get(field).and_then(Value::as_u64).unwrap_or(0);
+        ReplyUsage {
+            reply_id: step.to_string(),
+            usage: UsageSnapshot::from_agy(
+                tokens("input_tokens"),
+                tokens("cache_read_tokens"),
+                tokens("output_tokens"),
+            ),
         }
-    } else {
-        EventPayload::Text { text: text.to_string() }
+    });
+    let mut texts = Vec::new();
+    if !content.is_empty() {
+        texts.push(content);
     }
+    let mut tool_effects = Vec::new();
+    let mut first_tool_name = None;
+    if let Some(Value::Array(calls)) = row.get("tool_calls") {
+        for (steps_after_reply, call) in (1u64..).zip(calls) {
+            let name = call.get("name").and_then(Value::as_str).unwrap_or("");
+            if first_tool_name.is_none() && !name.is_empty() {
+                first_tool_name = Some(name.to_string());
+            }
+            let args = call.get("args");
+            // Results carry no call ID. They take the steps right after the reply, in call order.
+            let result_step = step_index
+                .and_then(|step| step.checked_add(steps_after_reply))
+                .map(|step| step.to_string());
+            let effects = extract_agy_tool_effects(name, args);
+            tool_effects.extend(effects.into_iter().map(|effect| (result_step.clone(), effect)));
+            if let Some(a) = args {
+                texts.push(format!("[tool_call:{name}] {a}"));
+            }
+        }
+    }
+    let event = ParsedEvent {
+        tool_name: first_tool_name,
+        tool_effects,
+        ..ParsedEvent::new(Provenance::Assistant, texts.join("\n"))
+    };
+    let facts = Facts {
+        model: row.get("model").and_then(Value::as_str).map(str::to_string),
+        usage,
+        ..Facts::default()
+    };
+    (event, facts)
 }
 
 fn extract_agy_tool_effects(name: &str, args: Option<&Value>) -> Vec<ToolEffect> {

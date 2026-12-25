@@ -23,8 +23,8 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ctxctl_domain::{
-    Clock, EventSeq, Harness, ModelCatalog, Provenance, ReadError, ReadPage, SearchError, SearchMode, SearchQuery,
-    SearchResults, SessionBindingError,
+    Clock, EventSeq, Harness, ModelCatalog, Provenance, ReadCutoff, ReadError, ReadPage, SearchError, SearchMode,
+    SearchQuery, SearchResults, SessionBindingError, SkippedRows,
 };
 use ctxctl_store::{ArchiveStore, IngestOutcome, SessionArchive, SessionRecord, StoreError};
 use thiserror::Error;
@@ -98,8 +98,8 @@ pub struct ReadRequest {
     pub max_chars: Option<usize>,
 }
 
-/// What the registry knows about an indexed session.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What the registry knows about an indexed session, and what its archive left out.
+#[derive(Debug)]
 pub struct SessionSummary {
     pub canonical_id: String,
     pub harness: Harness,
@@ -107,19 +107,9 @@ pub struct SessionSummary {
     pub started_at: u64,
     pub last_seen_at: u64,
     pub last_meter_turn: u32,
-}
-
-impl From<SessionRecord> for SessionSummary {
-    fn from(record: SessionRecord) -> Self {
-        Self {
-            canonical_id: record.canonical_id,
-            harness: record.harness,
-            transcript_path: record.transcript_path,
-            started_at: record.started_at,
-            last_seen_at: record.last_seen_at,
-            last_meter_turn: record.last_meter_turn,
-        }
-    }
+    /// `None` until this version of ctxctl indexes the session. One archive that can't be read doesn't
+    /// stop the others from being listed.
+    pub skipped: Result<Option<SkippedRows>, AppError>,
 }
 
 pub struct CtxApp {
@@ -178,7 +168,21 @@ impl CtxApp {
 
     pub fn list_sessions(&self) -> Result<Vec<SessionSummary>, AppError> {
         let sessions = self.store.list_sessions()?;
-        Ok(sessions.into_iter().map(SessionSummary::from).collect())
+        let summaries = sessions.into_iter().map(|record| SessionSummary {
+            skipped: self.skipped_rows(&record),
+            canonical_id: record.canonical_id,
+            harness: record.harness,
+            transcript_path: record.transcript_path,
+            started_at: record.started_at,
+            last_seen_at: record.last_seen_at,
+            last_meter_turn: record.last_meter_turn,
+        });
+        Ok(summaries.collect())
+    }
+
+    fn skipped_rows(&self, session: &SessionRecord) -> Result<Option<SkippedRows>, AppError> {
+        let archive = self.store.archive_at(&session.session_key, ReadCutoff::Live)?;
+        Ok(archive.map(|archive| archive.skipped_rows()).transpose()?)
     }
 
     pub fn purge_session(&self, canonical_id: &str) -> Result<bool, AppError> {

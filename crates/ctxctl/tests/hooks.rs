@@ -352,6 +352,46 @@ fn an_archive_that_will_not_open_fails_a_command_but_not_a_hook() {
 }
 
 #[test]
+fn every_session_is_listed_with_the_rows_it_left_out_even_if_an_archive_is_broken() {
+    let tmp = TempDir::new().unwrap();
+    for id in ["s1", "s2"] {
+        let transcript = tmp.path().join(format!("{id}.jsonl"));
+        fs::write(&transcript, "{\"type\":\"new-row\"}\n{\n").unwrap();
+        complaint(
+            tmp.path(),
+            CLAUDE,
+            json!({"session_id": id, "transcript_path": transcript})
+                .to_string()
+                .as_bytes(),
+        );
+    }
+    let list = || {
+        let out = ctxctl(tmp.path(), &["inspect", "--json"], b"");
+        assert!(out.status.success());
+        let sessions: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
+        let skipped: Vec<Value> = sessions.iter().map(|session| session["skipped_rows"].clone()).collect();
+        (skipped, String::from_utf8(out.stderr).unwrap())
+    };
+    let counted = json!({"unrecognized": [{"kind": "new-row", "rows": 1}], "other_unrecognized": 0, "invalid": 1});
+    assert_eq!(list(), (vec![counted.clone(), counted.clone()], String::new()));
+
+    let archive = fs::read_dir(tmp.path().join("sessions"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    fs::write(
+        archive.path(),
+        "not a database, though it is as long as a header needs to be",
+    )
+    .unwrap();
+    let (mut skipped, stderr) = list();
+    skipped.sort_by_key(Value::is_null);
+    assert_eq!(skipped, [counted, Value::Null]);
+    assert!(stderr.starts_with("ctxctl: claude:s"), "{stderr}");
+}
+
+#[test]
 fn a_hook_that_runs_before_the_transcript_exists_has_nothing_to_report() {
     let tmp = TempDir::new().unwrap();
     let transcript = tmp.path().join("s1.jsonl");

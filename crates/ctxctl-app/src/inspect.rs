@@ -2,7 +2,7 @@
 
 use ctxctl_domain::{
     ArtifactTrail, CompactionGeneration, CompactionLimit, EventSeq, EventSummary, Harness, InspectDetail, RedactedName,
-    TrailOmitted, UsageSnapshot, WorkspaceSnapshot,
+    SkippedRows, TrailOmitted, UsageSnapshot, WorkspaceSnapshot,
 };
 use ctxctl_store::{EventOrder, RecordedUsage, SessionArchive};
 
@@ -30,7 +30,7 @@ pub struct InspectResult {
 /// One case per `InspectDetail`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum InspectedDetail {
-    Summary,
+    Summary(SkippedRows),
     Turns(Vec<EventSummary>),
     Largest(Vec<EventSummary>),
     Trail {
@@ -76,7 +76,7 @@ impl CtxApp {
         let limit = request.limit.unwrap_or(limits.default_inspect_limit);
         let events = |order| archive.list_events(order, limit, limits.event_preview_chars);
         Ok(match request.detail {
-            InspectDetail::Summary => InspectedDetail::Summary,
+            InspectDetail::Summary => InspectedDetail::Summary(archive.skipped_rows()?),
             InspectDetail::Turns => InspectedDetail::Turns(events(EventOrder::Oldest)?),
             InspectDetail::Largest => InspectedDetail::Largest(events(EventOrder::Heaviest)?),
             InspectDetail::Trail => {

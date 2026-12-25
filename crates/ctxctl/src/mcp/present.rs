@@ -7,7 +7,7 @@ use std::num::NonZeroUsize;
 use ctxctl_app::{InspectResult, InspectedDetail};
 use ctxctl_domain::{
     ArtifactTrail, CompactionGeneration, CompactionLimit, EventPreview, EventSeq, EventSummary, Provenance, ReadCursor,
-    ReadPage, ReadPayload, RedactedName, SearchResults, TrailOmitted, UsageSnapshot, WorkspaceSnapshot,
+    ReadPage, ReadPayload, RedactedName, SearchResults, SkippedRows, TrailOmitted, UsageSnapshot, WorkspaceSnapshot,
 };
 use serde::Serialize;
 
@@ -25,6 +25,8 @@ pub struct InspectAnswer {
     compaction_limit: Option<CompactionLimit>,
     estimated_active_tokens: u64,
     estimated_cost_usd: Option<f64>,
+    #[serde(skip_serializing_if = "SkippedRows::is_empty")]
+    skipped_rows: SkippedRows,
     items: Vec<EventItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     items_omitted: Option<NonZeroUsize>,
@@ -54,8 +56,12 @@ enum Preview {
 impl InspectAnswer {
     /// Takes at most `max_bytes`, and counts the events, trail entries and changed files it leaves out for that.
     pub fn new(result: InspectResult, max_bytes: usize) -> Self {
+        let mut skipped_rows = SkippedRows::default();
         let (events, trail) = match result.detail {
-            InspectedDetail::Summary => (Vec::new(), None),
+            InspectedDetail::Summary(skipped) => {
+                skipped_rows = skipped;
+                (Vec::new(), None)
+            }
             InspectedDetail::Turns(events) | InspectedDetail::Largest(events) => (events, None),
             InspectedDetail::Trail {
                 trail,
@@ -77,6 +83,7 @@ impl InspectAnswer {
             compaction_limit: result.usage.compaction_limit,
             estimated_active_tokens: result.estimated_active_tokens,
             estimated_cost_usd: result.usage.estimated_cost_usd,
+            skipped_rows,
             items: events.into_iter().map(EventItem::from).collect(),
             items_omitted: None,
             artifact_trail,

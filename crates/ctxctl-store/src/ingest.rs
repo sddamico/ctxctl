@@ -1,12 +1,11 @@
 //! Indexes a transcript's new rows into its session's archive.
 
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use ctxctl_domain::{
-    Clock, EventSeq, IngestState, Redactor, ReplyUsage, SessionKey, ToolEffect, UsageSnapshot, estimate_tokens,
-};
+use ctxctl_domain::{Clock, EventSeq, Redactor, ReplyUsage, SessionKey, ToolEffect, UsageSnapshot, estimate_tokens};
 use ctxctl_transcript::{EventPayload, Facts, ParseOutcome, ToolOutcome, parse_line};
 use rusqlite::{OptionalExtension, Transaction, params};
 
@@ -15,11 +14,48 @@ use crate::session_archive::{init_session_db, load_ingest_meta, reset_session_db
 use crate::source::{file_identity, hash_prefix_before_offset};
 use crate::{ArchiveStore, StoreError};
 
+/// How many types of unrecognized row an archive lists. With the length of each, it bounds what a
+/// transcript can add to an answer.
+const MAX_UNRECOGNIZED_KINDS: usize = 16;
+const MAX_KIND_CHARS: usize = 64;
+
 #[derive(Clone, Debug)]
 pub struct IngestOutcome {
-    pub state: IngestState,
+    pub rebuilt: Option<RebuildReason>,
+    /// The harness was still writing the last row, which the next ingest reads.
+    pub tail_incomplete: bool,
     pub indexed_through: Option<EventSeq>,
     pub new_events: usize,
+}
+
+/// Why the session was indexed again from the start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RebuildReason {
+    /// Its archive was made by an older ctxctl.
+    OlderArchive,
+    /// The transcript is another file, or shorter than what was indexed.
+    TranscriptReplaced,
+    /// The transcript's indexed rows changed.
+    TranscriptRewritten,
+}
+
+/// Why a row left nothing in the archive but a count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SkipReason {
+    Unrecognized,
+    /// Of a type that came after the archive had as many as it lists.
+    OtherUnrecognized,
+    Invalid,
+}
+
+impl SkipReason {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Unrecognized => "unrecognized",
+            Self::OtherUnrecognized => "other_unrecognized",
+            Self::Invalid => "invalid",
+        }
+    }
 }
 
 impl ArchiveStore {
@@ -45,60 +81,75 @@ impl ArchiveStore {
         let file_len = meta.len();
         let (file_dev, file_ino) = file_identity(&meta);
 
-        let mut reset_reason: Option<IngestState> = None;
+        let mut rebuilt = None;
         let existing = load_ingest_meta(&tx)?;
         let is_new = existing.is_none();
 
-        let (mut byte_offset, mut last_seq, mut compaction_gen) = if let Some(m) = existing {
+        let (mut byte_offset, mut last_seq) = if let Some(m) = existing {
             if m.transcript_path != transcript_path.to_string_lossy()
                 || m.file_dev != file_dev
                 || m.file_ino != file_ino
                 || file_len < m.byte_offset
             {
-                reset_reason = Some(IngestState::RotatedOrTruncated);
-                (0u64, 0u64, 0u32)
+                rebuilt = Some(RebuildReason::TranscriptReplaced);
+                (0u64, 0u64)
             } else {
                 let current_hash = hash_prefix_before_offset(transcript_path, m.byte_offset)?;
                 if current_hash != m.pre_offset_hash {
-                    reset_reason = Some(IngestState::Forked);
-                    (0u64, 0u64, 0u32)
+                    rebuilt = Some(RebuildReason::TranscriptRewritten);
+                    (0u64, 0u64)
                 } else {
-                    (m.byte_offset, m.last_seq, m.compaction_gen)
+                    (m.byte_offset, m.last_seq)
                 }
             }
         } else {
-            (0u64, 0u64, 0u32)
+            (0u64, 0u64)
         };
 
-        if reset_reason.is_some() {
+        if rebuilt.is_some() {
             reset_session_db(&tx)?;
         }
         let mut latest = LatestFacts::load(&tx)?;
+        let mut listed_kinds = ListedKinds::load(&tx)?;
 
         file.seek(SeekFrom::Start(byte_offset))?;
         let mut buf = Vec::new();
         file.read_to_end(&mut buf)?;
 
         let mut new_events = 0usize;
-        let mut saw_partial = false;
+        let mut tail_incomplete = false;
         let redactor = Redactor;
 
         for line in buf.split_inclusive(|&b| b == b'\n') {
             let Some(line_bytes) = line.strip_suffix(b"\n") else {
                 // Trailing bytes without newline: leave byte_offset before this incomplete line.
-                saw_partial = true;
+                tail_incomplete = true;
                 break;
             };
             let line_start = byte_offset;
             byte_offset = byte_offset.saturating_add(line.len() as u64);
 
             let Ok(line_str) = std::str::from_utf8(line_bytes) else {
+                count_skipped(&tx, last_seq, SkipReason::Invalid, "")?;
                 continue;
             };
             let (event, facts) = match parse_line(key.harness(), line_str) {
                 Ok(ParseOutcome::Event(event, facts)) => (Some(event), facts),
                 Ok(ParseOutcome::Facts(facts)) => (None, facts),
-                Ok(ParseOutcome::Bookkeeping | ParseOutcome::Unrecognized { .. }) | Err(_) => continue,
+                Ok(ParseOutcome::Bookkeeping) => continue,
+                Ok(ParseOutcome::Unrecognized { kind }) => {
+                    let kind = redactor.redact_name(&kind).shortened(MAX_KIND_CHARS);
+                    if listed_kinds.list(kind.as_str()) {
+                        count_skipped(&tx, last_seq, SkipReason::Unrecognized, kind.as_str())?;
+                    } else {
+                        count_skipped(&tx, last_seq, SkipReason::OtherUnrecognized, "")?;
+                    }
+                    continue;
+                }
+                Err(_) => {
+                    count_skipped(&tx, last_seq, SkipReason::Invalid, "")?;
+                    continue;
+                }
             };
 
             if event.is_some() {
@@ -114,9 +165,6 @@ impl ArchiveStore {
             latest.record(&tx, last_seq, facts)?;
 
             let Some(event) = event else { continue };
-            if event.is_compaction_boundary {
-                compaction_gen = compaction_gen.saturating_add(1);
-            }
             let redacted = redactor.redact(&event.text);
             let char_len = redacted.char_len();
             let est_tokens = estimate_tokens(char_len);
@@ -168,40 +216,31 @@ impl ArchiveStore {
         }
 
         let pre_offset_hash = hash_prefix_before_offset(transcript_path, byte_offset)?;
-        let final_state = if saw_partial {
-            IngestState::PartialLine
-        } else if let Some(r) = reset_reason {
-            r
-        } else {
-            IngestState::Synced
-        };
-
         tx.execute(
             "INSERT OR REPLACE INTO ingest_meta
-             (id, transcript_path, file_dev, file_ino, byte_offset, pre_offset_hash, last_seq, ingest_state, compaction_gen)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             (id, transcript_path, file_dev, file_ino, byte_offset, pre_offset_hash, last_seq)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 transcript_path.to_string_lossy().to_string(),
                 file_dev.cast_signed(),
                 file_ino.cast_signed(),
                 byte_offset,
                 pre_offset_hash,
-                last_seq,
-                ingest_state_str(final_state),
-                compaction_gen
+                last_seq
             ],
         )?;
         // Before the archive commits: if this fails, the archive must stay as it was, or the meter would
         // measure a rebuilt one against the old one's turns and stay silent.
-        self.register_archive(key, transcript_path, is_new || reset_reason.is_some(), clock)?;
-        if is_new {
-            // Not on every ingest, because an older ctxctl that still runs makes its archive again.
-            self.remove_older_archives(key)?;
+        self.register_archive(key, transcript_path, is_new || rebuilt.is_some(), clock)?;
+        // Not on every ingest, because an older ctxctl that still runs makes its archive again.
+        if is_new && self.remove_older_archives(key)? {
+            rebuilt = Some(RebuildReason::OlderArchive);
         }
         tx.commit()?;
 
         Ok(IngestOutcome {
-            state: final_state,
+            rebuilt,
+            tail_incomplete,
             indexed_through: (last_seq > 0).then_some(EventSeq(last_seq)),
             new_events,
         })
@@ -272,6 +311,37 @@ impl LatestFacts {
     }
 }
 
+/// The types of unrecognized row that the archive lists: the first ones to come, so a session read as it
+/// grows lists the same ones as one read at the end.
+struct ListedKinds(BTreeSet<String>);
+
+impl ListedKinds {
+    fn load(tx: &Transaction<'_>) -> Result<Self, StoreError> {
+        let kinds = tx
+            .prepare("SELECT DISTINCT kind FROM skipped_rows WHERE reason = ?1")?
+            .query_map(params![SkipReason::Unrecognized.as_str()], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(Self(kinds))
+    }
+
+    /// Whether the archive lists this type, which it does from now on if there is room.
+    fn list(&mut self, kind: &str) -> bool {
+        if !self.0.contains(kind) && self.0.len() < MAX_UNRECOGNIZED_KINDS {
+            self.0.insert(kind.into());
+        }
+        self.0.contains(kind)
+    }
+}
+
+fn count_skipped(tx: &Transaction<'_>, seq: u64, reason: SkipReason, kind: &str) -> Result<(), StoreError> {
+    tx.prepare_cached(
+        "INSERT INTO skipped_rows (reason, kind, seq, row_count) VALUES (?1, ?2, ?3, 1)
+         ON CONFLICT DO UPDATE SET row_count = row_count + 1",
+    )?
+    .execute(params![reason.as_str(), kind, seq])?;
+    Ok(())
+}
+
 /// Confirms every effect of a call. A call ID that turns up again means its latest event.
 fn confirm_tool_call(tx: &Transaction<'_>, call_id: &str, seq: u64) -> Result<(), StoreError> {
     tx.prepare_cached(
@@ -290,15 +360,6 @@ fn payload_kind_str(p: &EventPayload) -> &'static str {
     }
 }
 
-fn ingest_state_str(state: IngestState) -> &'static str {
-    match state {
-        IngestState::Synced => "synced",
-        IngestState::PartialLine => "partial_line",
-        IngestState::RotatedOrTruncated => "rotated_or_truncated",
-        IngestState::Forked => "forked",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,7 +370,7 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use ctxctl_domain::{EffectStatus, Harness, REDACTOR_VERSION, SearchMode};
+    use ctxctl_domain::{EffectStatus, Harness, REDACTED_MARKER, REDACTOR_VERSION, SearchMode};
     use ctxctl_transcript::parser_version;
     use rusqlite::Connection;
     use serde_json::json;
@@ -317,7 +378,7 @@ mod tests {
 
     use crate::SCHEMA_VERSION;
     use crate::session_archive::session_prefix;
-    use crate::testing::{FixedClock, ingested, live, prompt_row, query, search};
+    use crate::testing::{FixedClock, agy_row, ingested, live, prompt_row, query, search};
 
     /// Opens a session's archive as another program would.
     fn open_behind_the_store(store: &ArchiveStore, key: &SessionKey) -> Connection {
@@ -387,6 +448,7 @@ mod tests {
         let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
         let key = SessionKey::Codex { thread_id: "t1".into() };
         let first = store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
+        assert_eq!(first.rebuilt, None);
         assert_eq!(
             store
                 .ingest_session(&key, &transcript, &FixedClock(101))
@@ -412,6 +474,7 @@ mod tests {
             fs::rename(store.archive_path(&key), &older).unwrap();
 
             let rebuilt = store.ingest_session(&key, &transcript, &FixedClock(102)).unwrap();
+            assert_eq!(rebuilt.rebuilt, Some(RebuildReason::OlderArchive));
             assert_eq!(rebuilt.new_events, first.new_events);
             assert_eq!(live(&store, &key).artifact_trail().unwrap().entries.len(), 4);
             assert!(!older.exists(), "{}", older.display());
@@ -458,47 +521,85 @@ mod tests {
     }
 
     #[test]
-    fn ingest_state_detects_partial_line_truncation_and_fork() {
+    fn an_ingest_says_why_it_started_again_and_whether_the_last_row_is_whole() {
+        use RebuildReason::{TranscriptReplaced, TranscriptRewritten};
+
         let tmp = TempDir::new().unwrap();
-        let transcript = tmp.path().join("agy.jsonl");
-        let line1 =
-            "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"content\":\"first prompt\"}\n";
-        let partial = "{\"step_index\":1,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"content\":\"half written";
-        fs::write(&transcript, format!("{line1}{partial}")).unwrap();
+        let (store, key) = ingested(&tmp, "session", "");
+        let transcript = store.get_session(&key).unwrap().unwrap().transcript_path;
+        let (first, second) = (prompt_row("first"), prompt_row("second"));
+        let (half, rest) = second.split_at(20);
+        let other = prompt_row("other");
+        for (rows, rebuilt, tail_incomplete, indexed) in [
+            (format!("{first}{half}"), None, true, 1),
+            (format!("{first}{half}{rest}"), None, false, 2),
+            (format!("{other}{second}"), Some(TranscriptRewritten), false, 2),
+            (format!("{first}{second}{half}"), Some(TranscriptRewritten), true, 2),
+            (first.clone(), Some(TranscriptReplaced), false, 1),
+            (half.into(), Some(TranscriptReplaced), true, 0),
+        ] {
+            fs::write(&transcript, &rows).unwrap();
+            let outcome = store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
+            assert_eq!(
+                (outcome.rebuilt, outcome.tail_incomplete, outcome.indexed_through),
+                (rebuilt, tail_incomplete, (indexed > 0).then_some(EventSeq(indexed))),
+                "{rows}"
+            );
+        }
+    }
 
-        let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
-        let key = SessionKey::Agy {
-            conversation_id: "conv-1".into(),
+    #[test]
+    fn rows_that_leave_nothing_in_the_archive_are_counted_once() {
+        let kind = |n: usize| agy_row(json!({"type": format!("NEW_{n}")}));
+        let invalid = [&b"[1]\n"[..], b"{\n", b"\xff\n"].concat();
+        let known: Vec<u8> = [prompt_row("hello"), "\n".into()].concat().into_bytes();
+        let unrecognized: Vec<u8> = (0..MAX_UNRECOGNIZED_KINDS + 3)
+            .map(kind)
+            .collect::<String>()
+            .into_bytes();
+        let again = [kind(0), kind(MAX_UNRECOGNIZED_KINDS)].concat().into_bytes();
+        let parts = [known, unrecognized, again, invalid];
+
+        let tmp = TempDir::new().unwrap();
+        let (store, key) = ingested(&tmp, "session", "");
+        let transcript = store.get_session(&key).unwrap().unwrap().transcript_path;
+        let mut growing = OpenOptions::new().append(true).open(&transcript).unwrap();
+        for part in &parts {
+            growing.write_all(part).unwrap();
+            store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
+        }
+        let grown = live(&store, &key).skipped_rows().unwrap();
+        let rows = |kind: &str| {
+            let of_kind = grown.unrecognized.iter().find(|rows| rows.kind.as_str() == kind);
+            of_kind.map(|rows| rows.rows)
         };
-        let clock = FixedClock(100);
+        assert_eq!(grown.unrecognized.len(), MAX_UNRECOGNIZED_KINDS);
+        assert_eq!((rows("NEW_0"), rows("NEW_1")), (Some(2), Some(1)));
+        assert_eq!((grown.other_unrecognized, grown.invalid), (4, 3));
 
-        let out1 = store.ingest_session(&key, &transcript, &clock).unwrap();
-        assert_eq!(out1.state, IngestState::PartialLine);
-        assert_eq!(out1.indexed_through, Some(EventSeq(1)));
+        // Each part again in a file of its own, which rebuilds the archive.
+        let copy = tmp.path().join("copy.jsonl");
+        fs::write(&copy, parts.concat()).unwrap();
+        let outcome = store.ingest_session(&key, &copy, &FixedClock(100)).unwrap();
+        assert_eq!(outcome.rebuilt, Some(RebuildReason::TranscriptReplaced));
+        assert_eq!(live(&store, &key).skipped_rows().unwrap(), grown);
+    }
 
-        // Finish writing the partial line -> Synced.
-        let mut fh = OpenOptions::new().append(true).open(&transcript).unwrap();
-        fh.write_all(b" line\"}\n").unwrap();
-        let out2 = store.ingest_session(&key, &transcript, &clock).unwrap();
-        assert_eq!(out2.state, IngestState::Synced);
-        assert_eq!(out2.indexed_through, Some(EventSeq(2)));
+    #[test]
+    fn a_type_of_row_is_redacted_and_cut_before_it_is_stored() {
+        let secret = format!("ghp_{}", "a1B2".repeat(9));
+        let long = "x".repeat(500);
+        let rows = [secret.as_str(), &long].map(|kind| agy_row(json!({ "type": kind })));
+        let tmp = TempDir::new().unwrap();
+        let (store, key) = ingested(&tmp, "session", &rows.concat());
+        let skipped = live(&store, &key).skipped_rows().unwrap();
+        let kinds: Vec<&str> = skipped.unrecognized.iter().map(|rows| rows.kind.as_str()).collect();
+        assert_eq!(kinds, [REDACTED_MARKER, &format!("{}…", "x".repeat(MAX_KIND_CHARS))]);
 
-        // Rewrite earlier bytes with same length -> Forked.
-        let rewritten = format!(
-            "{}{}",
-            "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"content\":\"OTHER prompt\"}\n",
-            "{\"step_index\":1,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"content\":\"half written line\"}\n"
-        );
-        fs::write(&transcript, rewritten).unwrap();
-        let out3 = store.ingest_session(&key, &transcript, &clock).unwrap();
-        assert_eq!(out3.state, IngestState::Forked);
-        assert_eq!(out3.indexed_through, Some(EventSeq(2)));
-
-        // Truncate -> RotatedOrTruncated.
-        fs::write(&transcript, line1).unwrap();
-        let out4 = store.ingest_session(&key, &transcript, &clock).unwrap();
-        assert_eq!(out4.state, IngestState::RotatedOrTruncated);
-        assert_eq!(out4.indexed_through, Some(EventSeq(1)));
+        let stored: String = open_behind_the_store(&store, &key)
+            .query_row("SELECT group_concat(kind) FROM skipped_rows", [], |r| r.get(0))
+            .unwrap();
+        assert!(!stored.contains(&secret) && !stored.contains(&long), "{stored}");
     }
 
     #[test]
@@ -514,10 +615,7 @@ mod tests {
                 scope.spawn(|| {
                     while !done.load(Ordering::Relaxed) {
                         let outcome = store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
-                        assert!(
-                            matches!(outcome.state, IngestState::Synced | IngestState::PartialLine),
-                            "{outcome:?}"
-                        );
+                        assert_eq!(outcome.rebuilt, None);
                     }
                 });
             }
@@ -552,7 +650,7 @@ mod tests {
         );
 
         let rebuilt = store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
-        assert_eq!(rebuilt.state, IngestState::Forked);
+        assert_eq!(rebuilt.rebuilt, Some(RebuildReason::TranscriptRewritten));
         assert_eq!(rebuilt.new_events, 1);
     }
 
@@ -598,7 +696,7 @@ mod tests {
 
         fs::write(&transcript, row(0, "/new/path")).unwrap();
         let rebuilt = store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
-        assert_eq!(rebuilt.state, IngestState::RotatedOrTruncated);
+        assert_eq!(rebuilt.rebuilt, Some(RebuildReason::TranscriptReplaced));
         assert!(archive_mentions("/new/path"));
         assert!(!archive_mentions("/old/path"));
         assert!(!archive_mentions("/freed/path"));
@@ -617,12 +715,12 @@ mod tests {
         let ingest = || store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
 
         fs::write(&transcript, session("draft one", "best")).unwrap();
-        assert_eq!(ingest().state, IngestState::Forked);
+        assert_eq!(ingest().rebuilt, Some(RebuildReason::TranscriptRewritten));
 
         let replacement = tmp.path().join("replacement.jsonl");
         fs::write(&replacement, session("draft two", "best")).unwrap();
         fs::rename(&replacement, &transcript).unwrap();
-        assert_eq!(ingest().state, IngestState::RotatedOrTruncated);
+        assert_eq!(ingest().rebuilt, Some(RebuildReason::TranscriptReplaced));
     }
 
     #[test]

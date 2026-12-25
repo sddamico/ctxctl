@@ -98,6 +98,7 @@ impl Archive {
         writeln!(out, "{:?}", archive.event_counts().unwrap()).unwrap();
         writeln!(out, "{:?}", archive.artifact_trail().unwrap()).unwrap();
         writeln!(out, "{:?}", archive.recorded_usage().unwrap()).unwrap();
+        writeln!(out, "{:?}", archive.skipped_rows().unwrap()).unwrap();
         writeln!(out, "{:?}", archive.load_human_quotes().unwrap()).unwrap();
         for event in archive.load_redacted_events().unwrap() {
             let page = archive.read_event(event.seq, None, usize::MAX);

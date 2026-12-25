@@ -284,6 +284,7 @@ fn archived(harness: Harness, rows: &[String]) -> Value {
         "tool_calls": select(&archive, "SELECT * FROM tool_calls"),
         "model_changes": select(&archive, "SELECT * FROM model_changes"),
         "replies": select(&archive, "SELECT * FROM replies"),
+        "skipped_rows": select(&archive, "SELECT * FROM skipped_rows"),
         "words": indexed(&archive, "events_fts", |words| words.join(" ")),
         // Each starts one character after the one before it.
         "trigrams": indexed(&archive, "events_trigram", |trigrams| {

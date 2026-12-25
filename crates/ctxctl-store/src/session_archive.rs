@@ -14,7 +14,7 @@ use crate::{ArchiveStore, SessionRecord, StoreError};
 
 /// Version of an archive's tables and of what `ingest_session` puts in them. Raise it when either
 /// changes, so archives made by the old code are replaced.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// The code that made an archive, the oldest first.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -140,6 +140,7 @@ fn hide_after(conn: &Connection, cutoff: ReadCutoff) -> Result<(), StoreError> {
     conn.execute_batch(&format!(
         "CREATE TEMP VIEW events AS SELECT * FROM main.events WHERE seq <= {last};
          CREATE TEMP VIEW replies AS SELECT * FROM main.replies WHERE seq <= {last};
+         CREATE TEMP VIEW skipped_rows AS SELECT * FROM main.skipped_rows WHERE seq <= {last};
          CREATE TEMP VIEW model_changes AS SELECT * FROM main.model_changes WHERE seq <= {last};
          CREATE TEMP VIEW tool_calls AS
             SELECT call_id, event_seq, effect_idx, iif(confirmed_seq <= {last}, confirmed_seq, NULL) AS confirmed_seq
@@ -158,9 +159,7 @@ pub(crate) fn init_session_db(tx: &Transaction<'_>) -> Result<(), StoreError> {
             file_ino INTEGER NOT NULL,
             byte_offset INTEGER NOT NULL,
             pre_offset_hash TEXT NOT NULL,
-            last_seq INTEGER NOT NULL,
-            ingest_state TEXT NOT NULL,
-            compaction_gen INTEGER NOT NULL DEFAULT 0
+            last_seq INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS events (
             seq INTEGER PRIMARY KEY,
@@ -194,6 +193,13 @@ pub(crate) fn init_session_db(tx: &Transaction<'_>) -> Result<(), StoreError> {
             model TEXT,
             usage_json TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS skipped_rows (
+            reason TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            row_count INTEGER NOT NULL,
+            PRIMARY KEY (reason, kind, seq)
+        ) WITHOUT ROWID;
         CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(content, tokenize='unicode61', content='');
         CREATE VIRTUAL TABLE IF NOT EXISTS events_trigram USING fts5(content, tokenize='trigram', content='');",
     )?;
@@ -215,6 +221,7 @@ pub(crate) fn reset_session_db(tx: &Transaction<'_>) -> Result<(), StoreError> {
          DROP TABLE IF EXISTS tool_calls;
          DROP TABLE IF EXISTS model_changes;
          DROP TABLE IF EXISTS replies;
+         DROP TABLE IF EXISTS skipped_rows;
          DROP TABLE IF EXISTS events;
          DROP TABLE IF EXISTS ingest_meta;",
     )?;
@@ -228,13 +235,12 @@ pub(crate) struct StoredIngestMeta {
     pub(crate) byte_offset: u64,
     pub(crate) pre_offset_hash: String,
     pub(crate) last_seq: u64,
-    pub(crate) compaction_gen: u32,
 }
 
 pub(crate) fn load_ingest_meta(conn: &Connection) -> Result<Option<StoredIngestMeta>, StoreError> {
     let meta = conn
         .query_row(
-            "SELECT transcript_path, file_dev, file_ino, byte_offset, pre_offset_hash, last_seq, compaction_gen
+            "SELECT transcript_path, file_dev, file_ino, byte_offset, pre_offset_hash, last_seq
              FROM ingest_meta WHERE id = 1",
             [],
             |r| {
@@ -245,7 +251,6 @@ pub(crate) fn load_ingest_meta(conn: &Connection) -> Result<Option<StoredIngestM
                     byte_offset: r.get(3)?,
                     pre_offset_hash: r.get(4)?,
                     last_seq: r.get(5)?,
-                    compaction_gen: r.get(6)?,
                 })
             },
         )

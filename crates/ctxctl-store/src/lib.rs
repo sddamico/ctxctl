@@ -24,7 +24,7 @@ use thiserror::Error;
 
 use connection::ensure_dir_0700;
 
-pub use ingest::IngestOutcome;
+pub use ingest::{IngestOutcome, RebuildReason};
 pub use query::{EventCounts, EventOrder, RecordedUsage, StoredRedactedEvent};
 pub use registry::{CallBinding, SessionRecord};
 pub use session_archive::{SCHEMA_VERSION, SessionArchive};

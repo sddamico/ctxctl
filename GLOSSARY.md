@@ -24,13 +24,15 @@
 
 **Workspace Snapshot**: a timestamped git observation of a working tree (`Clean`, `Dirty`, `Detached`, `OperationInProgress`, `NotARepo`, `Unavailable`), labeled as shared checkout state and never attributed to one session. `Unavailable` says why git couldn't answer, and `Dirty` counts every changed path but lists only the first 50. Captured at `SessionStart` on Claude Code and Codex, and at `PreCompact` on Claude Code.
 
-**Archive**: `registry.db` (sessions, per-call bindings, workspace snapshots) plus a file per session in `sessions/` (`0600`) holding contentless word + trigram FTS5 indexes over `RedactedText` and `IngestState` metadata. The file's name has the versions of the schema, the parser and the redactor that made it, and a build of `ctxctl` reads only its own. `SessionArchive` is one session's file, opened once for all that a call reads from it.
+**Archive**: `registry.db` (sessions, per-call bindings, workspace snapshots) plus a file per session in `sessions/` (`0600`) holding contentless word + trigram FTS5 indexes over `RedactedText` and the place where the last ingest stopped. The file's name has the versions of the schema, the parser and the redactor that made it, and a build of `ctxctl` reads only its own. `SessionArchive` is one session's file, opened once for all that a call reads from it.
 
 **Redacted Text**: canonical text emitted by `SourceReader` after deterministic secret redaction. Raw unredacted transcript text never leaves `ctxctl-store`; indexing, literal confirmation, previews, reads, and checkpoint quotes all consume `RedactedText` with unified redacted-character offsets and cursors. The name of a tool, a model or a media type is a `RedactedName`, which a model gets without a frame.
 
 **Framed Text**: `RedactedText` in the `<archived-transcript-excerpt untrusted="true">` tags that tell a model not to take it as instructions, with any such tag inside it escaped. `Framed` in `crates/ctxctl` is the only maker.
 
-**Ingest State**: the incremental ingestion state of a transcript file — `Synced`, `PartialLine`, `RotatedOrTruncated`, or `Forked`, verified by file identity, length, and pre-offset digest.
+**Ingest Outcome**: what one ingest of a transcript did: how many events it added, whether the harness was still writing the last row, and the `RebuildReason` if it indexed the session again from the start. That is `OlderArchive`, `TranscriptReplaced` (another file, or a shorter one) or `TranscriptRewritten` (the digest of the indexed rows changed).
+
+**Skipped Rows**: how many rows of a transcript the archive has nothing of, though they may hold something: those of a type that the parser doesn't know, counted by type, and those that aren't JSON objects. `context_inspect`'s summary and `ctxctl inspect` show them.
 
 **Read Cutoff**: `ReadCutoff::Live` or `ReadCutoff::At(EventSeq)`, given when an archive is opened, so that a replay can't read past `t_cut`. The archive then answers as it would have just before the next event: with the model, usage, cost and confirmed effects of that moment. What a row without an event says, such as a token count, belongs to the event before it.
 

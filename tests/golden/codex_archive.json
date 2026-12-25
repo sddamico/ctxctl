@@ -1,7 +1,7 @@
 {
   "versions": {
     "REDACTOR_VERSION": 7,
-    "SCHEMA_VERSION": 2,
+    "SCHEMA_VERSION": 3,
     "parser_version(codex)": 4
   },
   "cases": [
@@ -906,19 +906,74 @@
           "CREATE TABLE events ( seq INTEGER PRIMARY KEY, source_offset INTEGER NOT NULL, source_len INTEGER NOT NULL, provenance TEXT NOT NULL, tool_name TEXT, est_tokens INTEGER NOT NULL, redacted_char_len INTEGER NOT NULL, is_compaction_boundary INTEGER NOT NULL DEFAULT 0, payload_kind TEXT NOT NULL, effect_json TEXT NOT NULL )",
           "CREATE VIRTUAL TABLE events_fts USING fts5(content, tokenize='unicode61', content='')",
           "CREATE VIRTUAL TABLE events_trigram USING fts5(content, tokenize='trigram', content='')",
-          "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL, ingest_state TEXT NOT NULL, compaction_gen INTEGER NOT NULL DEFAULT 0 )",
+          "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL )",
           "CREATE TABLE model_changes ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, model TEXT, context_window INTEGER )",
           "CREATE TABLE replies ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, reply_id TEXT NOT NULL, model TEXT, usage_json TEXT NOT NULL )",
+          "CREATE TABLE skipped_rows ( reason TEXT NOT NULL, kind TEXT NOT NULL, seq INTEGER NOT NULL, row_count INTEGER NOT NULL, PRIMARY KEY (reason, kind, seq) ) WITHOUT ROWID",
           "CREATE TABLE tool_calls ( call_id TEXT NOT NULL, event_seq INTEGER NOT NULL, effect_idx INTEGER NOT NULL, confirmed_seq INTEGER, PRIMARY KEY (call_id, event_seq, effect_idx) ) WITHOUT ROWID"
         ],
         "session": [
           {
             "byte_offset": 11239,
-            "compaction_gen": 4,
             "id": 1,
-            "ingest_state": "synced",
             "last_seq": 45,
             "pre_offset_hash": "2cfc00107eb130b2"
+          }
+        ],
+        "skipped_rows": [
+          {
+            "kind": "",
+            "reason": "invalid",
+            "row_count": 1,
+            "seq": 7
+          },
+          {
+            "kind": "",
+            "reason": "unrecognized",
+            "row_count": 1,
+            "seq": 45
+          },
+          {
+            "kind": "event_msg",
+            "reason": "unrecognized",
+            "row_count": 2,
+            "seq": 23
+          },
+          {
+            "kind": "event_msg.item_completed",
+            "reason": "unrecognized",
+            "row_count": 2,
+            "seq": 41
+          },
+          {
+            "kind": "event_msg.item_completed.WebSearch",
+            "reason": "unrecognized",
+            "row_count": 1,
+            "seq": 41
+          },
+          {
+            "kind": "event_msg.new_event",
+            "reason": "unrecognized",
+            "row_count": 1,
+            "seq": 45
+          },
+          {
+            "kind": "new_row",
+            "reason": "unrecognized",
+            "row_count": 1,
+            "seq": 45
+          },
+          {
+            "kind": "response_item",
+            "reason": "unrecognized",
+            "row_count": 2,
+            "seq": 23
+          },
+          {
+            "kind": "response_item.new_item",
+            "reason": "unrecognized",
+            "row_count": 1,
+            "seq": 45
           }
         ],
         "tool_calls": [],
@@ -1120,21 +1175,21 @@
           "CREATE TABLE events ( seq INTEGER PRIMARY KEY, source_offset INTEGER NOT NULL, source_len INTEGER NOT NULL, provenance TEXT NOT NULL, tool_name TEXT, est_tokens INTEGER NOT NULL, redacted_char_len INTEGER NOT NULL, is_compaction_boundary INTEGER NOT NULL DEFAULT 0, payload_kind TEXT NOT NULL, effect_json TEXT NOT NULL )",
           "CREATE VIRTUAL TABLE events_fts USING fts5(content, tokenize='unicode61', content='')",
           "CREATE VIRTUAL TABLE events_trigram USING fts5(content, tokenize='trigram', content='')",
-          "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL, ingest_state TEXT NOT NULL, compaction_gen INTEGER NOT NULL DEFAULT 0 )",
+          "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL )",
           "CREATE TABLE model_changes ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, model TEXT, context_window INTEGER )",
           "CREATE TABLE replies ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, reply_id TEXT NOT NULL, model TEXT, usage_json TEXT NOT NULL )",
+          "CREATE TABLE skipped_rows ( reason TEXT NOT NULL, kind TEXT NOT NULL, seq INTEGER NOT NULL, row_count INTEGER NOT NULL, PRIMARY KEY (reason, kind, seq) ) WITHOUT ROWID",
           "CREATE TABLE tool_calls ( call_id TEXT NOT NULL, event_seq INTEGER NOT NULL, effect_idx INTEGER NOT NULL, confirmed_seq INTEGER, PRIMARY KEY (call_id, event_seq, effect_idx) ) WITHOUT ROWID"
         ],
         "session": [
           {
             "byte_offset": 2603,
-            "compaction_gen": 1,
             "id": 1,
-            "ingest_state": "synced",
             "last_seq": 6,
             "pre_offset_hash": "4a2e9eed5e3e756d"
           }
         ],
+        "skipped_rows": [],
         "tool_calls": [],
         "trigrams": {
           "1": "# agents.md instructions for /repo\n\n<instructions>\nrun cargo test before you finish.\n</instructions>\n<environment_context>\n  <cwd>/repo</cwd>\n  <shell>zsh</shell>\n</environment_context>",
@@ -1255,21 +1310,21 @@
           "CREATE TABLE events ( seq INTEGER PRIMARY KEY, source_offset INTEGER NOT NULL, source_len INTEGER NOT NULL, provenance TEXT NOT NULL, tool_name TEXT, est_tokens INTEGER NOT NULL, redacted_char_len INTEGER NOT NULL, is_compaction_boundary INTEGER NOT NULL DEFAULT 0, payload_kind TEXT NOT NULL, effect_json TEXT NOT NULL )",
           "CREATE VIRTUAL TABLE events_fts USING fts5(content, tokenize='unicode61', content='')",
           "CREATE VIRTUAL TABLE events_trigram USING fts5(content, tokenize='trigram', content='')",
-          "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL, ingest_state TEXT NOT NULL, compaction_gen INTEGER NOT NULL DEFAULT 0 )",
+          "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL )",
           "CREATE TABLE model_changes ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, model TEXT, context_window INTEGER )",
           "CREATE TABLE replies ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, reply_id TEXT NOT NULL, model TEXT, usage_json TEXT NOT NULL )",
+          "CREATE TABLE skipped_rows ( reason TEXT NOT NULL, kind TEXT NOT NULL, seq INTEGER NOT NULL, row_count INTEGER NOT NULL, PRIMARY KEY (reason, kind, seq) ) WITHOUT ROWID",
           "CREATE TABLE tool_calls ( call_id TEXT NOT NULL, event_seq INTEGER NOT NULL, effect_idx INTEGER NOT NULL, confirmed_seq INTEGER, PRIMARY KEY (call_id, event_seq, effect_idx) ) WITHOUT ROWID"
         ],
         "session": [
           {
             "byte_offset": 1831,
-            "compaction_gen": 0,
             "id": 1,
-            "ingest_state": "synced",
             "last_seq": 5,
             "pre_offset_hash": "aa306cbb8ac037ca"
           }
         ],
+        "skipped_rows": [],
         "tool_calls": [],
         "trigrams": {
           "1": "[tool_call:exec] text(await tools.exec_command({cmd:'cat src/client.rs'}));text(await tools.apply_patch(`*** begin patch\n*** add file: src/backoff.rs\n+pub fn wait() {}\n*** update file: src/client.rs\n@@\n-retry()\n+wait()\n*** end patch`));text(await tools.exec_command({cmd:'cargo test && git status'}))",
@@ -1299,19 +1354,26 @@
           "CREATE TABLE events ( seq INTEGER PRIMARY KEY, source_offset INTEGER NOT NULL, source_len INTEGER NOT NULL, provenance TEXT NOT NULL, tool_name TEXT, est_tokens INTEGER NOT NULL, redacted_char_len INTEGER NOT NULL, is_compaction_boundary INTEGER NOT NULL DEFAULT 0, payload_kind TEXT NOT NULL, effect_json TEXT NOT NULL )",
           "CREATE VIRTUAL TABLE events_fts USING fts5(content, tokenize='unicode61', content='')",
           "CREATE VIRTUAL TABLE events_trigram USING fts5(content, tokenize='trigram', content='')",
-          "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL, ingest_state TEXT NOT NULL, compaction_gen INTEGER NOT NULL DEFAULT 0 )",
+          "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL )",
           "CREATE TABLE model_changes ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, model TEXT, context_window INTEGER )",
           "CREATE TABLE replies ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, reply_id TEXT NOT NULL, model TEXT, usage_json TEXT NOT NULL )",
+          "CREATE TABLE skipped_rows ( reason TEXT NOT NULL, kind TEXT NOT NULL, seq INTEGER NOT NULL, row_count INTEGER NOT NULL, PRIMARY KEY (reason, kind, seq) ) WITHOUT ROWID",
           "CREATE TABLE tool_calls ( call_id TEXT NOT NULL, event_seq INTEGER NOT NULL, effect_idx INTEGER NOT NULL, confirmed_seq INTEGER, PRIMARY KEY (call_id, event_seq, effect_idx) ) WITHOUT ROWID"
         ],
         "session": [
           {
             "byte_offset": 12,
-            "compaction_gen": 0,
             "id": 1,
-            "ingest_state": "partial_line",
             "last_seq": 0,
             "pre_offset_hash": "d92bdddbdf4f3d48"
+          }
+        ],
+        "skipped_rows": [
+          {
+            "kind": "",
+            "reason": "invalid",
+            "row_count": 3,
+            "seq": 0
           }
         ],
         "tool_calls": [],

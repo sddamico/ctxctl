@@ -556,6 +556,35 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_summary_counts_the_rows_that_left_nothing_and_fits_what_each_harness_shows() {
+        let summary =
+            |session: &(CtxApp, Binding)| call(session, "context_inspect", json!({"detail": "summary"})).unwrap();
+        let tmp = TempDir::new().unwrap();
+        let session = pinned(&tmp, &["hello".into()], Harness::Agy);
+        let transcript = tmp.path().join("transcript.jsonl");
+        assert!(!summary(&session).contains("skipped_rows"));
+
+        write_transcript(&transcript, "{\"type\":\"NEW_KIND\"}\n[1]\n");
+        let answer: Value = serde_json::from_str(&summary(&session)).unwrap();
+        assert_eq!(
+            answer["skipped_rows"],
+            json!({"unrecognized": [{"kind": "NEW_KIND", "rows": 1}], "other_unrecognized": 0, "invalid": 1})
+        );
+
+        // A control character takes six bytes of JSON.
+        let kinds = (0..200).map(|n| format!("{n}{}\n", "\u{1}".repeat(900)));
+        let rows = kinds.map(|kind| format!("{}\n", json!({ "type": kind })));
+        write_transcript(&transcript, &rows.collect::<String>());
+        let longest = summary(&session);
+        let max_bytes = [Harness::Claude, Harness::Codex, Harness::Agy].map(PolicyLimits::tool_result_max_bytes);
+        assert!(
+            max_bytes.iter().all(|max| longest.len() < *max),
+            "{} bytes",
+            longest.len()
+        );
+    }
+
     /// Text that takes a different number of characters, bytes, JSON bytes and framed bytes.
     fn text_of_every_width() -> impl Strategy<Value = String> {
         let piece = select(vec![

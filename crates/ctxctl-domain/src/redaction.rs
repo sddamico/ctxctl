@@ -62,6 +62,15 @@ impl RedactedName {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The first `max_chars` characters, with a `…` for the rest.
+    #[must_use]
+    pub fn shortened(self, max_chars: usize) -> Self {
+        match self.0.char_indices().nth(max_chars) {
+            Some((end, _)) => Self(format!("{}…", self.0.get(..end).unwrap_or_default())),
+            None => self,
+        }
+    }
 }
 
 /// Deterministic, zero-dependency secret redactor.

@@ -16,7 +16,7 @@ use thiserror::Error;
 
 pub use archive::{
     EventPreview, EventSummary, HumanQuote, InspectDetail, ReadCursor, ReadPage, ReadPayload, SearchHit, SearchMode,
-    SearchQuery, SearchResults,
+    SearchQuery, SearchResults, SkippedRows, UnrecognizedRows,
 };
 pub use redaction::{REDACTED_MARKER, REDACTOR_VERSION, RedactedName, RedactedText, Redactor};
 pub use usage::{
@@ -413,16 +413,6 @@ pub struct PostCompactContext {
 pub enum ReadCutoff {
     Live,
     At(EventSeq),
-}
-
-/// Incremental transcript ingestion state machine.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum IngestState {
-    Synced,
-    PartialLine,
-    RotatedOrTruncated,
-    Forked,
 }
 
 /// Transcript-derived count of compaction boundaries observed in a session.

@@ -5,11 +5,13 @@ use std::collections::{HashMap, HashSet};
 use ctxctl_domain::{
     ArtifactTrail, CompactionGeneration, EventPreview, EventSeq, EventSummary, HumanQuote, PolicyLimits, Provenance,
     REDACTOR_VERSION, ReadCursor, ReadError, ReadPage, ReadPayload, RedactedName, RedactedText, Redactor, ReplyUsage,
-    SearchError, SearchHit, SearchMode, SearchQuery, SearchResults, SessionUsage, ToolEffect,
+    SearchError, SearchHit, SearchMode, SearchQuery, SearchResults, SessionUsage, SkippedRows, ToolEffect,
+    UnrecognizedRows,
 };
 use rusqlite::{OptionalExtension, params};
 
 use crate::StoreError;
+use crate::ingest::SkipReason;
 use crate::session_archive::SessionArchive;
 use crate::source::{EventKind, read_redacted_event, redact_name};
 
@@ -335,6 +337,27 @@ impl SessionArchive {
             usage,
         })
     }
+
+    pub fn skipped_rows(&self) -> Result<SkippedRows, StoreError> {
+        let count = |reason: SkipReason| {
+            let mut stmt = self.conn.prepare(
+                "SELECT kind, SUM(row_count) FROM skipped_rows WHERE reason = ?1 GROUP BY kind ORDER BY 2 DESC, kind",
+            )?;
+            let rows = stmt.query_map(params![reason.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<Result<Vec<(String, u64)>, _>>()
+        };
+        let total = |rows: Vec<(String, u64)>| rows.into_iter().map(|(_, rows)| rows).sum();
+        let unrecognized = count(SkipReason::Unrecognized)?;
+        let named = unrecognized.into_iter().map(|(kind, rows)| UnrecognizedRows {
+            kind: Redactor.redact_name(&kind),
+            rows,
+        });
+        Ok(SkippedRows {
+            unrecognized: named.collect(),
+            other_unrecognized: total(count(SkipReason::OtherUnrecognized)?),
+            invalid: total(count(SkipReason::Invalid)?),
+        })
+    }
 }
 
 fn sql_limit(limit: usize) -> i64 {
@@ -374,7 +397,7 @@ mod tests {
     use super::*;
     use std::fs;
 
-    use ctxctl_domain::{EffectStatus, IngestState, REDACTED_MARKER, ReadCutoff, SessionKey, UnreadableCause};
+    use ctxctl_domain::{EffectStatus, REDACTED_MARKER, ReadCutoff, SessionKey, UnreadableCause};
     use serde_json::json;
     use tempfile::TempDir;
 
@@ -395,7 +418,6 @@ mod tests {
         };
         let clock = FixedClock(1_700_000_000);
         let outcome = store.ingest_session(&key, &transcript, &clock).unwrap();
-        assert_eq!(outcome.state, IngestState::Synced);
         assert_eq!(outcome.new_events, 6);
 
         // Verify raw SQLite DB bytes never contain the planted secret.

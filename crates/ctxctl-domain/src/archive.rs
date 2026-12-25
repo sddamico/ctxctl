@@ -177,6 +177,35 @@ impl InspectDetail {
     }
 }
 
+/// The rows of a transcript that its archive has nothing of, though they may hold something.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct SkippedRows {
+    /// The types of row that the parser doesn't know, the most frequent first.
+    pub unrecognized: Vec<UnrecognizedRows>,
+    /// Unrecognized rows of the types that came after the archive had as many as it lists.
+    pub other_unrecognized: u64,
+    /// Rows that aren't JSON objects.
+    pub invalid: u64,
+}
+
+impl SkippedRows {
+    pub fn is_empty(&self) -> bool {
+        self.all_unrecognized() == 0 && self.invalid == 0
+    }
+
+    pub fn all_unrecognized(&self) -> u64 {
+        let listed = self.unrecognized.iter().map(|rows| rows.rows).sum::<u64>();
+        listed.saturating_add(self.other_unrecognized)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UnrecognizedRows {
+    /// Empty if the rows have no type.
+    pub kind: RedactedName,
+    pub rows: u64,
+}
+
 /// One event in a list of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EventSummary {

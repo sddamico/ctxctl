@@ -157,6 +157,11 @@ fn with_causes(err: &(dyn Error + 'static)) -> String {
 
 fn run_inspect(app: &CtxApp, json_out: bool) -> Result<(), String> {
     let sessions = app.list_sessions().map_err(|e| with_causes(&e))?;
+    for s in &sessions {
+        if let Err(err) = &s.skipped {
+            eprintln!("ctxctl: {}: {}", s.canonical_id, with_causes(err));
+        }
+    }
     if json_out {
         let rows: Vec<_> = sessions
             .iter()
@@ -168,6 +173,7 @@ fn run_inspect(app: &CtxApp, json_out: bool) -> Result<(), String> {
                     "started_at": s.started_at,
                     "last_seen_at": s.last_seen_at,
                     "last_meter_turn": s.last_meter_turn,
+                    "skipped_rows": s.skipped.as_ref().ok().and_then(Option::as_ref),
                 })
             })
             .collect();
@@ -179,13 +185,20 @@ fn run_inspect(app: &CtxApp, json_out: bool) -> Result<(), String> {
         return Ok(());
     }
     for s in sessions {
-        println!(
-            "{}  ({})  turn={}  {}",
+        print!(
+            "{}  ({})  turn={}",
             s.canonical_id,
             s.harness.as_str(),
-            s.last_meter_turn,
-            s.transcript_path.display()
+            s.last_meter_turn
         );
+        if let Ok(Some(skipped)) = s.skipped {
+            print!(
+                "  unrecognized={}  invalid={}",
+                skipped.all_unrecognized(),
+                skipped.invalid
+            );
+        }
+        println!("  {}", s.transcript_path.display());
     }
     Ok(())
 }

@@ -15,7 +15,7 @@ ctxctl-domain       Pure types, Provenance, ArtifactTrail fold, redaction,
   ┌────┴────────────────┐
 ctxctl-transcript   ctxctl-store
 (pure harness       (registry.db + a file per session, SourceReader -> RedactedText,
- JSONL parsers ->    contentless word+trigram FTS5, IngestState, ReadCutoff)
+ JSONL parsers ->    contentless word+trigram FTS5, IngestOutcome, ReadCutoff)
  SourceEvent +
  ToolEffect)
   ▲    ▲
@@ -76,7 +76,7 @@ Review has to catch the rest: a rule in a handler, a handler that binds its sess
 - **Fast MCP startup**: `ctxctl mcp` never ingests on startup, because Claude Code's `alwaysLoad: true` puts it on the session startup path
 - **Raise `parser_version` when a parser changes, `REDACTOR_VERSION` when a redaction rule does, and `SCHEMA_VERSION` when an archive's tables or what `ingest_session` puts in them do**: archives made by the old code are then replaced on their next use. The `versions` test in `ctxctl-store` fails until you do. Then record the new results with `UPDATE_GOLDEN=1 cargo test -p ctxctl-store --test versions`
 - **Give the `versions` test an input for each new branch**: add a row to `tests/fixtures/transcripts/<harness>_every_row.jsonl`, or a command or text to `crates/ctxctl-store/tests/versions/inputs.rs`. Record it before you change the parser, because the test can't tell what the old code made of an input it never saw. Only `xtask compare` can, at the next release
-- **Say which rows a parser leaves out**: `parse_line` gives a row type it doesn't know as `Unrecognized`, so a type that a harness adds isn't lost in silence. Put one in the parser's `BOOKKEEPING` lists only once you have looked at real rows of it and found nothing that should be archived. An `Unrecognized` kind is the transcript's text, so redact it like the name of a tool
+- **Say which rows a parser leaves out**: `parse_line` gives a row type it doesn't know as `Unrecognized`, so a type that a harness adds isn't lost in silence. Put one in the parser's `BOOKKEEPING` lists only once you have looked at real rows of it and found nothing that should be archived. The archive counts the others as `SkippedRows`. Their kind is the transcript's text and a model reads it without a frame, so it is redacted and cut before it is stored, and an archive lists only so many
 - **An archive ends at its cutoff**: `archive_at` takes the `ReadCutoff`, and its temporary views hide every row after it, so a query has nothing to remember. Store a fact in a row of its own with the `seq` of its event, give a new table a view in `hide_after`, and never rewrite a row for something that happened later
 - **Bound tool output**: a long session's trail ran to 386 KB before it was capped. Keep edits and creates ahead of reads and execs, drop the earliest first, and report what was omitted. `PolicyLimits::tool_result_max_bytes` is what each harness shows inline, and `ctxctl`'s `mcp/present.rs` keeps every answer within it: lists drop their last entries and count them, and a read stops earlier with a cursor that goes on from there. Measure the JSON that is sent, because escapes make it longer than the text
 - **Refuse wrong arguments, and say what is allowed**: `mcp/args.rs` makes both a tool's schema and the check on its arguments from one list, which takes its names from the domain's enums and its bounds from `PolicyLimits`. An argument the tool doesn't have is refused too. Before you make one stricter, count what models have sent in local transcripts
@@ -104,7 +104,7 @@ What fails when a rule is broken:
 | One write transaction | clippy denies every way to start a transaction outside `begin_write`, which locks at once; `overlapping_ingests_index_every_row_once` |
 | Fast MCP startup | `an_mcp_server_indexes_nothing_until_a_tool_is_called` |
 | Raise the versions | the `versions` test; `xtask compare` before a release |
-| Say which rows a parser leaves out | `ParseOutcome` has a case for each, and clippy denies a `_` arm; `a_type_that_no_parser_knows_is_named` |
+| Say which rows a parser leaves out | `ParseOutcome` has a case for each, and clippy denies a `_` arm; `a_type_that_no_parser_knows_is_named`, `rows_that_leave_nothing_in_the_archive_are_counted_once`, `a_type_of_row_is_redacted_and_cut_before_it_is_stored` |
 | An archive ends at its cutoff | `a_query_can_only_reach_past_the_cutoff_in_an_index`, `a_cutoff_shows_a_session_as_it_was_at_that_event` |
 | Bounded tool output | `the_longest_answers_fit_what_each_harness_shows`, `the_pages_of_a_read_fit_and_join_up_to_the_whole_event`, `a_trail_cut_to_a_byte_budget_keeps_the_latest_changes_and_counts_the_rest` |
 | Refuse wrong arguments | `wrong_arguments_are_refused_with_what_is_allowed`, `what_models_send_is_accepted`, `every_name_is_listed_as_it_is_written` |

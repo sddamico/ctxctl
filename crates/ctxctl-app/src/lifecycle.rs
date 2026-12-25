@@ -32,26 +32,24 @@ impl CtxApp {
         if key.harness() == Harness::Agy && !self.config.agy_meter {
             return Ok(None);
         }
-        if !self.ingest_if_written(&session)? {
+        if !session.transcript_path().exists() {
             return Ok(None);
         }
-        let Some(recorded) = self.store.recorded_usage(key, session.cutoff())? else {
-            return Ok(None);
-        };
+        let recorded = self.up_to_date_archive(&session)?.recorded_usage()?;
         let Some(last) = recorded.usage.last() else {
             return Ok(None);
         };
         if !self.store.claim_meter_turn(key, recorded.usage.turns)? {
             return Ok(None);
         }
-        let usage = self.context_usage(key.harness(), Some(&recorded));
+        let usage = self.context_usage(key.harness(), &recorded);
         let elapsed_secs = self.clock.now_unix_secs().saturating_sub(recorded.started_at);
         Ok(Some(MeterSnapshot {
             turn: recorded.usage.turns,
             context_tokens: last.context_tokens,
             context_window: usage.context_window,
             compaction_limit: usage.compaction_limit,
-            cumulative: recorded.usage.cumulative,
+            cumulative: recorded.usage.cumulative(),
             estimated_cost_usd: usage.estimated_cost_usd,
             elapsed_secs,
         }))
@@ -85,13 +83,18 @@ impl CtxApp {
         // What the archive already holds is worth handing back even if the rest can't be indexed.
         failures.extend(self.ingest_if_written(&session).map_err(StepError::Index).err());
         if workspace.is_none() {
-            match self.store.latest_workspace_snapshot(session.key()) {
+            match self.store.latest_workspace_snapshot(session.key(), session.cutoff()) {
                 Ok(latest) => workspace = latest,
                 Err(err) => failures.push(StepError::CaptureWorkspace(err.into())),
             }
         }
-        let lost_context = match self.store.artifact_trail(session.key(), session.cutoff()) {
-            Ok(trail) => Some(PostCompactContext { trail, workspace }),
+        let archive = self.store.archive_at(session.key(), session.cutoff());
+        let trail = archive.and_then(|archive| archive.map(|archive| archive.artifact_trail()).transpose());
+        let lost_context = match trail {
+            Ok(trail) => Some(PostCompactContext {
+                trail: trail.unwrap_or_default(),
+                workspace,
+            }),
             Err(err) => {
                 failures.push(StepError::ListFiles(err.into()));
                 None
@@ -100,13 +103,12 @@ impl CtxApp {
         SessionStarted { lost_context, failures }
     }
 
-    /// Whether there was a transcript to index. A harness can run a session's first hooks before it writes one.
-    fn ingest_if_written(&self, session: &BoundSession) -> Result<bool, AppError> {
-        let written = session.transcript_path().exists();
-        if written {
+    /// A harness can run a session's first hooks before it writes the transcript.
+    fn ingest_if_written(&self, session: &BoundSession) -> Result<(), AppError> {
+        if session.transcript_path().exists() {
             self.ingest(session)?;
         }
-        Ok(written)
+        Ok(())
     }
 
     /// The checkout as it is now, even if that can't be recorded.

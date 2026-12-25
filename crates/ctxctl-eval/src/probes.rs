@@ -83,8 +83,13 @@ pub fn extract_windows(
     store
         .ingest_session(&candidate.session_key, &candidate.transcript_path, &ZeroClock)
         .map_err(|e| e.to_string())?;
-    let all_events = store
-        .load_redacted_events(&candidate.session_key, ReadCutoff::Live)
+    let archive_at = |cutoff| {
+        let archive = store.archive_at(&candidate.session_key, cutoff);
+        let archive = archive.map_err(|e| e.to_string())?;
+        archive.ok_or_else(|| "the session has no archive".to_string())
+    };
+    let all_events = archive_at(ReadCutoff::Live)?
+        .load_redacted_events()
         .map_err(|e| e.to_string())?;
 
     // Find every compaction boundary and the native summary event immediately following it.
@@ -106,15 +111,11 @@ pub fn extract_windows(
             continue;
         }
         let cutoff_seq = EventSeq(boundary_seq.0.saturating_sub(1));
-        let cutoff = ReadCutoff::At(cutoff_seq);
+        let archive = archive_at(ReadCutoff::At(cutoff_seq))?;
         let k = b_idx.saturating_add(1);
 
-        let trail = store
-            .artifact_trail(&candidate.session_key, cutoff)
-            .map_err(|e| e.to_string())?;
-        let human_quotes = store
-            .load_human_quotes(&candidate.session_key, cutoff)
-            .map_err(|e| e.to_string())?;
+        let trail = archive.artifact_trail().map_err(|e| e.to_string())?;
+        let human_quotes = archive.load_human_quotes().map_err(|e| e.to_string())?;
 
         // Only from events <= t_cut.
         let ckpt_input = CheckpointInput {

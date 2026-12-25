@@ -5,10 +5,10 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use ctxctl_domain::{
-    Clock, EffectStatus, EventSeq, IngestState, Redactor, SessionKey, SessionUsage, ToolEffect, estimate_tokens,
+    Clock, EventSeq, IngestState, Redactor, ReplyUsage, SessionKey, ToolEffect, UsageSnapshot, estimate_tokens,
 };
-use ctxctl_transcript::{EventPayload, ParseOutcome, ToolOutcome, parse_line};
-use rusqlite::{Transaction, params};
+use ctxctl_transcript::{EventPayload, Facts, ParseOutcome, ToolOutcome, parse_line};
+use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::connection::{begin_write, open_conn};
 use crate::session_archive::{init_session_db, load_ingest_meta, reset_session_db};
@@ -49,38 +49,31 @@ impl ArchiveStore {
         let existing = load_ingest_meta(&tx)?;
         let is_new = existing.is_none();
 
-        let (mut byte_offset, mut last_seq, mut model, mut context_window, mut usage, mut compaction_gen) =
-            if let Some(m) = existing {
-                if m.transcript_path != transcript_path.to_string_lossy()
-                    || m.file_dev != file_dev
-                    || m.file_ino != file_ino
-                    || file_len < m.byte_offset
-                {
-                    reset_reason = Some(IngestState::RotatedOrTruncated);
-                    (0u64, 0u64, None, None, SessionUsage::default(), 0u32)
-                } else {
-                    let current_hash = hash_prefix_before_offset(transcript_path, m.byte_offset)?;
-                    if current_hash != m.pre_offset_hash {
-                        reset_reason = Some(IngestState::Forked);
-                        (0u64, 0u64, None, None, SessionUsage::default(), 0u32)
-                    } else {
-                        (
-                            m.byte_offset,
-                            m.last_seq,
-                            m.model,
-                            m.context_window,
-                            m.usage,
-                            m.compaction_gen,
-                        )
-                    }
-                }
+        let (mut byte_offset, mut last_seq, mut compaction_gen) = if let Some(m) = existing {
+            if m.transcript_path != transcript_path.to_string_lossy()
+                || m.file_dev != file_dev
+                || m.file_ino != file_ino
+                || file_len < m.byte_offset
+            {
+                reset_reason = Some(IngestState::RotatedOrTruncated);
+                (0u64, 0u64, 0u32)
             } else {
-                (0u64, 0u64, None, None, SessionUsage::default(), 0u32)
-            };
+                let current_hash = hash_prefix_before_offset(transcript_path, m.byte_offset)?;
+                if current_hash != m.pre_offset_hash {
+                    reset_reason = Some(IngestState::Forked);
+                    (0u64, 0u64, 0u32)
+                } else {
+                    (m.byte_offset, m.last_seq, m.compaction_gen)
+                }
+            }
+        } else {
+            (0u64, 0u64, 0u32)
+        };
 
         if reset_reason.is_some() {
             reset_session_db(&tx)?;
         }
+        let mut latest = LatestFacts::load(&tx)?;
 
         file.seek(SeekFrom::Start(byte_offset))?;
         let mut buf = Vec::new();
@@ -108,22 +101,17 @@ impl ArchiveStore {
                 Ok(ParseOutcome::Bookkeeping | ParseOutcome::Unrecognized { .. }) | Err(_) => continue,
             };
 
-            if let Some(m) = facts.model {
-                model = Some(m);
+            if event.is_some() {
+                last_seq = last_seq.saturating_add(1);
+                new_events = new_events.saturating_add(1);
             }
-            if let Some(win) = facts.context_window {
-                context_window = Some(win);
-            }
-            if let Some(u) = facts.usage {
-                usage.record(u);
-            }
-            // Correlate tool_result confirmations back to prior Attempted ToolEffects.
             for confirmation in &facts.confirmations {
                 match confirmation.outcome {
-                    ToolOutcome::Succeeded => confirm_tool_call(&tx, &confirmation.call_id)?,
+                    ToolOutcome::Succeeded => confirm_tool_call(&tx, &confirmation.call_id, last_seq)?,
                     ToolOutcome::Failed | ToolOutcome::Unknown => {}
                 }
             }
+            latest.record(&tx, last_seq, facts)?;
 
             let Some(event) = event else { continue };
             if event.is_compaction_boundary {
@@ -139,8 +127,6 @@ impl ArchiveStore {
                 .unzip();
             let effect_json = serde_json::to_string(&effects)?;
 
-            last_seq = last_seq.saturating_add(1);
-            new_events = new_events.saturating_add(1);
             tx.execute(
                 "INSERT INTO events (seq, source_offset, source_len, provenance, tool_name, est_tokens, redacted_char_len, is_compaction_boundary, payload_kind, effect_json)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
@@ -192,8 +178,8 @@ impl ArchiveStore {
 
         tx.execute(
             "INSERT OR REPLACE INTO ingest_meta
-             (id, transcript_path, file_dev, file_ino, byte_offset, pre_offset_hash, last_seq, ingest_state, model, context_window, usage_json, compaction_gen)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             (id, transcript_path, file_dev, file_ino, byte_offset, pre_offset_hash, last_seq, ingest_state, compaction_gen)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 transcript_path.to_string_lossy().to_string(),
                 file_dev.cast_signed(),
@@ -202,9 +188,6 @@ impl ArchiveStore {
                 pre_offset_hash,
                 last_seq,
                 ingest_state_str(final_state),
-                model,
-                context_window,
-                serde_json::to_string(&usage)?,
                 compaction_gen
             ],
         )?;
@@ -225,37 +208,77 @@ impl ArchiveStore {
     }
 }
 
-/// Confirms every effect of a call. A call ID that turns up again means its latest event.
-fn confirm_tool_call(tx: &Transaction<'_>, call_id: &str) -> Result<(), StoreError> {
-    let calls = tx
-        .prepare_cached(
-            "SELECT event_seq, effect_idx FROM tool_calls WHERE call_id = ?1
-             AND event_seq = (SELECT MAX(event_seq) FROM tool_calls WHERE call_id = ?1)",
-        )?
-        .query_map(params![call_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, usize>(1)?)))?
-        .collect::<Result<Vec<_>, _>>()?;
-    let Some(&(seq, _)) = calls.first() else {
-        return Ok(());
-    };
-    let json: String = tx.query_row("SELECT effect_json FROM events WHERE seq = ?1", params![seq], |r| {
-        r.get(0)
-    })?;
-    let mut effects: Vec<ToolEffect> = serde_json::from_str(&json)?;
-    for (_, idx) in calls {
-        if let Some(
-            ToolEffect::Read { status, .. }
-            | ToolEffect::Edit { status, .. }
-            | ToolEffect::Create { status, .. }
-            | ToolEffect::Exec { status, .. },
-        ) = effects.get_mut(idx)
-        {
-            *status = EffectStatus::Confirmed;
-        }
+/// What the rows so far say about the model and its replies, to tell what a new row changes.
+struct LatestFacts {
+    model: Option<String>,
+    context_window: Option<u64>,
+    /// With the model it came from.
+    reply: Option<(Option<String>, ReplyUsage)>,
+}
+
+impl LatestFacts {
+    fn load(tx: &Transaction<'_>) -> Result<Self, StoreError> {
+        let (model, context_window) = tx
+            .query_row(
+                "SELECT model, context_window FROM model_changes ORDER BY id DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or_default();
+        let reply: Option<(Option<String>, String, String)> = tx
+            .query_row(
+                "SELECT model, reply_id, usage_json FROM replies ORDER BY id DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let reply = match reply {
+            Some((model, reply_id, usage)) => {
+                let usage: UsageSnapshot = serde_json::from_str(&usage)?;
+                Some((model, ReplyUsage { reply_id, usage }))
+            }
+            None => None,
+        };
+        Ok(Self {
+            model,
+            context_window,
+            reply,
+        })
     }
-    tx.execute(
-        "UPDATE events SET effect_json = ?2 WHERE seq = ?1",
-        params![seq, serde_json::to_string(&effects)?],
-    )?;
+
+    /// Stores what differs from the row before. Most rows of a reply only repeat its usage.
+    fn record(&mut self, tx: &Transaction<'_>, seq: u64, facts: Facts) -> Result<(), StoreError> {
+        let model = facts.model.or_else(|| self.model.clone());
+        let context_window = facts.context_window.or(self.context_window);
+        if (&model, context_window) != (&self.model, self.context_window) {
+            tx.execute(
+                "INSERT INTO model_changes (seq, model, context_window) VALUES (?1, ?2, ?3)",
+                params![seq, model, context_window],
+            )?;
+            (self.model, self.context_window) = (model, context_window);
+        }
+        let reply = facts.usage.map(|reply| (self.model.clone(), reply));
+        if let Some((model, usage)) = &reply
+            && reply != self.reply
+        {
+            tx.execute(
+                "INSERT INTO replies (seq, reply_id, model, usage_json) VALUES (?1, ?2, ?3, ?4)",
+                params![seq, usage.reply_id, model, serde_json::to_string(&usage.usage)?],
+            )?;
+            self.reply = reply;
+        }
+        Ok(())
+    }
+}
+
+/// Confirms every effect of a call. A call ID that turns up again means its latest event.
+fn confirm_tool_call(tx: &Transaction<'_>, call_id: &str, seq: u64) -> Result<(), StoreError> {
+    tx.prepare_cached(
+        "UPDATE tool_calls SET confirmed_seq = ?2 WHERE call_id = ?1 AND confirmed_seq IS NULL
+         AND event_seq = (SELECT MAX(event_seq) FROM tool_calls WHERE call_id = ?1)",
+    )?
+    .execute(params![call_id, seq])?;
     Ok(())
 }
 
@@ -286,7 +309,7 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use ctxctl_domain::{Harness, REDACTOR_VERSION, ReadCutoff, SearchMode};
+    use ctxctl_domain::{EffectStatus, Harness, REDACTOR_VERSION, SearchMode};
     use ctxctl_transcript::parser_version;
     use rusqlite::Connection;
     use serde_json::json;
@@ -294,7 +317,7 @@ mod tests {
 
     use crate::SCHEMA_VERSION;
     use crate::session_archive::session_prefix;
-    use crate::testing::{FixedClock, ingested, prompt_row, query, search};
+    use crate::testing::{FixedClock, ingested, live, prompt_row, query, search};
 
     /// Opens a session's archive as another program would.
     fn open_behind_the_store(store: &ArchiveStore, key: &SessionKey) -> Connection {
@@ -336,20 +359,20 @@ mod tests {
         store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
 
         assert_eq!(
-            store.artifact_trail(&key, ReadCutoff::Live).unwrap().entries,
+            live(&store, &key).artifact_trail().unwrap().entries,
             [ToolEffect::Edit {
                 path: "/repo/src/client.rs".into(),
                 status: EffectStatus::Confirmed
             }]
         );
-        let meter = store.recorded_usage(&key, ReadCutoff::Live).unwrap().unwrap();
+        let meter = live(&store, &key).recorded_usage().unwrap();
         assert_eq!(
             meter.model.as_ref().map(|model| model.as_str()),
             Some("claude-opus-5-6")
         );
         assert_eq!(meter.usage.turns, 1);
         assert_eq!(meter.usage.last().unwrap().context_tokens, 42_000);
-        assert_eq!(meter.usage.cumulative.output_tokens, 90);
+        assert_eq!(meter.usage.cumulative().output_tokens, 90);
     }
 
     #[test]
@@ -390,7 +413,7 @@ mod tests {
 
             let rebuilt = store.ingest_session(&key, &transcript, &FixedClock(102)).unwrap();
             assert_eq!(rebuilt.new_events, first.new_events);
-            assert_eq!(store.artifact_trail(&key, ReadCutoff::Live).unwrap().entries.len(), 4);
+            assert_eq!(live(&store, &key).artifact_trail().unwrap().entries.len(), 4);
             assert!(!older.exists(), "{}", older.display());
             assert!(
                 store.claim_meter_turn(&key, 1).unwrap(),
@@ -507,7 +530,7 @@ mod tests {
         });
 
         store.ingest_session(&key, &transcript, &FixedClock(100)).unwrap();
-        let events = store.load_redacted_events(&key, ReadCutoff::Live).unwrap();
+        let events = live(&store, &key).load_redacted_events().unwrap();
         let texts: Vec<&str> = events.iter().map(|event| event.text.as_str()).collect();
         let expected: Vec<String> = (0..ROWS).map(|row| format!("row {row}")).collect();
         assert_eq!(texts, expected);
@@ -522,8 +545,9 @@ mod tests {
 
         // A directory opens like a file and fails when it is read, after the old archive is dropped.
         store.ingest_session(&key, tmp.path(), &FixedClock(100)).unwrap_err();
-        assert!(
-            store.recorded_usage(&key, ReadCutoff::Live).unwrap().is_some(),
+        assert_eq!(
+            live(&store, &key).event_counts().unwrap().total,
+            1,
             "the old archive is gone"
         );
 
@@ -615,15 +639,7 @@ mod tests {
         let count = json!({"type": "event_msg", "payload": {"type": "token_count", "info": {
             "total_token_usage": {"input_tokens": 9}, "last_token_usage": {"input_tokens": 9}}}});
         assert_eq!(ingest(&codex, count).indexed_through, None);
-        assert_eq!(
-            store
-                .recorded_usage(&codex, ReadCutoff::Live)
-                .unwrap()
-                .unwrap()
-                .usage
-                .turns,
-            1
-        );
+        assert_eq!(live(&store, &codex).recorded_usage().unwrap().usage.turns, 1);
 
         let claude = SessionKey::Claude {
             session_id: "s1".into(),
@@ -665,7 +681,7 @@ mod tests {
             path: path.into(),
             status,
         };
-        let trail = store.artifact_trail(&key, ReadCutoff::Live).unwrap();
+        let trail = live(&store, &key).artifact_trail().unwrap();
         assert_eq!(
             trail.entries,
             [

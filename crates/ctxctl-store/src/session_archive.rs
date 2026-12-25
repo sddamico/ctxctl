@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
-use ctxctl_domain::{Harness, REDACTOR_VERSION, SessionKey, SessionUsage};
+use ctxctl_domain::{Harness, REDACTOR_VERSION, ReadCutoff, SessionKey};
 use ctxctl_transcript::parser_version;
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
@@ -14,7 +14,7 @@ use crate::{ArchiveStore, SessionRecord, StoreError};
 
 /// Version of an archive's tables and of what `ingest_session` puts in them. Raise it when either
 /// changes, so archives made by the old code are replaced.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// The code that made an archive, the oldest first.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -66,15 +66,16 @@ pub(crate) fn session_prefix(canonical_id: &str) -> String {
     format!("{:016x}", fnv1a64(canonical_id.as_bytes()))
 }
 
-/// A session's archive, opened once for all that one call reads from it.
-pub(crate) struct SessionArchive {
+/// A session's archive as it was at a cutoff, opened once for all that one call reads from it.
+pub struct SessionArchive {
     pub(crate) record: SessionRecord,
+    /// Its views hide what came after the cutoff, so a query can't forget to.
     pub(crate) conn: Connection,
 }
 
 impl ArchiveStore {
     /// `None` for a session that was never registered or has no file yet.
-    pub(crate) fn open_archive(&self, key: &SessionKey) -> Result<Option<SessionArchive>, StoreError> {
+    pub fn archive_at(&self, key: &SessionKey, cutoff: ReadCutoff) -> Result<Option<SessionArchive>, StoreError> {
         let Some(record) = self.get_session(key)? else {
             return Ok(None);
         };
@@ -83,6 +84,7 @@ impl ArchiveStore {
             return Ok(None);
         }
         let conn = open_conn(&db_path)?;
+        hide_after(&conn, cutoff)?;
         Ok(Some(SessionArchive { record, conn }))
     }
 
@@ -129,6 +131,24 @@ impl ArchiveStore {
     }
 }
 
+/// SQLite looks a name up among the temporary views first, so each of these takes its table's place.
+fn hide_after(conn: &Connection, cutoff: ReadCutoff) -> Result<(), StoreError> {
+    let last = match cutoff {
+        ReadCutoff::Live => i64::MAX,
+        ReadCutoff::At(seq) => i64::try_from(seq.0).unwrap_or(i64::MAX),
+    };
+    conn.execute_batch(&format!(
+        "CREATE TEMP VIEW events AS SELECT * FROM main.events WHERE seq <= {last};
+         CREATE TEMP VIEW replies AS SELECT * FROM main.replies WHERE seq <= {last};
+         CREATE TEMP VIEW model_changes AS SELECT * FROM main.model_changes WHERE seq <= {last};
+         CREATE TEMP VIEW tool_calls AS
+            SELECT call_id, event_seq, effect_idx, iif(confirmed_seq <= {last}, confirmed_seq, NULL) AS confirmed_seq
+            FROM main.tool_calls WHERE event_seq <= {last};"
+    ))?;
+    Ok(())
+}
+
+/// `seq` is the event that a row came with, or the one before it if the row holds none.
 pub(crate) fn init_session_db(tx: &Transaction<'_>) -> Result<(), StoreError> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS ingest_meta (
@@ -140,9 +160,6 @@ pub(crate) fn init_session_db(tx: &Transaction<'_>) -> Result<(), StoreError> {
             pre_offset_hash TEXT NOT NULL,
             last_seq INTEGER NOT NULL,
             ingest_state TEXT NOT NULL,
-            model TEXT,
-            context_window INTEGER,
-            usage_json TEXT NOT NULL,
             compaction_gen INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS events (
@@ -161,8 +178,22 @@ pub(crate) fn init_session_db(tx: &Transaction<'_>) -> Result<(), StoreError> {
             call_id TEXT NOT NULL,
             event_seq INTEGER NOT NULL,
             effect_idx INTEGER NOT NULL,
+            confirmed_seq INTEGER,
             PRIMARY KEY (call_id, event_seq, effect_idx)
         ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS model_changes (
+            id INTEGER PRIMARY KEY,
+            seq INTEGER NOT NULL,
+            model TEXT,
+            context_window INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS replies (
+            id INTEGER PRIMARY KEY,
+            seq INTEGER NOT NULL,
+            reply_id TEXT NOT NULL,
+            model TEXT,
+            usage_json TEXT NOT NULL
+        );
         CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(content, tokenize='unicode61', content='');
         CREATE VIRTUAL TABLE IF NOT EXISTS events_trigram USING fts5(content, tokenize='trigram', content='');",
     )?;
@@ -182,6 +213,8 @@ pub(crate) fn reset_session_db(tx: &Transaction<'_>) -> Result<(), StoreError> {
          DROP TABLE IF EXISTS events_fts;
          DROP TABLE IF EXISTS events_trigram;
          DROP TABLE IF EXISTS tool_calls;
+         DROP TABLE IF EXISTS model_changes;
+         DROP TABLE IF EXISTS replies;
          DROP TABLE IF EXISTS events;
          DROP TABLE IF EXISTS ingest_meta;",
     )?;
@@ -195,60 +228,27 @@ pub(crate) struct StoredIngestMeta {
     pub(crate) byte_offset: u64,
     pub(crate) pre_offset_hash: String,
     pub(crate) last_seq: u64,
-    pub(crate) model: Option<String>,
-    pub(crate) context_window: Option<u64>,
-    pub(crate) usage: SessionUsage,
     pub(crate) compaction_gen: u32,
 }
 
 pub(crate) fn load_ingest_meta(conn: &Connection) -> Result<Option<StoredIngestMeta>, StoreError> {
-    let row = conn
+    let meta = conn
         .query_row(
-            "SELECT transcript_path, file_dev, file_ino, byte_offset, pre_offset_hash, last_seq, model, context_window, usage_json, compaction_gen
+            "SELECT transcript_path, file_dev, file_ino, byte_offset, pre_offset_hash, last_seq, compaction_gen
              FROM ingest_meta WHERE id = 1",
             [],
             |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?.cast_unsigned(),
-                    r.get::<_, i64>(2)?.cast_unsigned(),
-                    r.get::<_, u64>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, u64>(5)?,
-                    r.get::<_, Option<String>>(6)?,
-                    r.get::<_, Option<u64>>(7)?,
-                    r.get::<_, String>(8)?,
-                    r.get::<_, u32>(9)?,
-                ))
+                Ok(StoredIngestMeta {
+                    transcript_path: r.get(0)?,
+                    file_dev: r.get::<_, i64>(1)?.cast_unsigned(),
+                    file_ino: r.get::<_, i64>(2)?.cast_unsigned(),
+                    byte_offset: r.get(3)?,
+                    pre_offset_hash: r.get(4)?,
+                    last_seq: r.get(5)?,
+                    compaction_gen: r.get(6)?,
+                })
             },
         )
         .optional()?;
-    let Some((
-        transcript_path,
-        file_dev,
-        file_ino,
-        byte_offset,
-        pre_offset_hash,
-        last_seq,
-        model,
-        context_window,
-        usage_json,
-        compaction_gen,
-    )) = row
-    else {
-        return Ok(None);
-    };
-    let usage = serde_json::from_str(&usage_json)?;
-    Ok(Some(StoredIngestMeta {
-        transcript_path,
-        file_dev,
-        file_ino,
-        byte_offset,
-        pre_offset_hash,
-        last_seq,
-        model,
-        context_window,
-        usage,
-        compaction_gen,
-    }))
+    Ok(meta)
 }

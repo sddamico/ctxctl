@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ctxctl_domain::{Clock, Harness, SessionKey, WorkspaceSnapshot};
+use ctxctl_domain::{Clock, Harness, ReadCutoff, SessionKey, WorkspaceSnapshot};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::connection::{begin_write, open_conn};
@@ -193,7 +193,16 @@ impl ArchiveStore {
         Ok(tx.commit()?)
     }
 
-    pub fn latest_workspace_snapshot(&self, key: &SessionKey) -> Result<Option<WorkspaceSnapshot>, StoreError> {
+    /// `None` at a cutoff, because nothing says which events a snapshot came after.
+    pub fn latest_workspace_snapshot(
+        &self,
+        key: &SessionKey,
+        cutoff: ReadCutoff,
+    ) -> Result<Option<WorkspaceSnapshot>, StoreError> {
+        match cutoff {
+            ReadCutoff::Live => {}
+            ReadCutoff::At(_) => return Ok(None),
+        }
         let conn = open_conn(&self.registry_path)?;
         let json: Option<String> = conn
             .query_row(
@@ -333,7 +342,11 @@ mod tests {
                 )
                 .unwrap();
         }
-        let latest = |session| store.latest_workspace_snapshot(&agy(session)).unwrap();
+        let latest = |session| {
+            store
+                .latest_workspace_snapshot(&agy(session), ReadCutoff::Live)
+                .unwrap()
+        };
         assert_eq!(latest("a"), Some(on_branch("second")));
         assert_eq!(latest("c"), None);
     }
@@ -377,7 +390,7 @@ mod tests {
                         let binding = store.lookup_call_binding("toolu_1").unwrap().unwrap();
                         assert_eq!(binding.session_key, agy("a"));
                         assert_eq!(
-                            store.latest_workspace_snapshot(&agy("a")).unwrap(),
+                            store.latest_workspace_snapshot(&agy("a"), ReadCutoff::Live).unwrap(),
                             Some(WorkspaceSnapshot::Dirty {
                                 branch: Some("main".into()),
                                 head: "abc1234".into(),
@@ -569,7 +582,10 @@ mod tests {
             .record_workspace_snapshot(&agy("a"), Path::new("a.jsonl"), &on_branch("main"), &FixedClock(100))
             .unwrap();
         assert_eq!(store.purge_older_than(1, &FixedClock(100 + 86_400)).unwrap(), 1);
-        assert_eq!(store.latest_workspace_snapshot(&agy("a")).unwrap(), None);
+        assert_eq!(
+            store.latest_workspace_snapshot(&agy("a"), ReadCutoff::Live).unwrap(),
+            None
+        );
     }
 
     #[test]

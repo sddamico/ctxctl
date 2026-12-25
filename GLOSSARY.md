@@ -32,13 +32,13 @@
 
 **Ingest State**: the incremental ingestion state of a transcript file — `Synced`, `PartialLine`, `RotatedOrTruncated`, or `Forked`, verified by file identity, length, and pre-offset digest.
 
-**Read Cutoff**: `ReadCutoff::Live` or `ReadCutoff::At(EventSeq)`, enforced on every archive query so Tier 1 replay can never read past `t_cut`.
+**Read Cutoff**: `ReadCutoff::Live` or `ReadCutoff::At(EventSeq)`, given when an archive is opened, so that a replay can't read past `t_cut`. The archive then answers as it would have just before the next event: with the model, usage, cost and confirmed effects of that moment. What a row without an event says, such as a token count, belongs to the event before it.
 
 **Compaction Generation**: the transcript-derived count of compaction boundaries observed in a session.
 
 **Usage Snapshot**: normalized per-harness token accounting (`context_tokens`, `input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens`). Claude Code is additive (`input + cache_creation + cache_read`), and so is `agy` (`input + cache_read`). Codex `input_tokens` already includes cached tokens.
 
-**Turn**: one model reply, however many transcript rows report it. The meter counts turns and adds up their usage (`SessionUsage`).
+**Turn**: one model reply, however many transcript rows report it. The meter counts turns and adds up their usage for each model (`SessionUsage`).
 
 **Meter**: the one-line `[ctx]` telemetry emitted at most once per turn through each harness's hook: `PostToolBatch` and `UserPromptSubmit` on Claude Code, `UserPromptSubmit` on Codex, and `PreInvocation` at `invocationNum == 0` on `agy` (`CTXCTL_AGY_METER=0` turns it off). It states facts and never advises compacting.
 
@@ -48,7 +48,7 @@
 
 **Compaction Limit**: how full a session gets before its harness compacts it, as set by the user in that harness (`ContextLimits`), with the name of the variable or file that sets it. The meter and `context_inspect` measure against this if it is below the context window, and against the window otherwise.
 
-**Context Usage**: a session's context window, compaction limit and estimated cost. `ctxctl-app` works it out once, for both the meter and `context_inspect`.
+**Context Usage**: a session's context window, compaction limit and estimated cost. Each reply costs what its own model charges, and there is no estimate if any reply came from a model without a known price. `ctxctl-app` works it out once, for both the meter and `context_inspect`.
 
 **Checkpoint**: a self-contained replacement for a session's history (handoff, `ArtifactTrail`, `Human` quotes and an archive pointer, at most 40,000 characters), compiled by `build_checkpoint`. Only the `clear-*` arms of `ctxctl-eval` use it; `ctxctl` never replaces a live session's history. As a `Provenance`, it marks a checkpoint found in a transcript.
 

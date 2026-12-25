@@ -203,6 +203,16 @@ impl ToolEffect {
         }
     }
 
+    #[must_use]
+    pub fn confirmed(mut self) -> Self {
+        let (Self::Read { status, .. }
+        | Self::Edit { status, .. }
+        | Self::Create { status, .. }
+        | Self::Exec { status, .. }) = &mut self;
+        *status = EffectStatus::Confirmed;
+        self
+    }
+
     pub fn is_mutation(&self) -> bool {
         matches!(self, Self::Create { .. } | Self::Edit { .. })
     }
@@ -397,7 +407,8 @@ pub struct PostCompactContext {
     pub workspace: Option<WorkspaceSnapshot>,
 }
 
-/// Temporal ceiling enforced on every archive query so Tier 1 replay cannot read past `t_cut`.
+/// How far into a session an archive may be read, so a replay can't read its own future. What the rows
+/// between two events say, such as their usage, belongs to the first of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReadCutoff {
     Live,

@@ -3,15 +3,16 @@
 #[path = "../../../tests/support/planted_secret.rs"]
 mod planted_secret;
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use ctxctl_domain::{
-    Clock, Harness, PolicyLimits, ReadCursor, ReadCutoff, ReadPayload, SearchMode, SearchQuery, SessionKey,
+    Clock, EventSeq, Harness, PolicyLimits, ReadCursor, ReadCutoff, ReadPayload, SearchMode, SearchQuery, SessionKey,
 };
-use ctxctl_store::{ArchiveStore, EventOrder};
+use ctxctl_store::{ArchiveStore, EventOrder, SessionArchive};
 use planted_secret::{PlantedSecret, planted_secret};
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -74,38 +75,32 @@ impl Archive {
             mode,
             provenance: None,
             limit: 50,
-            cutoff: ReadCutoff::Live,
         };
-        format!(
-            "{:?}",
-            self.store
-                .search(&self.key, &query, PolicyLimits::default())
-                .unwrap()
-                .hits
-        )
+        let results = self.at(ReadCutoff::Live).search(&query, PolicyLimits::default());
+        format!("{:?}", results.unwrap().hits)
+    }
+
+    fn at(&self, cutoff: ReadCutoff) -> SessionArchive {
+        self.store.archive_at(&self.key, cutoff).unwrap().unwrap()
+    }
+
+    fn contents(&self) -> String {
+        self.contents_at(ReadCutoff::Live)
     }
 
     /// Everything the archive tells an agent about the session.
-    fn contents(&self) -> String {
+    fn contents_at(&self, cutoff: ReadCutoff) -> String {
         let mut out = String::new();
-        let live = ReadCutoff::Live;
+        let archive = self.at(cutoff);
         for order in [EventOrder::Oldest, EventOrder::Heaviest] {
-            let events = self.store.list_events(&self.key, order, 200, usize::MAX, live);
-            writeln!(out, "{:?}", events.unwrap()).unwrap();
+            writeln!(out, "{:?}", archive.list_events(order, 200, usize::MAX).unwrap()).unwrap();
         }
-        writeln!(out, "{:?}", self.store.event_counts(&self.key, live).unwrap()).unwrap();
-        writeln!(out, "{:?}", self.store.artifact_trail(&self.key, live).unwrap()).unwrap();
-        writeln!(out, "{:?}", self.store.recorded_usage(&self.key, live).unwrap()).unwrap();
-        writeln!(
-            out,
-            "{:?}",
-            self.store.load_human_quotes(&self.key, ReadCutoff::Live).unwrap()
-        )
-        .unwrap();
-        for event in self.store.load_redacted_events(&self.key, ReadCutoff::Live).unwrap() {
-            let page = self
-                .store
-                .read_event(&self.key, event.seq, None, usize::MAX, ReadCutoff::Live);
+        writeln!(out, "{:?}", archive.event_counts().unwrap()).unwrap();
+        writeln!(out, "{:?}", archive.artifact_trail().unwrap()).unwrap();
+        writeln!(out, "{:?}", archive.recorded_usage().unwrap()).unwrap();
+        writeln!(out, "{:?}", archive.load_human_quotes().unwrap()).unwrap();
+        for event in archive.load_redacted_events().unwrap() {
+            let page = archive.read_event(event.seq, None, usize::MAX);
             writeln!(out, "{event:?} {:?}", page.unwrap()).unwrap();
         }
         out
@@ -214,6 +209,18 @@ fn session_rows() -> impl Strategy<Value = (Harness, String)> {
             Harness::Agy,
             include_str!("../../../tests/fixtures/transcripts/agy_sample.jsonl"),
         ),
+        (
+            Harness::Claude,
+            include_str!("../../../tests/fixtures/transcripts/claude_every_row.jsonl"),
+        ),
+        (
+            Harness::Codex,
+            include_str!("../../../tests/fixtures/transcripts/codex_every_row.jsonl"),
+        ),
+        (
+            Harness::Agy,
+            include_str!("../../../tests/fixtures/transcripts/agy_every_row.jsonl"),
+        ),
     ]);
     fixture.prop_flat_map(|(harness, rows)| {
         let rows: Vec<&str> = rows.lines().collect();
@@ -242,6 +249,24 @@ fn a_session_read_as_it_grows_matches_one_read_at_the_end(
     prop_assert_eq!(growing.contents(), whole.contents());
 }
 
+/// The rows after an event that hold no event of their own belong to it, so the session as it was at an
+/// event is the one that ended just before the next.
+#[property_test(config = ProptestConfig { cases: 48, ..ProptestConfig::default() })]
+fn a_cutoff_shows_a_session_as_it_was_at_that_event(#[strategy = session_rows()] session: (Harness, String)) {
+    let (harness, rows) = session;
+    let archive = Archive::new(harness);
+    let mut as_it_was = BTreeMap::new();
+    for row in rows.split_inclusive('\n') {
+        archive.append_and_ingest(row.as_bytes());
+        let counts = archive.at(ReadCutoff::Live).event_counts().unwrap();
+        as_it_was.insert(counts.indexed_through, archive.contents());
+    }
+    for (last_event, contents) in as_it_was {
+        let cutoff = ReadCutoff::At(last_event.unwrap_or(EventSeq(0)));
+        prop_assert_eq!(archive.contents_at(cutoff), contents, "at {:?}", cutoff);
+    }
+}
+
 #[property_test(config = ProptestConfig { cases: 128, ..ProptestConfig::default() })]
 fn the_pages_of_a_read_join_up_to_the_whole_event(
     #[strategy = "\\PC{1,200}"] text: String,
@@ -251,21 +276,13 @@ fn the_pages_of_a_read_join_up_to_the_whole_event(
     let archive = Archive::new(Harness::Agy);
     let row = json!({"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": text});
     archive.append_and_ingest(format!("{row}\n").as_bytes());
-    let events = archive
-        .store
-        .load_redacted_events(&archive.key, ReadCutoff::Live)
-        .unwrap();
+    let archive = archive.at(ReadCutoff::Live);
+    let events = archive.load_redacted_events().unwrap();
 
     let mut joined = String::new();
     let mut cursor = None;
     loop {
-        let read = archive.store.read_event(
-            &archive.key,
-            events[0].seq,
-            cursor.as_deref(),
-            page_chars,
-            ReadCutoff::Live,
-        );
+        let read = archive.read_event(events[0].seq, cursor.as_deref(), page_chars);
         let page = read.unwrap();
         let ReadPayload::Text { text } = page.payload else {
             panic!("expected text");

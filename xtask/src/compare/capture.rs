@@ -122,6 +122,77 @@ fn versions(path: &Path, db: &Connection) -> Result<Versions, String> {
     }
 }
 
+/// Whether the build keeps each reply and confirmation where it happened. 0.1.14 and earlier keep only
+/// the latest totals, and rewrite an effect that is confirmed.
+fn has_replies(db: &Connection) -> Result<bool, String> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'replies')";
+    db.query_row(sql, [], |row| row.get(0)).map_err(|e| e.to_string())
+}
+
+/// Where each event's confirmed effects are in its list, for a build that doesn't say so in the list.
+fn confirmed_effects(db: &Connection) -> Result<BTreeMap<u64, Vec<usize>>, String> {
+    let mut confirmed: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+    if !has_replies(db)? {
+        return Ok(confirmed);
+    }
+    let read = || -> rusqlite::Result<Vec<(u64, usize)>> {
+        db.prepare("SELECT event_seq, effect_idx FROM tool_calls WHERE confirmed_seq IS NOT NULL")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect()
+    };
+    for (seq, at) in read().map_err(|e| e.to_string())? {
+        confirmed.entry(seq).or_default().push(at);
+    }
+    Ok(confirmed)
+}
+
+/// The model, the context window and the usage, in the form in which 0.1.14 stores them.
+fn reported_facts(db: &Connection) -> Result<Map<String, Value>, String> {
+    let latest = rows(
+        db,
+        "SELECT model, context_window FROM model_changes ORDER BY id DESC LIMIT 1",
+    )?;
+    let mut facts = latest.into_iter().next().unwrap_or_else(|| {
+        let absent = ["model", "context_window"].map(|column| (column.into(), Value::Null));
+        absent.into_iter().collect()
+    });
+
+    // Rows in a row with one ID report the same reply, and the last has its final usage.
+    let mut replies: Vec<Map<String, Value>> = Vec::new();
+    // Codex's IDs are JSON too, which 0.1.14 stores as text inside its own.
+    let sql = "SELECT json_object('reply_id', reply_id, 'usage', json(usage_json)) AS reply FROM replies ORDER BY id";
+    for mut row in rows(db, sql)? {
+        let Some(Value::Object(reply)) = row.remove("reply") else {
+            return Err("a reply isn't an object".into());
+        };
+        if replies
+            .last()
+            .is_some_and(|last| last.get("reply_id") == reply.get("reply_id"))
+        {
+            replies.pop();
+        }
+        replies.push(reply);
+    }
+    let last = replies.last().cloned();
+    let mut cumulative = json!({ "context_tokens": 0, "input_tokens": 0, "cache_read_tokens": 0,
+        "cache_write_tokens": 0, "output_tokens": 0 });
+    if let Some(totals) = cumulative.as_object_mut() {
+        for (field, total) in totals {
+            let tokens = |reply: &Map<String, Value>| reply.get("usage")?.get(field)?.as_u64();
+            *total = if field == "context_tokens" {
+                last.as_ref().and_then(tokens).unwrap_or_default().into()
+            } else {
+                replies.iter().filter_map(tokens).fold(0, u64::saturating_add).into()
+            };
+        }
+    }
+    facts.insert(
+        "usage_json".into(),
+        json!({ "turns": replies.len(), "cumulative": cumulative, "last": last }),
+    );
+    Ok(facts)
+}
+
 /// Reads whatever columns the build has, since the two can differ.
 fn rows(db: &Connection, sql: &str) -> Result<Vec<Map<String, Value>>, String> {
     let mut statement = db.prepare(sql).map_err(|e| e.to_string())?;
@@ -202,6 +273,7 @@ impl Server {
         let path = archive_path(&self.state_dir)?;
         let db = open_archive(&path)?;
         let words = indexed_words(&db)?;
+        let confirmed = confirmed_effects(&db)?;
         let mut events = BTreeMap::new();
         for mut stored in rows(&db, "SELECT * FROM events")? {
             let mut number = |column: &str| {
@@ -210,6 +282,14 @@ impl Server {
             };
             let seq = number("seq")?;
             let offset = number("source_offset")?;
+            for at in confirmed.get(&seq).into_iter().flatten() {
+                if let Some(status) = stored
+                    .get_mut("effect_json")
+                    .and_then(|effects| effects.get_mut(at)?.get_mut("status"))
+                {
+                    *status = "confirmed".into();
+                }
+            }
             let event = Event {
                 seq,
                 stored,
@@ -220,6 +300,9 @@ impl Server {
         }
 
         let mut session = rows(&db, "SELECT * FROM ingest_meta")?.pop().unwrap_or_default();
+        if has_replies(&db)? {
+            session.extend(reported_facts(&db)?);
+        }
         // These say where the file is, not what is in it.
         for column in [
             "transcript_path",

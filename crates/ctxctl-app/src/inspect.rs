@@ -1,10 +1,10 @@
 //! What a session holds and how full it is.
 
 use ctxctl_domain::{
-    ArtifactTrail, CompactionGeneration, CompactionLimit, EventSeq, EventSummary, Harness, InspectDetail, ReadCutoff,
-    RedactedName, TrailOmitted, UsageSnapshot, WorkspaceSnapshot,
+    ArtifactTrail, CompactionGeneration, CompactionLimit, EventSeq, EventSummary, Harness, InspectDetail, RedactedName,
+    TrailOmitted, UsageSnapshot, WorkspaceSnapshot,
 };
-use ctxctl_store::{EventOrder, RecordedUsage};
+use ctxctl_store::{EventOrder, RecordedUsage, SessionArchive};
 
 use crate::{AppError, BoundSession, CtxApp};
 
@@ -51,70 +51,61 @@ pub struct ContextUsage {
 
 impl CtxApp {
     pub fn inspect(&self, session: BoundSession, request: InspectRequest) -> Result<InspectResult, AppError> {
-        self.ingest(&session)?;
-        let (key, cutoff) = (session.key(), session.cutoff());
-        let counts = self.store.event_counts(key, cutoff)?;
-        let recorded = self.store.recorded_usage(key, cutoff)?;
+        let archive = self.up_to_date_archive(&session)?;
+        let counts = archive.event_counts()?;
+        let recorded = archive.recorded_usage()?;
         Ok(InspectResult {
             indexed_through: counts.indexed_through,
             total_events: counts.total,
             compaction_generation: counts.compactions,
             estimated_active_tokens: counts.estimated_active_tokens,
-            last_usage: recorded.as_ref().and_then(|recorded| recorded.usage.last()),
-            usage: self.context_usage(key.harness(), recorded.as_ref()),
-            model: recorded.and_then(|recorded| recorded.model),
-            detail: self.inspect_detail(&session, request)?,
+            last_usage: recorded.usage.last(),
+            usage: self.context_usage(session.key().harness(), &recorded),
+            model: recorded.model,
+            detail: self.inspect_detail(&session, &archive, request)?,
         })
     }
 
-    fn inspect_detail(&self, session: &BoundSession, request: InspectRequest) -> Result<InspectedDetail, AppError> {
-        let (key, cutoff) = (session.key(), session.cutoff());
+    fn inspect_detail(
+        &self,
+        session: &BoundSession,
+        archive: &SessionArchive,
+        request: InspectRequest,
+    ) -> Result<InspectedDetail, AppError> {
         let limits = self.config.limits;
         let limit = request.limit.unwrap_or(limits.default_inspect_limit);
-        let events = |order| {
-            self.store
-                .list_events(key, order, limit, limits.event_preview_chars, cutoff)
-        };
+        let events = |order| archive.list_events(order, limit, limits.event_preview_chars);
         Ok(match request.detail {
             InspectDetail::Summary => InspectedDetail::Summary,
             InspectDetail::Turns => InspectedDetail::Turns(events(EventOrder::Oldest)?),
             InspectDetail::Largest => InspectedDetail::Largest(events(EventOrder::Heaviest)?),
             InspectDetail::Trail => {
-                let (trail, omitted) = self.store.artifact_trail(key, cutoff)?.bounded(
+                let (trail, omitted) = archive.artifact_trail()?.bounded(
                     limit.max(limits.inspect_trail_mutations),
                     limit.min(limits.inspect_trail_max_reads),
                     limit.min(limits.inspect_trail_max_execs),
                 );
-                let workspace = match cutoff {
-                    ReadCutoff::Live => self.store.latest_workspace_snapshot(key)?,
-                    // Nothing says which events a snapshot came after.
-                    ReadCutoff::At(_) => None,
-                };
                 InspectedDetail::Trail {
                     trail,
                     omitted,
-                    workspace,
+                    workspace: self.store.latest_workspace_snapshot(session.key(), session.cutoff())?,
                 }
             }
         })
     }
 
-    pub(crate) fn context_usage(&self, harness: Harness, recorded: Option<&RecordedUsage>) -> ContextUsage {
-        let model = recorded
-            .and_then(|recorded| recorded.model.as_ref())
-            .map(RedactedName::as_str);
-        let spec = model.and_then(|model| self.catalog.lookup(model));
-        let known_window = recorded
-            .and_then(|recorded| recorded.context_window)
-            .or_else(|| spec.map(|spec| spec.context_window));
+    pub(crate) fn context_usage(&self, harness: Harness, recorded: &RecordedUsage) -> ContextUsage {
+        let model = recorded.model.as_ref().map(RedactedName::as_str);
+        let known_window = recorded.context_window.or_else(|| {
+            let spec = self.catalog.lookup(model?)?;
+            Some(spec.context_window)
+        });
         let limits = &self.config.context_limits;
         let context_window = limits.window(harness, known_window);
         ContextUsage {
             context_window,
             compaction_limit: limits.compaction(harness, model, context_window),
-            estimated_cost_usd: spec
-                .zip(recorded)
-                .map(|(spec, recorded)| spec.estimate_cost_usd(recorded.usage.cumulative)),
+            estimated_cost_usd: self.catalog.estimate_cost_usd(&recorded.usage),
         }
     }
 }
@@ -124,7 +115,7 @@ mod tests {
     use super::*;
     use crate::tests::{FixedClock, claude_session, make_app};
     use crate::{AppConfig, ContextLimits, PinnedSession};
-    use ctxctl_domain::{EffectStatus, SessionKey, ToolEffect};
+    use ctxctl_domain::{EffectStatus, ReadCutoff, SessionKey, ToolEffect};
     use serde_json::json;
     use std::fs;
     use std::sync::Arc;
@@ -218,6 +209,46 @@ mod tests {
                     ..TrailOmitted::default()
                 }
             );
+        }
+    }
+
+    #[test]
+    fn a_session_is_priced_by_the_model_of_each_reply_up_to_the_cutoff() {
+        let tmp = TempDir::new().unwrap();
+        let app = make_app(&tmp, 100);
+        let transcript = tmp.path().join("claude.jsonl");
+        let reply = |id: &str, model: &str| {
+            json!({"type": "assistant", "message": {"role": "assistant", "id": id, "model": model,
+                "usage": {"input_tokens": 1_000_000}, "content": [{"type": "text", "text": "done"}]}})
+        };
+        let rows = [
+            reply("m1", "claude-opus-5-5"),
+            reply("m2", "claude-haiku-5-5"),
+            reply("m3", "local"),
+        ];
+        fs::write(&transcript, rows.map(|row| format!("{row}\n")).concat()).unwrap();
+        for (seq, model, cost) in [
+            (1, "claude-opus-5-5", Some(4.0)),
+            (2, "claude-haiku-5-5", Some(4.1)),
+            (3, "local", None),
+        ] {
+            let pinned = PinnedSession {
+                key: SessionKey::Claude {
+                    session_id: "s1".into(),
+                    agent_id: None,
+                },
+                transcript_path: transcript.clone(),
+                cutoff: ReadCutoff::At(EventSeq(seq)),
+                reader: None,
+            };
+            let request = InspectRequest {
+                detail: InspectDetail::Summary,
+                limit: None,
+            };
+            let result = app.inspect(pinned.bind(), request).unwrap();
+            assert_eq!(result.model.unwrap().as_str(), model);
+            assert_eq!(result.last_usage.unwrap().input_tokens, 1_000_000);
+            assert_eq!(result.usage.estimated_cost_usd, cost, "{model}");
         }
     }
 

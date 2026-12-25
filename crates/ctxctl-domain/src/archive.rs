@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{EventSeq, Provenance, REDACTOR_VERSION, ReadCutoff, ReadError, RedactedName, RedactedText};
+use crate::{EventSeq, Provenance, REDACTOR_VERSION, ReadError, RedactedName, RedactedText};
 
 /// How a search matches. The query's punctuation never decides it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,7 +28,6 @@ pub struct SearchQuery {
     pub mode: SearchMode,
     pub provenance: Option<Vec<Provenance>>,
     pub limit: usize,
-    pub cutoff: ReadCutoff,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

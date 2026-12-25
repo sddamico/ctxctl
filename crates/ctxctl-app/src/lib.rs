@@ -26,7 +26,7 @@ use ctxctl_domain::{
     Clock, EventSeq, Harness, ModelCatalog, Provenance, ReadError, ReadPage, SearchError, SearchMode, SearchQuery,
     SearchResults, SessionBindingError,
 };
-use ctxctl_store::{ArchiveStore, IngestOutcome, SessionRecord, StoreError};
+use ctxctl_store::{ArchiveStore, IngestOutcome, SessionArchive, SessionRecord, StoreError};
 use thiserror::Error;
 
 pub use config::AppConfig;
@@ -150,29 +150,30 @@ impl CtxApp {
             .ingest_session(session.key(), session.transcript_path(), self.clock.as_ref())?)
     }
 
+    /// Indexes the session's new rows and opens its archive.
+    fn up_to_date_archive(&self, session: &BoundSession) -> Result<SessionArchive, AppError> {
+        self.ingest(session)?;
+        let archive = self.store.archive_at(session.key(), session.cutoff())?;
+        // Only another process that purged it just now leaves none.
+        archive.ok_or(AppError::ArchiveBusy)
+    }
+
     pub fn search(&self, session: BoundSession, request: SearchRequest) -> Result<SearchResults, AppError> {
-        self.ingest(&session)?;
+        let archive = self.up_to_date_archive(&session)?;
         let limits = self.config.limits;
         let query = SearchQuery {
             query: request.query,
             mode: request.mode,
             provenance: request.provenance,
             limit: request.limit.unwrap_or(limits.default_search_limit),
-            cutoff: session.cutoff(),
         };
-        Ok(self.store.search(session.key(), &query, limits)?)
+        Ok(archive.search(&query, limits)?)
     }
 
     pub fn read(&self, session: BoundSession, request: &ReadRequest) -> Result<ReadPage, AppError> {
-        self.ingest(&session)?;
+        let archive = self.up_to_date_archive(&session)?;
         let max_chars = request.max_chars.unwrap_or(self.config.limits.default_read_max_chars);
-        Ok(self.store.read_event(
-            session.key(),
-            request.event_seq,
-            request.cursor.as_deref(),
-            max_chars,
-            session.cutoff(),
-        )?)
+        Ok(archive.read_event(request.event_seq, request.cursor.as_deref(), max_chars)?)
     }
 
     pub fn list_sessions(&self) -> Result<Vec<SessionSummary>, AppError> {

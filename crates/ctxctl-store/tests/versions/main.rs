@@ -282,6 +282,8 @@ fn archived(harness: Harness, rows: &[String]) -> Value {
         "session": session,
         "events": select(&archive, "SELECT * FROM events ORDER BY seq"),
         "tool_calls": select(&archive, "SELECT * FROM tool_calls"),
+        "model_changes": select(&archive, "SELECT * FROM model_changes"),
+        "replies": select(&archive, "SELECT * FROM replies"),
         "words": indexed(&archive, "events_fts", |words| words.join(" ")),
         // Each starts one character after the one before it.
         "trigrams": indexed(&archive, "events_trigram", |trigrams| {

@@ -27,7 +27,7 @@ use connection::ensure_dir_0700;
 pub use ingest::IngestOutcome;
 pub use query::{EventCounts, EventOrder, RecordedUsage, StoredRedactedEvent};
 pub use registry::{CallBinding, SessionRecord};
-pub use session_archive::SCHEMA_VERSION;
+pub use session_archive::{SCHEMA_VERSION, SessionArchive};
 
 #[derive(Debug, Error)]
 pub enum StoreError {

@@ -1,7 +1,7 @@
 {
   "versions": {
     "REDACTOR_VERSION": 7,
-    "SCHEMA_VERSION": 1,
+    "SCHEMA_VERSION": 2,
     "parser_version(claude)": 3
   },
   "cases": [
@@ -407,12 +407,12 @@
               {
                 "kind": "read",
                 "path": "src/a.rs",
-                "status": "confirmed"
+                "status": "attempted"
               },
               {
                 "kind": "read",
                 "path": "/home/me/repo/[REDACTED]",
-                "status": "confirmed"
+                "status": "attempted"
               }
             ],
             "est_tokens": 25,
@@ -442,7 +442,7 @@
               {
                 "kind": "edit",
                 "path": "/home/me/repo/a.rs",
-                "status": "confirmed"
+                "status": "attempted"
               },
               {
                 "kind": "edit",
@@ -452,17 +452,17 @@
               {
                 "kind": "edit",
                 "path": "/tmp/[REDACTED]",
-                "status": "confirmed"
+                "status": "attempted"
               },
               {
                 "kind": "create",
                 "path": "/home/me/repo/c.rs",
-                "status": "confirmed"
+                "status": "attempted"
               },
               {
                 "kind": "create",
                 "path": "/tmp/[REDACTED]",
-                "status": "confirmed"
+                "status": "attempted"
               }
             ],
             "est_tokens": 80,
@@ -551,18 +551,18 @@
             "effect_json": [
               {
                 "kind": "exec",
-                "status": "confirmed",
+                "status": "attempted",
                 "summary": "cd src && echo x > a.rs && echo x > b.rs"
               },
               {
                 "kind": "edit",
                 "path": "/home/me/repo/src/a.rs",
-                "status": "confirmed"
+                "status": "attempted"
               },
               {
                 "kind": "edit",
                 "path": "/home/me/repo/src/b.rs",
-                "status": "confirmed"
+                "status": "attempted"
               },
               {
                 "kind": "exec",
@@ -601,13 +601,13 @@
             "effect_json": [
               {
                 "kind": "exec",
-                "status": "confirmed",
+                "status": "attempted",
                 "summary": "echo x > relative.rs; echo x > /srv/absolute.rs"
               },
               {
                 "kind": "edit",
                 "path": "/srv/absolute.rs",
-                "status": "confirmed"
+                "status": "attempted"
               }
             ],
             "est_tokens": 20,
@@ -785,7 +785,7 @@
               {
                 "kind": "create",
                 "path": "/home/me/repo/again.rs",
-                "status": "confirmed"
+                "status": "attempted"
               }
             ],
             "est_tokens": 14,
@@ -877,193 +877,258 @@
             "tool_name": null
           }
         ],
+        "model_changes": [
+          {
+            "context_window": null,
+            "id": 1,
+            "model": "claude-opus-5-6",
+            "seq": 27
+          },
+          {
+            "context_window": null,
+            "id": 2,
+            "model": "claude-fable-5",
+            "seq": 52
+          }
+        ],
+        "replies": [
+          {
+            "id": 1,
+            "model": "claude-opus-5-6",
+            "reply_id": "m1",
+            "seq": 27,
+            "usage_json": {
+              "cache_read_tokens": 300,
+              "cache_write_tokens": 20,
+              "context_tokens": 321,
+              "input_tokens": 1,
+              "output_tokens": 4000
+            }
+          },
+          {
+            "id": 2,
+            "model": "claude-opus-5-6",
+            "reply_id": "row-2",
+            "seq": 29,
+            "usage_json": {
+              "cache_read_tokens": 0,
+              "cache_write_tokens": 0,
+              "context_tokens": 7,
+              "input_tokens": 7,
+              "output_tokens": 0
+            }
+          },
+          {
+            "id": 3,
+            "model": "claude-opus-5-6",
+            "reply_id": "m3",
+            "seq": 50,
+            "usage_json": {
+              "cache_read_tokens": 5,
+              "cache_write_tokens": 3,
+              "context_tokens": 10,
+              "input_tokens": 2,
+              "output_tokens": 7
+            }
+          }
+        ],
         "schema": [
           "CREATE TABLE events ( seq INTEGER PRIMARY KEY, source_offset INTEGER NOT NULL, source_len INTEGER NOT NULL, provenance TEXT NOT NULL, tool_name TEXT, est_tokens INTEGER NOT NULL, redacted_char_len INTEGER NOT NULL, is_compaction_boundary INTEGER NOT NULL DEFAULT 0, payload_kind TEXT NOT NULL, effect_json TEXT NOT NULL )",
           "CREATE VIRTUAL TABLE events_fts USING fts5(content, tokenize='unicode61', content='')",
           "CREATE VIRTUAL TABLE events_trigram USING fts5(content, tokenize='trigram', content='')",
-          "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL, ingest_state TEXT NOT NULL, model TEXT, context_window INTEGER, usage_json TEXT NOT NULL, compaction_gen INTEGER NOT NULL DEFAULT 0 )",
-          "CREATE TABLE tool_calls ( call_id TEXT NOT NULL, event_seq INTEGER NOT NULL, effect_idx INTEGER NOT NULL, PRIMARY KEY (call_id, event_seq, effect_idx) ) WITHOUT ROWID"
+          "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL, ingest_state TEXT NOT NULL, compaction_gen INTEGER NOT NULL DEFAULT 0 )",
+          "CREATE TABLE model_changes ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, model TEXT, context_window INTEGER )",
+          "CREATE TABLE replies ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, reply_id TEXT NOT NULL, model TEXT, usage_json TEXT NOT NULL )",
+          "CREATE TABLE tool_calls ( call_id TEXT NOT NULL, event_seq INTEGER NOT NULL, effect_idx INTEGER NOT NULL, confirmed_seq INTEGER, PRIMARY KEY (call_id, event_seq, effect_idx) ) WITHOUT ROWID"
         ],
         "session": [
           {
             "byte_offset": 11869,
             "compaction_gen": 2,
-            "context_window": null,
             "id": 1,
             "ingest_state": "synced",
             "last_seq": 52,
-            "model": "claude-fable-5",
-            "pre_offset_hash": "39f44cf55f706f3f",
-            "usage_json": {
-              "cumulative": {
-                "cache_read_tokens": 305,
-                "cache_write_tokens": 23,
-                "context_tokens": 10,
-                "input_tokens": 10,
-                "output_tokens": 4007
-              },
-              "last": {
-                "reply_id": "m3",
-                "usage": {
-                  "cache_read_tokens": 5,
-                  "cache_write_tokens": 3,
-                  "context_tokens": 10,
-                  "input_tokens": 2,
-                  "output_tokens": 7
-                }
-              },
-              "turns": 3
-            }
+            "pre_offset_hash": "39f44cf55f706f3f"
           }
         ],
         "tool_calls": [
           {
             "call_id": "b1",
+            "confirmed_seq": 37,
             "effect_idx": 0,
             "event_seq": 36
           },
           {
             "call_id": "b1",
+            "confirmed_seq": 37,
             "effect_idx": 1,
             "event_seq": 36
           },
           {
             "call_id": "b1",
+            "confirmed_seq": 37,
             "effect_idx": 2,
             "event_seq": 36
           },
           {
             "call_id": "b3",
+            "confirmed_seq": null,
             "effect_idx": 3,
             "event_seq": 36
           },
           {
             "call_id": "b4",
+            "confirmed_seq": null,
             "effect_idx": 4,
             "event_seq": 36
           },
           {
             "call_id": "b5",
+            "confirmed_seq": 39,
             "effect_idx": 0,
             "event_seq": 38
           },
           {
             "call_id": "b5",
+            "confirmed_seq": 39,
             "effect_idx": 1,
             "event_seq": 38
           },
           {
             "call_id": "e1",
+            "confirmed_seq": 30,
             "effect_idx": 0,
             "event_seq": 29
           },
           {
             "call_id": "e1",
+            "confirmed_seq": 46,
             "effect_idx": 0,
             "event_seq": 46
           },
           {
             "call_id": "e2",
+            "confirmed_seq": null,
             "effect_idx": 1,
             "event_seq": 29
           },
           {
             "call_id": "e3",
+            "confirmed_seq": 30,
             "effect_idx": 2,
             "event_seq": 29
           },
           {
             "call_id": "h0",
+            "confirmed_seq": null,
             "effect_idx": 0,
             "event_seq": 40
           },
           {
             "call_id": "h0",
+            "confirmed_seq": null,
             "effect_idx": 1,
             "event_seq": 40
           },
           {
             "call_id": "h0",
+            "confirmed_seq": null,
             "effect_idx": 2,
             "event_seq": 40
           },
           {
             "call_id": "h1",
+            "confirmed_seq": null,
             "effect_idx": 0,
             "event_seq": 41
           },
           {
             "call_id": "h1",
+            "confirmed_seq": null,
             "effect_idx": 1,
             "event_seq": 41
           },
           {
             "call_id": "h1",
+            "confirmed_seq": null,
             "effect_idx": 2,
             "event_seq": 41
           },
           {
             "call_id": "h2",
+            "confirmed_seq": null,
             "effect_idx": 0,
             "event_seq": 42
           },
           {
             "call_id": "h2",
+            "confirmed_seq": null,
             "effect_idx": 1,
             "event_seq": 42
           },
           {
             "call_id": "h2",
+            "confirmed_seq": null,
             "effect_idx": 2,
             "event_seq": 42
           },
           {
             "call_id": "h3",
+            "confirmed_seq": null,
             "effect_idx": 0,
             "event_seq": 43
           },
           {
             "call_id": "h3",
+            "confirmed_seq": null,
             "effect_idx": 1,
             "event_seq": 43
           },
           {
             "call_id": "h4",
+            "confirmed_seq": null,
             "effect_idx": 0,
             "event_seq": 44
           },
           {
             "call_id": "h4",
+            "confirmed_seq": null,
             "effect_idx": 1,
             "event_seq": 44
           },
           {
             "call_id": "h5",
+            "confirmed_seq": null,
             "effect_idx": 0,
             "event_seq": 45
           },
           {
             "call_id": "q2",
+            "confirmed_seq": null,
             "effect_idx": 0,
             "event_seq": 50
           },
           {
             "call_id": "r1",
+            "confirmed_seq": 28,
             "effect_idx": 0,
             "event_seq": 27
           },
           {
             "call_id": "r2",
+            "confirmed_seq": 28,
             "effect_idx": 1,
             "event_seq": 27
           },
           {
             "call_id": "w1",
+            "confirmed_seq": 30,
             "effect_idx": 3,
             "event_seq": 29
           },
           {
             "call_id": "w2",
+            "confirmed_seq": 30,
             "effect_idx": 4,
             "event_seq": 29
           }
@@ -1317,34 +1382,25 @@
             "tool_name": null
           }
         ],
+        "model_changes": [],
+        "replies": [],
         "schema": [
           "CREATE TABLE events ( seq INTEGER PRIMARY KEY, source_offset INTEGER NOT NULL, source_len INTEGER NOT NULL, provenance TEXT NOT NULL, tool_name TEXT, est_tokens INTEGER NOT NULL, redacted_char_len INTEGER NOT NULL, is_compaction_boundary INTEGER NOT NULL DEFAULT 0, payload_kind TEXT NOT NULL, effect_json TEXT NOT NULL )",
           "CREATE VIRTUAL TABLE events_fts USING fts5(content, tokenize='unicode61', content='')",
           "CREATE VIRTUAL TABLE events_trigram USING fts5(content, tokenize='trigram', content='')",
-          "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL, ingest_state TEXT NOT NULL, model TEXT, context_window INTEGER, usage_json TEXT NOT NULL, compaction_gen INTEGER NOT NULL DEFAULT 0 )",
-          "CREATE TABLE tool_calls ( call_id TEXT NOT NULL, event_seq INTEGER NOT NULL, effect_idx INTEGER NOT NULL, PRIMARY KEY (call_id, event_seq, effect_idx) ) WITHOUT ROWID"
+          "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL, ingest_state TEXT NOT NULL, compaction_gen INTEGER NOT NULL DEFAULT 0 )",
+          "CREATE TABLE model_changes ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, model TEXT, context_window INTEGER )",
+          "CREATE TABLE replies ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, reply_id TEXT NOT NULL, model TEXT, usage_json TEXT NOT NULL )",
+          "CREATE TABLE tool_calls ( call_id TEXT NOT NULL, event_seq INTEGER NOT NULL, effect_idx INTEGER NOT NULL, confirmed_seq INTEGER, PRIMARY KEY (call_id, event_seq, effect_idx) ) WITHOUT ROWID"
         ],
         "session": [
           {
             "byte_offset": 7060,
             "compaction_gen": 0,
-            "context_window": null,
             "id": 1,
             "ingest_state": "synced",
             "last_seq": 11,
-            "model": null,
-            "pre_offset_hash": "a69088f3a87ac68d",
-            "usage_json": {
-              "cumulative": {
-                "cache_read_tokens": 0,
-                "cache_write_tokens": 0,
-                "context_tokens": 0,
-                "input_tokens": 0,
-                "output_tokens": 0
-              },
-              "last": null,
-              "turns": 0
-            }
+            "pre_offset_hash": "a69088f3a87ac68d"
           }
         ],
         "tool_calls": [],
@@ -1427,7 +1483,7 @@
               {
                 "kind": "edit",
                 "path": "/repo/src/client.rs",
-                "status": "confirmed"
+                "status": "attempted"
               }
             ],
             "est_tokens": 24,
@@ -1441,48 +1497,52 @@
             "tool_name": "Edit"
           }
         ],
+        "model_changes": [
+          {
+            "context_window": null,
+            "id": 1,
+            "model": "claude-opus-5-6",
+            "seq": 1
+          }
+        ],
+        "replies": [
+          {
+            "id": 1,
+            "model": "claude-opus-5-6",
+            "reply_id": "msg_01",
+            "seq": 1,
+            "usage_json": {
+              "cache_read_tokens": 40000,
+              "cache_write_tokens": 0,
+              "context_tokens": 42000,
+              "input_tokens": 2000,
+              "output_tokens": 90
+            }
+          }
+        ],
         "schema": [
           "CREATE TABLE events ( seq INTEGER PRIMARY KEY, source_offset INTEGER NOT NULL, source_len INTEGER NOT NULL, provenance TEXT NOT NULL, tool_name TEXT, est_tokens INTEGER NOT NULL, redacted_char_len INTEGER NOT NULL, is_compaction_boundary INTEGER NOT NULL DEFAULT 0, payload_kind TEXT NOT NULL, effect_json TEXT NOT NULL )",
           "CREATE VIRTUAL TABLE events_fts USING fts5(content, tokenize='unicode61', content='')",
           "CREATE VIRTUAL TABLE events_trigram USING fts5(content, tokenize='trigram', content='')",
-          "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL, ingest_state TEXT NOT NULL, model TEXT, context_window INTEGER, usage_json TEXT NOT NULL, compaction_gen INTEGER NOT NULL DEFAULT 0 )",
-          "CREATE TABLE tool_calls ( call_id TEXT NOT NULL, event_seq INTEGER NOT NULL, effect_idx INTEGER NOT NULL, PRIMARY KEY (call_id, event_seq, effect_idx) ) WITHOUT ROWID"
+          "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL, ingest_state TEXT NOT NULL, compaction_gen INTEGER NOT NULL DEFAULT 0 )",
+          "CREATE TABLE model_changes ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, model TEXT, context_window INTEGER )",
+          "CREATE TABLE replies ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, reply_id TEXT NOT NULL, model TEXT, usage_json TEXT NOT NULL )",
+          "CREATE TABLE tool_calls ( call_id TEXT NOT NULL, event_seq INTEGER NOT NULL, effect_idx INTEGER NOT NULL, confirmed_seq INTEGER, PRIMARY KEY (call_id, event_seq, effect_idx) ) WITHOUT ROWID"
         ],
         "session": [
           {
             "byte_offset": 1868,
             "compaction_gen": 0,
-            "context_window": null,
             "id": 1,
             "ingest_state": "synced",
             "last_seq": 4,
-            "model": "claude-opus-5-6",
-            "pre_offset_hash": "ea7d0bdffb933185",
-            "usage_json": {
-              "cumulative": {
-                "cache_read_tokens": 40000,
-                "cache_write_tokens": 0,
-                "context_tokens": 42000,
-                "input_tokens": 2000,
-                "output_tokens": 90
-              },
-              "last": {
-                "reply_id": "msg_01",
-                "usage": {
-                  "cache_read_tokens": 40000,
-                  "cache_write_tokens": 0,
-                  "context_tokens": 42000,
-                  "input_tokens": 2000,
-                  "output_tokens": 90
-                }
-              },
-              "turns": 1
-            }
+            "pre_offset_hash": "ea7d0bdffb933185"
           }
         ],
         "tool_calls": [
           {
             "call_id": "toolu_inner_edit",
+            "confirmed_seq": 4,
             "effect_idx": 0,
             "event_seq": 4
           }
@@ -1529,7 +1589,7 @@
               {
                 "kind": "read",
                 "path": "src/auth/token.rs",
-                "status": "confirmed"
+                "status": "attempted"
               }
             ],
             "est_tokens": 13,
@@ -1591,48 +1651,52 @@
             "tool_name": null
           }
         ],
+        "model_changes": [
+          {
+            "context_window": null,
+            "id": 1,
+            "model": "claude-opus-5-5",
+            "seq": 2
+          }
+        ],
+        "replies": [
+          {
+            "id": 1,
+            "model": "claude-opus-5-5",
+            "reply_id": "a1",
+            "seq": 2,
+            "usage_json": {
+              "cache_read_tokens": 0,
+              "cache_write_tokens": 18000,
+              "context_tokens": 19200,
+              "input_tokens": 1200,
+              "output_tokens": 240
+            }
+          }
+        ],
         "schema": [
           "CREATE TABLE events ( seq INTEGER PRIMARY KEY, source_offset INTEGER NOT NULL, source_len INTEGER NOT NULL, provenance TEXT NOT NULL, tool_name TEXT, est_tokens INTEGER NOT NULL, redacted_char_len INTEGER NOT NULL, is_compaction_boundary INTEGER NOT NULL DEFAULT 0, payload_kind TEXT NOT NULL, effect_json TEXT NOT NULL )",
           "CREATE VIRTUAL TABLE events_fts USING fts5(content, tokenize='unicode61', content='')",
           "CREATE VIRTUAL TABLE events_trigram USING fts5(content, tokenize='trigram', content='')",
-          "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL, ingest_state TEXT NOT NULL, model TEXT, context_window INTEGER, usage_json TEXT NOT NULL, compaction_gen INTEGER NOT NULL DEFAULT 0 )",
-          "CREATE TABLE tool_calls ( call_id TEXT NOT NULL, event_seq INTEGER NOT NULL, effect_idx INTEGER NOT NULL, PRIMARY KEY (call_id, event_seq, effect_idx) ) WITHOUT ROWID"
+          "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL, ingest_state TEXT NOT NULL, compaction_gen INTEGER NOT NULL DEFAULT 0 )",
+          "CREATE TABLE model_changes ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, model TEXT, context_window INTEGER )",
+          "CREATE TABLE replies ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, reply_id TEXT NOT NULL, model TEXT, usage_json TEXT NOT NULL )",
+          "CREATE TABLE tool_calls ( call_id TEXT NOT NULL, event_seq INTEGER NOT NULL, effect_idx INTEGER NOT NULL, confirmed_seq INTEGER, PRIMARY KEY (call_id, event_seq, effect_idx) ) WITHOUT ROWID"
         ],
         "session": [
           {
             "byte_offset": 1466,
             "compaction_gen": 1,
-            "context_window": null,
             "id": 1,
             "ingest_state": "synced",
             "last_seq": 6,
-            "model": "claude-opus-5-5",
-            "pre_offset_hash": "a7b75216724ce45c",
-            "usage_json": {
-              "cumulative": {
-                "cache_read_tokens": 0,
-                "cache_write_tokens": 18000,
-                "context_tokens": 19200,
-                "input_tokens": 1200,
-                "output_tokens": 240
-              },
-              "last": {
-                "reply_id": "a1",
-                "usage": {
-                  "cache_read_tokens": 0,
-                  "cache_write_tokens": 18000,
-                  "context_tokens": 19200,
-                  "input_tokens": 1200,
-                  "output_tokens": 240
-                }
-              },
-              "turns": 1
-            }
+            "pre_offset_hash": "a7b75216724ce45c"
           }
         ],
         "tool_calls": [
           {
             "call_id": "toolu_01read",
+            "confirmed_seq": 3,
             "effect_idx": 0,
             "event_seq": 2
           }
@@ -1665,34 +1729,25 @@
       ],
       "output": {
         "events": [],
+        "model_changes": [],
+        "replies": [],
         "schema": [
           "CREATE TABLE events ( seq INTEGER PRIMARY KEY, source_offset INTEGER NOT NULL, source_len INTEGER NOT NULL, provenance TEXT NOT NULL, tool_name TEXT, est_tokens INTEGER NOT NULL, redacted_char_len INTEGER NOT NULL, is_compaction_boundary INTEGER NOT NULL DEFAULT 0, payload_kind TEXT NOT NULL, effect_json TEXT NOT NULL )",
           "CREATE VIRTUAL TABLE events_fts USING fts5(content, tokenize='unicode61', content='')",
           "CREATE VIRTUAL TABLE events_trigram USING fts5(content, tokenize='trigram', content='')",
-          "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL, ingest_state TEXT NOT NULL, model TEXT, context_window INTEGER, usage_json TEXT NOT NULL, compaction_gen INTEGER NOT NULL DEFAULT 0 )",
-          "CREATE TABLE tool_calls ( call_id TEXT NOT NULL, event_seq INTEGER NOT NULL, effect_idx INTEGER NOT NULL, PRIMARY KEY (call_id, event_seq, effect_idx) ) WITHOUT ROWID"
+          "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL, ingest_state TEXT NOT NULL, compaction_gen INTEGER NOT NULL DEFAULT 0 )",
+          "CREATE TABLE model_changes ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, model TEXT, context_window INTEGER )",
+          "CREATE TABLE replies ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, reply_id TEXT NOT NULL, model TEXT, usage_json TEXT NOT NULL )",
+          "CREATE TABLE tool_calls ( call_id TEXT NOT NULL, event_seq INTEGER NOT NULL, effect_idx INTEGER NOT NULL, confirmed_seq INTEGER, PRIMARY KEY (call_id, event_seq, effect_idx) ) WITHOUT ROWID"
         ],
         "session": [
           {
             "byte_offset": 12,
             "compaction_gen": 0,
-            "context_window": null,
             "id": 1,
             "ingest_state": "partial_line",
             "last_seq": 0,
-            "model": null,
-            "pre_offset_hash": "d92bdddbdf4f3d48",
-            "usage_json": {
-              "cumulative": {
-                "cache_read_tokens": 0,
-                "cache_write_tokens": 0,
-                "context_tokens": 0,
-                "input_tokens": 0,
-                "output_tokens": 0
-              },
-              "last": null,
-              "turns": 0
-            }
+            "pre_offset_hash": "d92bdddbdf4f3d48"
           }
         ],
         "tool_calls": [],

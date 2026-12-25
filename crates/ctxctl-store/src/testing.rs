@@ -6,7 +6,7 @@ use ctxctl_domain::{Clock, PolicyLimits, ReadCutoff, SearchHit, SearchMode, Sear
 use serde_json::json;
 use tempfile::TempDir;
 
-use crate::ArchiveStore;
+use crate::{ArchiveStore, SessionArchive};
 
 pub(crate) struct FixedClock(pub(crate) u64);
 impl Clock for FixedClock {
@@ -29,12 +29,15 @@ pub(crate) fn query(text: &str, mode: SearchMode) -> SearchQuery {
         mode,
         provenance: None,
         limit: 10,
-        cutoff: ReadCutoff::Live,
     }
 }
 
+pub(crate) fn live(store: &ArchiveStore, key: &SessionKey) -> SessionArchive {
+    store.archive_at(key, ReadCutoff::Live).unwrap().unwrap()
+}
+
 pub(crate) fn search(store: &ArchiveStore, key: &SessionKey, query: &SearchQuery) -> Vec<SearchHit> {
-    store.search(key, query, PolicyLimits::default()).unwrap().hits
+    live(store, key).search(query, PolicyLimits::default()).unwrap().hits
 }
 
 /// A store of its own holding one `agy` session with these rows.

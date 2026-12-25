@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::RedactedName;
+
 /// Harness-normalized token accounting snapshot.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageSnapshot {
@@ -74,34 +76,54 @@ impl UsageSnapshot {
 }
 
 /// Usage that a transcript row reports for one model reply. Several rows can report the same reply.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReplyUsage {
     pub reply_id: String,
     pub usage: UsageSnapshot,
 }
 
 /// A session's usage so far. One model reply is one turn, however many rows report it.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionUsage {
     pub turns: u32,
-    pub cumulative: UsageSnapshot,
-    last: Option<ReplyUsage>,
+    /// What each model's replies add up to. `None` is a model that the transcript doesn't name.
+    by_model: Vec<(Option<RedactedName>, UsageSnapshot)>,
+    last: Option<(Option<RedactedName>, ReplyUsage)>,
 }
 
 impl SessionUsage {
     pub fn last(&self) -> Option<UsageSnapshot> {
-        self.last.as_ref().map(|reply| reply.usage)
+        self.last.as_ref().map(|(_, reply)| reply.usage)
     }
 
-    pub fn record(&mut self, reply: ReplyUsage) {
-        match &self.last {
-            Some(last) if last.reply_id == reply.reply_id => {
-                self.cumulative = self.cumulative.combine(last.usage, u64::saturating_sub);
+    /// What all replies add up to, with the context of the last.
+    pub fn cumulative(&self) -> UsageSnapshot {
+        let totals = self.by_model.iter().map(|&(_, usage)| usage);
+        let sum = totals.fold(UsageSnapshot::default(), |sum, usage| {
+            sum.combine(usage, u64::saturating_add)
+        });
+        UsageSnapshot {
+            context_tokens: self.last().unwrap_or_default().context_tokens,
+            ..sum
+        }
+    }
+
+    pub fn record(&mut self, model: Option<RedactedName>, reply: ReplyUsage) {
+        match self.last.take() {
+            Some((model, last)) if last.reply_id == reply.reply_id => {
+                self.add_up(model.as_ref(), last.usage, u64::saturating_sub);
             }
             _ => self.turns = self.turns.saturating_add(1),
         }
-        self.cumulative.add_cumulative(reply.usage);
-        self.last = Some(reply);
+        self.add_up(model.as_ref(), reply.usage, u64::saturating_add);
+        self.last = Some((model, reply));
+    }
+
+    fn add_up(&mut self, model: Option<&RedactedName>, usage: UsageSnapshot, op: impl Fn(u64, u64) -> u64) {
+        match self.by_model.iter_mut().find(|(name, _)| name.as_ref() == model) {
+            Some((_, total)) => *total = total.combine(usage, op),
+            None => self.by_model.push((model.cloned(), usage)),
+        }
     }
 }
 
@@ -219,6 +241,17 @@ impl ModelCatalog {
             .find(|(names, _)| names.iter().any(|name| is_named(id, name)))?;
         Some(*spec)
     }
+
+    /// Prices each reply at its own model's rate. `None` before the first reply, and when one came from a
+    /// model without a price, because the rest would pass for the whole.
+    pub fn estimate_cost_usd(&self, usage: &SessionUsage) -> Option<f64> {
+        let costs = usage.by_model.iter().map(|(model, usage)| {
+            let spec = self.lookup(model.as_ref()?.as_str())?;
+            Some(spec.estimate_cost_usd(*usage))
+        });
+        let cost: f64 = costs.sum::<Option<f64>>()?;
+        usage.last.is_some().then_some(cost)
+    }
 }
 
 /// Whether the ID is this name, or this name and more that isn't part of its version, such as a date or
@@ -286,6 +319,7 @@ impl MeterSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Redactor;
 
     #[test]
     fn usage_normalization_differs_across_claude_codex_agy() {
@@ -309,11 +343,11 @@ mod tests {
         };
         let mut session = SessionUsage::default();
         for reply in [row("a", 1), row("a", 1), row("a", 40), row("b", 10)] {
-            session.record(reply);
+            session.record(None, reply);
         }
         assert_eq!(session.turns, 2);
         assert_eq!(
-            session.cumulative,
+            session.cumulative(),
             UsageSnapshot {
                 context_tokens: 1_000,
                 input_tokens: 200,
@@ -390,6 +424,29 @@ mod tests {
             output_tokens: 400_000,
         });
         assert!((cost - (6.0 + 5.0 + 3.0 + 6.0)).abs() < 1e-9, "{cost}");
+    }
+
+    #[test]
+    fn each_reply_costs_what_its_own_model_charges() {
+        let cost = |replies: &[(Option<&str>, &str, u64)]| {
+            let mut session = SessionUsage::default();
+            for &(model, reply_id, input) in replies {
+                let reply = ReplyUsage {
+                    reply_id: reply_id.into(),
+                    usage: UsageSnapshot::from_claude(input, 0, 0, 0),
+                };
+                session.record(model.map(|model| Redactor.redact_name(model)), reply);
+            }
+            ModelCatalog.estimate_cost_usd(&session)
+        };
+        let (opus, haiku) = (Some("claude-opus-5-5"), Some("claude-haiku-5-5"));
+        assert_eq!(cost(&[(opus, "a", 1_000_000), (haiku, "b", 0)]), Some(4.0));
+        assert_eq!(cost(&[(opus, "a", 500_000), (opus, "a", 1_000_000)]), Some(4.0));
+        assert_eq!(cost(&[(haiku, "a", 1_000_000), (opus, "b", 1_000_000)]), Some(4.1));
+        for unpriced in [Some("local"), None] {
+            assert_eq!(cost(&[(unpriced, "a", 9), (opus, "b", 9)]), None, "{unpriced:?}");
+        }
+        assert_eq!(cost(&[]), None);
     }
 
     #[test]

@@ -291,20 +291,21 @@ impl LatestFacts {
         let model = facts.model.or_else(|| self.model.clone());
         let context_window = facts.context_window.or(self.context_window);
         if (&model, context_window) != (&self.model, self.context_window) {
-            tx.execute(
-                "INSERT INTO model_changes (seq, model, context_window) VALUES (?1, ?2, ?3)",
-                params![seq, model, context_window],
-            )?;
+            tx.prepare_cached("INSERT INTO model_changes (seq, model, context_window) VALUES (?1, ?2, ?3)")?
+                .execute(params![seq, model, context_window])?;
             (self.model, self.context_window) = (model, context_window);
         }
         let reply = facts.usage.map(|reply| (self.model.clone(), reply));
         if let Some((model, usage)) = &reply
             && reply != self.reply
         {
-            tx.execute(
-                "INSERT INTO replies (seq, reply_id, model, usage_json) VALUES (?1, ?2, ?3, ?4)",
-                params![seq, usage.reply_id, model, serde_json::to_string(&usage.usage)?],
-            )?;
+            tx.prepare_cached("INSERT INTO replies (seq, reply_id, model, usage_json) VALUES (?1, ?2, ?3, ?4)")?
+                .execute(params![
+                    seq,
+                    usage.reply_id,
+                    model,
+                    serde_json::to_string(&usage.usage)?
+                ])?;
             self.reply = reply;
         }
         Ok(())

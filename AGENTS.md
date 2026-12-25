@@ -151,6 +151,7 @@ Schemas and `_meta` keys come from live captures in [docs/phase0-verification.md
 - Claude Code records a prompt sent while the model works only as a `queued_command` attachment, and one that waits for the turn to end only as a `user` row
 - `claude -p` gives its prompt no `origin`; `promptSource: "sdk"` marks it. As with `codex exec`, a prompt that a program sends this way is `Human` too
 - Claude Code marks rows for tools run inside its `REPL` with the model `<synthetic>` and zero usage. Their edits are real; their usage isn't
+- What a `REPL` script prints reaches the model in one of two ways, and never both: as the result of the `Poll` tool, or as a `poll_events` attachment, whose `kinds` and `envelopes` are parallel lists. After a `Poll`, the attachment's lists are empty. Archive each `repl-eval`, and leave out `repl-status`, which only says how long a script has been running. The copies of both in `api-request-blob` rows are bookkeeping
 - `agy` tool results carry no call ID. They take the steps right after the reply that made the calls, in order
 - `agy` marks a tool's step `DONE`, `ERROR` or `INVALID` when it ends. A command it moves to the background gets one `RUNNING` row and no other, so its effects stay `Attempted`. How it ended is only in the text of a later `SYSTEM_MESSAGE`, which the parser doesn't read
 - `agy` doesn't record the directory a command ran in, so a relative path that the shell writes to is left out of its trail unless the command first runs `cd` to an absolute path

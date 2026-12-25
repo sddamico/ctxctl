@@ -1,6 +1,6 @@
 {
   "versions": {
-    "parser_version(claude)": 3
+    "parser_version(claude)": 4
   },
   "cases": [
     {
@@ -1420,6 +1420,77 @@
       "input": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":7}}",
       "output": {
         "unrecognized": "user"
+      }
+    },
+    {
+      "input": "{\"type\":\"attachment\",\"attachment\":{\"type\":\"poll_events\",\"kinds\":[\"repl-eval\"],\"envelopes\":[\"<event nonce=\\\"n1\\\" kind=\\\"repl-eval\\\" at=\\\"12:00:00\\\" eval=\\\"1\\\" ms=\\\"20\\\" status=\\\"settled\\\">\\n<log>\\nlogged 1 &lt; 2\\n</log>\\n<result>\\nreturned\\n</result>\\n</event>\"]}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "<event nonce=\"n1\" kind=\"repl-eval\" at=\"12:00:00\" eval=\"1\" ms=\"20\" status=\"settled\">\n<log>\nlogged 1 &lt; 2\n</log>\n<result>\nreturned\n</result>\n</event>",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "<event nonce=\"n1\" kind=\"repl-eval\" at=\"12:00:00\" eval=\"1\" ms=\"20\" status=\"settled\">\n<log>\nlogged 1 &lt; 2\n</log>\n<result>\nreturned\n</result>\n</event>"
+        },
+        "provenance": "tool_result",
+        "tool_name": "REPL",
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"attachment\",\"attachment\":{\"type\":\"poll_events\",\"kinds\":[\"repl-status\",\"repl-eval\"],\"envelopes\":[\"<event nonce=\\\"n2\\\" kind=\\\"repl-status\\\" at=\\\"12:00:01\\\" pending=\\\"1\\\">1 eval still pending</event>\",\"<event nonce=\\\"n3\\\" kind=\\\"repl-eval\\\" at=\\\"12:00:02\\\" eval=\\\"2\\\" ms=\\\"9\\\" status=\\\"late\\\">\\n<error>\\nboom\\n</error>\\n</event>\"]}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "<event nonce=\"n3\" kind=\"repl-eval\" at=\"12:00:02\" eval=\"2\" ms=\"9\" status=\"late\">\n<error>\nboom\n</error>\n</event>",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "<event nonce=\"n3\" kind=\"repl-eval\" at=\"12:00:02\" eval=\"2\" ms=\"9\" status=\"late\">\n<error>\nboom\n</error>\n</event>"
+        },
+        "provenance": "tool_result",
+        "tool_name": "REPL",
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"attachment\",\"attachment\":{\"type\":\"poll_events\",\"kinds\":[\"repl-eval\",\"repl-eval\"],\"envelopes\":[\"<event kind=\\\"repl-eval\\\" eval=\\\"3\\\">\\n<result>\\nthird\\n</result>\\n</event>\",\"<event kind=\\\"repl-eval\\\" eval=\\\"4\\\">\\n<result>\\nfourth\\n</result>\\n</event>\"]}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "<event kind=\"repl-eval\" eval=\"3\">\n<result>\nthird\n</result>\n</event>\n<event kind=\"repl-eval\" eval=\"4\">\n<result>\nfourth\n</result>\n</event>",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "<event kind=\"repl-eval\" eval=\"3\">\n<result>\nthird\n</result>\n</event>\n<event kind=\"repl-eval\" eval=\"4\">\n<result>\nfourth\n</result>\n</event>"
+        },
+        "provenance": "tool_result",
+        "tool_name": "REPL",
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"attachment\",\"attachment\":{\"type\":\"poll_events\",\"kinds\":[\"repl-status\"],\"envelopes\":[\"<event kind=\\\"repl-status\\\" pending=\\\"1\\\">no output yet</event>\"]}}",
+      "output": null
+    },
+    {
+      "input": "{\"type\":\"attachment\",\"attachment\":{\"type\":\"poll_events\",\"kinds\":[],\"envelopes\":[],\"deliveredVia\":\"poll_tool\",\"pollCall\":\"toolu_poll\"}}",
+      "output": null
+    },
+    {
+      "input": "{\"type\":\"attachment\",\"attachment\":{\"type\":\"poll_events\",\"kinds\":[\"new-kind\"],\"envelopes\":[\"<event kind=\\\"new-kind\\\">words</event>\"]}}",
+      "output": {
+        "unrecognized": "attachment.poll_events.new-kind"
+      }
+    },
+    {
+      "input": "{\"type\":\"attachment\",\"attachment\":{\"type\":\"poll_events\",\"kinds\":[\"repl-eval\"],\"envelopes\":[]}}",
+      "output": {
+        "unrecognized": "attachment.poll_events"
       }
     },
     {

@@ -10,6 +10,8 @@ use crate::{EventPayload, Facts, ParseOutcome, ParsedEvent, ToolConfirmation, To
 /// and their usage is all zeros.
 const SYNTHETIC_MODEL: &str = "<synthetic>";
 
+const POLL_EVENTS: &str = "poll_events";
+
 /// Types of row that are left out. One that is in neither of these lists is `Unrecognized`.
 const BOOKKEEPING: &[&str] = &[
     "agent-name",
@@ -132,10 +134,34 @@ fn parse_attachment(row: &Map<String, Value>) -> ParseOutcome {
     let kind = attachment.map_or("", type_of);
     let parsed = match (kind, attachment) {
         ("queued_command", Some(queued)) => parse_message(queued, queued.get("prompt")),
+        (POLL_EVENTS, Some(polled)) => parse_poll_events(polled),
         (kind, _) if BOOKKEEPING_ATTACHMENTS.contains(&kind) => Some(ParseOutcome::Bookkeeping),
         _ => None,
     };
     parsed.unwrap_or_else(|| ParseOutcome::unrecognized(&["attachment", kind]))
+}
+
+/// What the `REPL`'s scripts printed and returned, when Claude Code hands it over beside the conversation.
+/// The model can also fetch it with `Poll`. That is a tool result like any other, and its row here is empty.
+fn parse_poll_events(attachment: &Map<String, Value>) -> Option<ParseOutcome> {
+    let list = |field: &str| attachment.get(field).and_then(Value::as_array);
+    let (kinds, envelopes) = list("kinds")
+        .zip(list("envelopes"))
+        .filter(|(kinds, envelopes)| kinds.len() == envelopes.len())?;
+    let mut results = Vec::new();
+    for (kind, envelope) in kinds.iter().zip(envelopes) {
+        match kind.as_str()? {
+            "repl-eval" => results.push(envelope.as_str()?),
+            // How long a script has been running.
+            "repl-status" => {}
+            kind => return Some(ParseOutcome::unrecognized(&["attachment", POLL_EVENTS, kind])),
+        }
+    }
+    let event = ParsedEvent {
+        tool_name: Some("REPL".into()),
+        ..ParsedEvent::new(Provenance::ToolResult, results.join("\n"))
+    };
+    Some(ParseOutcome::new(event, Facts::default()))
 }
 
 /// Parses `content` under the sender that `envelope`, the object holding it, names. `None` when there is
@@ -354,6 +380,41 @@ fn extract_claude_tool_effects(name: &str, input: Option<&Value>, cwd: Option<&P
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn what_a_script_printed_is_archived_and_its_progress_is_not() {
+        let parsed = |kinds: &[&str]| {
+            let envelopes: Vec<String> = kinds.iter().map(|kind| format!("<event>{kind}</event>")).collect();
+            let attachment = json!({"type": "poll_events", "kinds": kinds, "envelopes": envelopes});
+            parse_row(
+                json!({"type": "attachment", "attachment": attachment})
+                    .as_object()
+                    .unwrap(),
+            )
+        };
+        for (kinds, text) in [
+            (["repl-eval"].as_slice(), "<event>repl-eval</event>"),
+            (&["repl-status", "repl-eval"], "<event>repl-eval</event>"),
+            (
+                &["repl-eval", "repl-eval"],
+                "<event>repl-eval</event>\n<event>repl-eval</event>",
+            ),
+        ] {
+            let ParseOutcome::Event(event, facts) = parsed(kinds) else {
+                panic!("{kinds:?} is no event");
+            };
+            assert_eq!((event.provenance, event.text.as_str()), (Provenance::ToolResult, text));
+            assert_eq!(event.tool_name.as_deref(), Some("REPL"));
+            assert_eq!(facts, Facts::default());
+        }
+        for kinds in [[].as_slice(), &["repl-status"]] {
+            assert_eq!(parsed(kinds), ParseOutcome::Bookkeeping, "{kinds:?}");
+        }
+        // Counted rather than archived in part.
+        let kind = "attachment.poll_events.new-kind".into();
+        assert_eq!(parsed(&["repl-eval", "new-kind"]), ParseOutcome::Unrecognized { kind });
+    }
 
     #[test]
     fn each_prompt_is_archived_once_under_who_sent_it() {

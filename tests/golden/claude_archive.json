@@ -2,7 +2,7 @@
   "versions": {
     "REDACTOR_VERSION": 7,
     "SCHEMA_VERSION": 3,
-    "parser_version(claude)": 3
+    "parser_version(claude)": 4
   },
   "cases": [
     {
@@ -86,7 +86,14 @@
         "{\"type\":\"assistant\",\"cwd\":\"/home/me/repo\",\"message\":{\"role\":\"assistant\",\"content\":[],\"model\":\"claude-opus-5-6\",\"usage\":{\"input_tokens\":9,\"cache_creation_input_tokens\":9,\"cache_read_input_tokens\":9,\"output_tokens\":9}}}\n",
         "{\"type\":\"assistant\",\"cwd\":\"/home/me/repo\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"no usage\"}],\"model\":\"claude-fable-5\"}}\n",
         "{\"type\":\"attachment\",\"attachment\":{\"type\":\"hook_success\",\"content\":\"bookkeeping\"}}\n",
-        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":7}}\n"
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":7}}\n",
+        "{\"type\":\"attachment\",\"attachment\":{\"type\":\"poll_events\",\"kinds\":[\"repl-eval\"],\"envelopes\":[\"<event nonce=\\\"n1\\\" kind=\\\"repl-eval\\\" at=\\\"12:00:00\\\" eval=\\\"1\\\" ms=\\\"20\\\" status=\\\"settled\\\">\\n<log>\\nlogged 1 &lt; 2\\n</log>\\n<result>\\nreturned\\n</result>\\n</event>\"]}}\n",
+        "{\"type\":\"attachment\",\"attachment\":{\"type\":\"poll_events\",\"kinds\":[\"repl-status\",\"repl-eval\"],\"envelopes\":[\"<event nonce=\\\"n2\\\" kind=\\\"repl-status\\\" at=\\\"12:00:01\\\" pending=\\\"1\\\">1 eval still pending</event>\",\"<event nonce=\\\"n3\\\" kind=\\\"repl-eval\\\" at=\\\"12:00:02\\\" eval=\\\"2\\\" ms=\\\"9\\\" status=\\\"late\\\">\\n<error>\\nboom\\n</error>\\n</event>\"]}}\n",
+        "{\"type\":\"attachment\",\"attachment\":{\"type\":\"poll_events\",\"kinds\":[\"repl-eval\",\"repl-eval\"],\"envelopes\":[\"<event kind=\\\"repl-eval\\\" eval=\\\"3\\\">\\n<result>\\nthird\\n</result>\\n</event>\",\"<event kind=\\\"repl-eval\\\" eval=\\\"4\\\">\\n<result>\\nfourth\\n</result>\\n</event>\"]}}\n",
+        "{\"type\":\"attachment\",\"attachment\":{\"type\":\"poll_events\",\"kinds\":[\"repl-status\"],\"envelopes\":[\"<event kind=\\\"repl-status\\\" pending=\\\"1\\\">no output yet</event>\"]}}\n",
+        "{\"type\":\"attachment\",\"attachment\":{\"type\":\"poll_events\",\"kinds\":[],\"envelopes\":[],\"deliveredVia\":\"poll_tool\",\"pollCall\":\"toolu_poll\"}}\n",
+        "{\"type\":\"attachment\",\"attachment\":{\"type\":\"poll_events\",\"kinds\":[\"new-kind\"],\"envelopes\":[\"<event kind=\\\"new-kind\\\">words</event>\"]}}\n",
+        "{\"type\":\"attachment\",\"attachment\":{\"type\":\"poll_events\",\"kinds\":[\"repl-eval\"],\"envelopes\":[]}}\n"
       ],
       "output": {
         "events": [
@@ -875,6 +882,42 @@
             "source_len": 144,
             "source_offset": 11587,
             "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 38,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "tool_result",
+            "redacted_char_len": 149,
+            "seq": 53,
+            "source_len": 264,
+            "source_offset": 11869,
+            "tool_name": "REPL"
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 28,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "tool_result",
+            "redacted_char_len": 110,
+            "seq": 54,
+            "source_len": 338,
+            "source_offset": 12134,
+            "tool_name": "REPL"
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 34,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "tool_result",
+            "redacted_char_len": 136,
+            "seq": 55,
+            "source_len": 262,
+            "source_offset": 12473,
+            "tool_name": "REPL"
           }
         ],
         "model_changes": [
@@ -944,10 +987,10 @@
         ],
         "session": [
           {
-            "byte_offset": 11869,
+            "byte_offset": 13262,
             "id": 1,
-            "last_seq": 52,
-            "pre_offset_hash": "39f44cf55f706f3f"
+            "last_seq": 55,
+            "pre_offset_hash": "35306993664940a7"
           }
         ],
         "skipped_rows": [
@@ -974,6 +1017,18 @@
             "reason": "unrecognized",
             "row_count": 1,
             "seq": 26
+          },
+          {
+            "kind": "attachment.poll_events",
+            "reason": "unrecognized",
+            "row_count": 1,
+            "seq": 55
+          },
+          {
+            "kind": "attachment.poll_events.new-kind",
+            "reason": "unrecognized",
+            "row_count": 1,
+            "seq": 55
           },
           {
             "kind": "attachment.queued_command",
@@ -1231,6 +1286,9 @@
           "50": "[tool_use:read] {\"file_path\":\"/only/an/effect\"}",
           "51": "synthetic text",
           "52": "no usage",
+          "53": "<event nonce=\"n1\" kind=\"repl-eval\" at=\"12:00:00\" eval=\"1\" ms=\"20\" status=\"settled\">\n<log>\nlogged 1 &lt; 2\n</log>\n<result>\nreturned\n</result>\n</event>",
+          "54": "<event nonce=\"n3\" kind=\"repl-eval\" at=\"12:00:02\" eval=\"2\" ms=\"9\" status=\"late\">\n<error>\nboom\n</error>\n</event>",
+          "55": "<event kind=\"repl-eval\" eval=\"3\">\n<result>\nthird\n</result>\n</event>\n<event kind=\"repl-eval\" eval=\"4\">\n<result>\nfourth\n</result>\n</event>",
           "6": "known part",
           "8": "from a peer",
           "9": "from a coordinator"
@@ -1278,6 +1336,9 @@
           "50": "tool use read file path only an effect",
           "51": "synthetic text",
           "52": "no usage",
+          "53": "event nonce n1 kind repl eval at 12 00 00 eval 1 ms 20 status settled log logged 1 lt 2 log result returned result event",
+          "54": "event nonce n3 kind repl eval at 12 00 02 eval 2 ms 9 status late error boom error event",
+          "55": "event kind repl eval eval 3 result third result event event kind repl eval eval 4 result fourth result event",
           "6": "known part",
           "7": "ok",
           "8": "from a peer",

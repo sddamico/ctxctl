@@ -1,10 +1,11 @@
 use std::collections::BTreeSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 
 use ctxctl_app::{CtxApp, PinnedSession, SessionHistory};
 use ctxctl_domain::{
-    ArchivedEvent, ArtifactTrail, EventSeq, Harness, PolicyLimits, PostCompactContext, Provenance, ReadCutoff,
-    SessionKey, ToolEffect,
+    ArchivedEvent, ArtifactTrail, EventSeq, Harness, NO_READABLE_SUMMARY, PolicyLimits, PostCompactContext, Provenance,
+    ReadCutoff, SessionKey, ToolEffect,
 };
 use ctxctl_render::post_compaction_message;
 use serde::{Deserialize, Serialize};
@@ -91,13 +92,25 @@ pub fn read_windows(json: &str) -> Result<Vec<ReplayWindow>, String> {
     serde_json::from_str(json).map_err(|e| e.to_string())
 }
 
+/// What one session gives an eval.
+#[derive(Debug)]
+pub struct SessionWindows {
+    pub session_id: String,
+    /// In the order of its compactions.
+    pub windows: Vec<ReplayWindow>,
+    /// Compactions that gave no window, because `native-compact` would have nothing to answer from.
+    pub without_summary: usize,
+    /// A digest of each of its events but the compactions.
+    pub events: BTreeSet<u64>,
+}
+
 /// Freeze replay windows strictly at each compaction boundary `t_cut` and extract deterministic probes
 /// solely from events `<= t_cut`.
 pub fn extract_windows(
     app: &CtxApp,
     candidate: &CandidateSession,
     max_probes_per_window: usize,
-) -> Result<Vec<ReplayWindow>, String> {
+) -> Result<SessionWindows, String> {
     let history_at = |cutoff| {
         let session = PinnedSession {
             key: candidate.session_key.clone(),
@@ -110,25 +123,18 @@ pub fn extract_windows(
     };
     let all_events = history_at(ReadCutoff::Live)?.events;
 
-    // Find every compaction boundary and the native summary event immediately following it.
-    let mut boundaries: Vec<(EventSeq, String)> = Vec::new();
-    for (idx, ev) in all_events.iter().enumerate() {
-        if ev.is_compaction_boundary {
-            let native_summary = all_events
-                .get(idx.saturating_add(1))
-                .filter(|next| next.provenance == Provenance::CompactSummary)
-                .map(|next| next.text.as_str().to_string())
-                .unwrap_or_else(|| ev.text.as_str().to_string());
-            boundaries.push((ev.seq, native_summary));
-        }
-    }
-
     let mut windows = Vec::new();
-    for (boundary_seq, native_summary) in boundaries {
-        if boundary_seq.0 <= 1 {
+    let mut without_summary = 0_usize;
+    for (idx, boundary) in all_events.iter().enumerate() {
+        if !boundary.is_compaction_boundary || boundary.seq.0 <= 1 {
             continue;
         }
-        let cutoff_seq = EventSeq(boundary_seq.0.saturating_sub(1));
+        let next = all_events.get(idx.saturating_add(1));
+        let Some(native_summary) = native_summary(candidate.harness, boundary, next) else {
+            without_summary = without_summary.saturating_add(1);
+            continue;
+        };
+        let cutoff_seq = EventSeq(boundary.seq.0.saturating_sub(1));
         // Everything in the window but the native summary comes from here.
         let SessionHistory {
             events,
@@ -184,7 +190,35 @@ pub fn extract_windows(
         });
     }
 
-    Ok(windows)
+    Ok(SessionWindows {
+        session_id: candidate.canonical_id.clone(),
+        windows,
+        without_summary,
+        events: all_events
+            .iter()
+            .filter(|event| !event.is_compaction_boundary)
+            .map(digest)
+            .collect(),
+    })
+}
+
+/// What the harness put in place of the history that it compacted, if the transcript has it.
+fn native_summary(harness: Harness, boundary: &ArchivedEvent, next: Option<&ArchivedEvent>) -> Option<String> {
+    let event = match harness {
+        // The boundary only says that the session was compacted.
+        Harness::Claude => {
+            next.filter(|next| next.provenance == Provenance::CompactSummary && !next.is_compaction_boundary)?
+        }
+        Harness::Codex | Harness::Agy => boundary,
+    };
+    let summary = event.text.as_str();
+    (!summary.trim().is_empty() && summary != NO_READABLE_SUMMARY).then(|| summary.to_string())
+}
+
+fn digest(event: &ArchivedEvent) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (event.provenance, event.text.as_str()).hash(&mut hasher);
+    hasher.finish()
 }
 
 fn generate_deterministic_probes(
@@ -483,7 +517,9 @@ mod tests {
         );
         fs::write(&transcript, body).unwrap();
 
-        let windows = extract_windows(&app_in(tmp.path()), &candidate(transcript), 10).unwrap();
+        let windows = extract_windows(&app_in(tmp.path()), &candidate(transcript), 10)
+            .unwrap()
+            .windows;
         assert_eq!(windows.len(), 1);
         let w = &windows[0];
         assert_eq!(w.cutoff_seq, EventSeq(3));
@@ -497,12 +533,72 @@ mod tests {
     }
 
     #[test]
+    fn a_compaction_gives_a_window_only_with_the_summary_that_its_harness_wrote() {
+        let tmp = TempDir::new().unwrap();
+        let summaries = |harness, session_key, name: &str, rows: &str| -> (Vec<String>, usize) {
+            let candidate = CandidateSession {
+                harness,
+                session_key,
+                ..candidate(tmp.path().join(name))
+            };
+            fs::write(&candidate.transcript_path, rows).unwrap();
+            let app = app_in(&tmp.path().join(format!("{name}-state")));
+            let session = extract_windows(&app, &candidate, 10).unwrap();
+            let summaries = session.windows.into_iter().map(|window| window.native_summary);
+            (summaries.collect(), session.without_summary)
+        };
+
+        let claude = include_str!("../../../tests/fixtures/transcripts/claude_sample.jsonl");
+        let without_summary: String = claude
+            .split_inclusive('\n')
+            .filter(|row| !row.contains("isCompactSummary"))
+            .collect();
+        let trimmed = claude.replacen("\"compact_boundary\"", "\"microcompact_boundary\"", 1);
+        let trimmed_first = trimmed.split_inclusive('\n').take(4).collect::<String>()
+            + &claude.split_inclusive('\n').skip(3).collect::<String>();
+        let summary = "Compacted summary of earlier auth work.";
+        for (name, rows, (expected, without_summary)) in [
+            ("claude", claude, (vec![summary], 0)),
+            ("claude-no-summary", &without_summary, (vec![], 1)),
+            ("claude-trimmed", &trimmed_first, (vec![summary], 1)),
+        ] {
+            let key = SessionKey::Claude {
+                session_id: name.into(),
+                agent_id: None,
+            };
+            assert_eq!(
+                summaries(Harness::Claude, key, name, rows),
+                (expected.iter().map(ToString::to_string).collect(), without_summary),
+                "{name}"
+            );
+        }
+
+        let encrypted = include_str!("../../../tests/fixtures/transcripts/codex_sample.jsonl");
+        let compacted =
+            |summary: &str| format!("{{\"type\":\"compacted\",\"payload\":{{\"message\":\"{summary}\"}}}}\n");
+        let twice = [encrypted, &compacted("The retry stops"), &compacted("It is merged")].concat();
+        for (name, rows, (expected, without_summary)) in [
+            ("codex-encrypted", encrypted, (vec![], 1)),
+            ("codex", &twice, (vec!["The retry stops", "It is merged"], 1)),
+        ] {
+            let key = SessionKey::Codex { thread_id: name.into() };
+            assert_eq!(
+                summaries(Harness::Codex, key, name, rows),
+                (expected.iter().map(ToString::to_string).collect(), without_summary),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn a_replay_gives_the_model_what_the_hook_gave_it_at_the_cutoff() {
         let tmp = TempDir::new().unwrap();
         let rows = include_str!("../../../tests/fixtures/transcripts/claude_sample.jsonl");
         let candidate = candidate(tmp.path().join("whole.jsonl"));
         fs::write(&candidate.transcript_path, rows).unwrap();
-        let windows = extract_windows(&app_in(&tmp.path().join("eval")), &candidate, 10).unwrap();
+        let windows = extract_windows(&app_in(&tmp.path().join("eval")), &candidate, 10)
+            .unwrap()
+            .windows;
         let [window] = windows.as_slice() else {
             panic!("the fixture compacts once: {windows:?}")
         };

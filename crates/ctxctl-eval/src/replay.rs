@@ -16,6 +16,7 @@ use crate::backend::open_app;
 use crate::corpus::{CorpusManifest, Split, scan_local_corpus};
 use crate::gates::EvalGates;
 use crate::made_by::MadeBy;
+use crate::probe_set::{LeftOut, ProbeSet, RelatedSessions};
 use crate::probes::{EvalProbe, ReplayWindow, extract_windows, read_windows};
 use crate::runner::{
     EvalArm, EvalRun, EvalRunReport, ProbeRunRecord, aggregate_report, check_ctxctl, default_ctxctl_bin, execute_probe,
@@ -87,26 +88,33 @@ pub struct ExtractRequest {
     pub max_probes_per_window: usize,
 }
 
-pub fn extract(
-    config: &AppConfig,
-    corpus: &CorpusDir,
-    request: &ExtractRequest,
-) -> Result<Saved<Vec<ReplayWindow>>, String> {
+/// The windows that an extraction saved, and what to know about them before a run.
+#[derive(Debug)]
+pub struct Extraction {
+    pub windows: Saved<Vec<ReplayWindow>>,
+    pub left_out: LeftOut,
+    pub related_sessions: Vec<RelatedSessions>,
+}
+
+pub fn extract(config: &AppConfig, corpus: &CorpusDir, request: &ExtractRequest) -> Result<Extraction, String> {
     let manifest: CorpusManifest = serde_json::from_str(&read(&corpus.manifest())?).map_err(|e| e.to_string())?;
     let app = open_app(config, corpus.archives())?;
 
-    let mut windows: Vec<ReplayWindow> = Vec::new();
+    let mut set = ProbeSet::default();
     for candidate in manifest.sessions.iter().filter(|s| s.split == request.split) {
-        let room = request.max_windows.saturating_sub(windows.len());
+        let room = request.max_windows.saturating_sub(set.windows.len());
         if room == 0 {
             break;
         }
-        let extracted = extract_windows(&app, candidate, request.max_probes_per_window)?;
-        // The highest-k windows of each session, so that the cluster bootstrap spans distinct sessions.
+        // Few windows of each session, so that the cluster bootstrap spans distinct sessions.
         let kept = request.max_per_session.max(1).min(room);
-        windows.extend(extracted.into_iter().rev().take(kept));
+        set.add(extract_windows(&app, candidate, request.max_probes_per_window)?, kept);
     }
-    save(windows, corpus.windows(request.split))
+    Ok(Extraction {
+        left_out: set.left_out,
+        related_sessions: set.related_sessions(),
+        windows: save(set.windows, corpus.windows(request.split))?,
+    })
 }
 
 pub struct RunRequest {
@@ -230,6 +238,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::corpus::CandidateSession;
 
     /// A window as `extract` saves it, but for what made it.
     fn window(probes: &[&str]) -> Value {
@@ -272,6 +281,90 @@ mod tests {
             output: None,
         };
         run(&CorpusDir::at(dir.path().into()), request, |_| {}).map(|_| ())
+    }
+
+    /// A Claude Code session that compacts once, after these prompts.
+    fn session(id: &str, dir: &Path, prompts: &[&str]) -> CandidateSession {
+        let prompt = |text: &&str| json!({"type": "user", "origin": {"kind": "human"}, "message": {"content": text}});
+        let mut rows: Vec<Value> = prompts.iter().map(prompt).collect();
+        rows.push(json!({"type": "system", "subtype": "compact_boundary", "content": "Conversation compacted"}));
+        rows.push(json!({"type": "user", "isCompactSummary": true, "message": {"content": format!("What {id} did")}}));
+        let transcript_path = dir.join(format!("{id}.jsonl"));
+        fs::write(
+            &transcript_path,
+            rows.iter().map(|row| format!("{row}\n")).collect::<String>(),
+        )
+        .unwrap();
+        CandidateSession {
+            canonical_id: format!("claude:{id}"),
+            session_key: format!("claude:{id}").parse().unwrap(),
+            harness: Harness::Claude,
+            project_lineage: "repo:demo".into(),
+            transcript_path,
+            compaction_count: 1,
+            total_events: rows.len(),
+            bytes: 1_000,
+            split: Split::Dev,
+        }
+    }
+
+    #[test]
+    fn a_question_is_asked_once_in_a_set_however_many_sessions_it_comes_from() {
+        let dir = TempDir::new().unwrap();
+        let retry = "Check the retry in src/retry.rs";
+        let mut sessions: Vec<_> = (1..=9)
+            .map(|n| session(&format!("copy-{n}"), dir.path(), &[retry]))
+            .collect();
+        sessions.push(session(
+            "longer",
+            dir.path(),
+            &[retry, "Its port is set in deploy/port.toml"],
+        ));
+        sessions.push(session("other", dir.path(), &["Rename every column of docs/schema.md"]));
+        let corpus = CorpusDir::at(dir.path().into());
+        let manifest = CorpusManifest {
+            generated_unix_secs: 0,
+            sessions,
+        };
+        fs::write(corpus.manifest(), json!(manifest).to_string()).unwrap();
+        let request = ExtractRequest {
+            split: Split::Dev,
+            max_windows: 3,
+            max_per_session: 1,
+            max_probes_per_window: 6,
+        };
+
+        let extraction = extract(&AppConfig::rooted_at(dir.path()), &corpus, &request).unwrap();
+
+        let saved = read_windows(&read(&extraction.windows.path).unwrap()).unwrap();
+        let answers: Vec<(&str, Vec<&str>)> = saved
+            .iter()
+            .flat_map(|window| &window.probes)
+            .map(|probe| {
+                let expected = probe.expected_tokens.iter().map(String::as_str);
+                (probe.session_id.as_str(), expected.collect())
+            })
+            .collect();
+        assert_eq!(
+            answers,
+            [
+                ("claude:copy-1", vec!["src/retry.rs"]),
+                ("claude:copy-1", vec!["retry", "src/retry.rs"]),
+                ("claude:longer", vec!["deploy/port.toml"]),
+                ("claude:other", vec!["docs/schema.md"]),
+                ("claude:other", vec!["Rename", "every", "column"]),
+            ]
+        );
+        // Both probes of each of the other eight copies, and of the longer session.
+        assert_eq!(extraction.left_out.repeated_probes, 18);
+        // They share the first prompt. Each has a summary of its own.
+        assert_eq!(
+            extraction.related_sessions,
+            [RelatedSessions {
+                sessions: ["claude:copy-1".into(), "claude:longer".into()],
+                shared_pct: 50.0
+            }]
+        );
     }
 
     #[test]

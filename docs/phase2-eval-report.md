@@ -96,6 +96,21 @@ Inspecting `dev` surfaced two real bugs in `ctxctl` (empty Claude `tool_result` 
 
 Across all three harnesses and model families (Claude Opus 5.5, Gemini 4 Neon, and GPT-6.2 Sol), giving frontier models a confirmed session `ArtifactTrail` after compaction plus exact literal and full-text archive lookup (`context_inspect`, `context_search`, `context_read`) captures `+45.6 pp` to `+60.4 pp` of held-out post-compaction recall (reaching `82.8%-92.6%` overall and `97.8%-100.0%` on the artifact trail, with ExactID rising from `0.0%` on every baseline to `80.0%-93.3%`). Replacing native compaction with a clean-slate proxy reset (`clear+lookup`) failed the Stage 2 gate on every harness (`-1.9 pp` on Claude Code, `+0.0 pp` on Antigravity, `+0.0 pp` on Codex at `k >= 3`).
 
+## Limits of this evidence
+
+The published records are complete: every probe ran in every arm, with an answer and a cost. These are the weaknesses in what was asked. None of them favors Stage 2.
+
+- **The questions repeat**: the 36 probes are 25 distinct questions. All nine ExactID probes from Claude Code sessions are the same one
+- **The sessions are related**: the 12 sessions come from two projects, and three pairs of them share over 20% of their rows. With the repeats, this makes the published intervals too narrow
+- **The three `human_ask` probes from Codex sessions are flawed**: one takes its expected answer from injected AGENTS.md text, and the other two take a later reply for the original request
+- **`native-compact` had nothing to answer from in the three Codex sessions**: their native summaries are empty, which covers 9 of the 36 probes. On the probes from Claude Code sessions alone, Stage 1's lift is still `+50 pp` to `+57 pp`
+- **`k >= 3` had little room to show a gain**: one of its nine probes is the one with the AGENTS.md answer. On the other eight, Stage 1 scores 87.5% to 100%, and Stage 2 differs from it by `-12.5 pp` on Claude Code and `+0.0 pp` on Codex and Antigravity
+- **The dev split is the better support for the Stage 2 decision**: its 24 probes at `k = 4..22` left room to improve, and Stage 2 still came out at `-2.5 pp`. But it is the set that the tools were tuned on, and it comes from one project
+
+The evals don't show whether a reset helps on harder questions or over several turns, or what Codex's real compaction summary would have scored.
+
+`ctxctl-eval replay extract` now leaves out a compaction without a readable summary, asks each question once in a set, and names the sessions that share events.
+
 ## Live Coding Benchmarks (Harbor, Codex `gpt-6.2-sol`)
 
 To check end-to-end coding behavior beyond single-turn replay probes, we ran paired A/B trials in [Harbor](https://github.com/laude-institute/harbor) (`0.29.0`, Podman sandboxes) comparing stock `codex` against `ctxctl-codex` (the same Codex adapter plus the static `v0.1.3` `ctxctl` binary, `plugin/codex/hooks.json`, `[mcp_servers.ctxctl]`, and `plugin/skills/ctxctl/SKILL.md`). Both arms used `openai/gpt-6.2-sol` and identical verifier suites.

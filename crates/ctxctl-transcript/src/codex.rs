@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use ctxctl_domain::{EffectStatus, Provenance, ReplyUsage, ToolEffect, UsageSnapshot};
+use ctxctl_domain::{EffectStatus, NO_READABLE_SUMMARY, Provenance, ReplyUsage, ToolEffect, UsageSnapshot};
 use serde_json::{Map, Value};
 
 use crate::shell::command_effects;
@@ -66,7 +66,7 @@ pub(crate) fn parse_row(row: &Map<String, Value>) -> ParseOutcome {
                 .and_then(|p| p.get("message")?.as_str())
                 // Empty when Codex keeps the summary encrypted.
                 .filter(|m| !m.trim().is_empty())
-                .unwrap_or("Conversation compacted");
+                .unwrap_or(NO_READABLE_SUMMARY);
             let event = ParsedEvent {
                 is_compaction_boundary: true,
                 ..ParsedEvent::new(Provenance::CompactSummary, summary.to_string())

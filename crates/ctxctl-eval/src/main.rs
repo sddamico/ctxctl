@@ -11,6 +11,7 @@ mod corpus;
 mod gates;
 mod made_by;
 mod print;
+mod probe_set;
 mod probes;
 mod replay;
 mod runner;
@@ -48,7 +49,7 @@ enum ReplayAction {
         #[arg(long)]
         corpus_dir: Option<PathBuf>,
     },
-    /// Extract frozen replay windows and deterministic probes strictly <= t_cut.
+    /// Extract frozen replay windows and deterministic probes strictly <= t_cut, each question once.
     Extract {
         #[arg(long)]
         corpus_dir: Option<PathBuf>,

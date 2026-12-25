@@ -7,8 +7,7 @@ use ctxctl_domain::Harness;
 use crate::bootstrap::BootstrapResult;
 use crate::corpus::{CorpusManifest, Split, summarize_manifest};
 use crate::gates::GateDecision;
-use crate::probes::ReplayWindow;
-use crate::replay::{Progress, Saved};
+use crate::replay::{Extraction, Progress, Saved};
 use crate::runner::{ArmSummary, EvalRunReport, ProbeOutcome};
 
 pub fn error(message: &str) {
@@ -26,15 +25,26 @@ pub fn scanned(manifest: &Saved<CorpusManifest>) {
     }
 }
 
-pub fn extracted(split: Split, windows: &Saved<Vec<ReplayWindow>>) {
-    let total_probes: usize = windows.content.iter().map(|w| w.probes.len()).sum();
+pub fn extracted(split: Split, extraction: &Extraction) {
+    let windows = &extraction.windows;
+    let distinct: usize = windows.content.iter().map(|w| w.probes.len()).sum();
     println!(
-        "Extracted {} {} windows ({} deterministic probes, strictly <= t_cut) -> {}",
+        "Extracted {} {} windows ({distinct} distinct deterministic probes, strictly <= t_cut) -> {}",
         windows.content.len(),
         split.as_str(),
-        total_probes,
         windows.path.display()
     );
+    println!(
+        "Left out {} repeated probes, and {} compactions whose native summary is missing or encrypted",
+        extraction.left_out.repeated_probes, extraction.left_out.without_summary
+    );
+    for related in &extraction.related_sessions {
+        let [one, other] = &related.sessions;
+        println!(
+            "Not independent: {one} and {other} share {:.0}% of the shorter one's events",
+            related.shared_pct
+        );
+    }
 }
 
 pub fn progress(progress: Progress<'_>) {

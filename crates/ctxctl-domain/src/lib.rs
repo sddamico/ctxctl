@@ -416,6 +416,9 @@ pub enum ReadCutoff {
     At(EventSeq),
 }
 
+/// The text of a compaction whose summary the harness left out or encrypted.
+pub const NO_READABLE_SUMMARY: &str = "Conversation compacted";
+
 /// Transcript-derived count of compaction boundaries observed in a session.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompactionGeneration(pub u32);

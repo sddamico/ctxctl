@@ -55,7 +55,7 @@ pub struct ProbeRunRecord {
     pub session_id: String,
     pub probe_id: String,
     pub category: ProbeCategory,
-    pub compaction_k: usize,
+    pub compaction_k: u32,
     pub arm: EvalArm,
     #[serde(flatten)]
     pub outcome: ProbeOutcome,

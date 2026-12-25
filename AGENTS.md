@@ -20,8 +20,8 @@ ctxctl-transcript   ctxctl-store
  ToolEffect)
   ▲    ▲
   └──┬─┘
-ctxctl-app          Use cases (bind a session, inspect, search, read, and one per
-     ▲              hook event), config and compaction limits
+ctxctl-app          Use cases (bind a session, inspect, search, read, replay its
+     ▲              history, and one per hook event), config and compaction limits
      │
      │       ctxctl-render   Pure. Typed results -> meter line, post-compaction message.
      │            ▲          Depends only on ctxctl-domain
@@ -44,10 +44,10 @@ ctxctl       ctxctl-eval
 - **A use case owns its sequence**: when one event needs several steps (index, capture the workspace, list the trail), the backend runs them. A handler that calls two use cases is missing one
 - **`ctxctl-eval` and `xtask` never reach below `ctxctl-app`**: the one exception is `xtask compare`, which reads the SQLite files of two builds because the old build's schema can't be linked
 
-The checks below enforce this. Code that broke a rule before its check existed is marked, and the mark fails once it isn't needed, so the checks only tighten. A change that needs an exception changes the check in the same commit and says why.
+The checks below enforce this. A change that needs an exception changes the check in the same commit and says why.
 
-- **Dependencies**: `LAYERS` in `xtask/src/layers.rs` lists every package that each crate and its tests may use, and the crossings still to remove. A new crate or dependency fails `cargo test` until it has an entry
-- **I/O**: the same table says what each crate may not do. `cargo run -p xtask -- layers` turns that into the crate's `clippy.toml`, with every function in std that would do it. It takes those from the pinned toolchain's std for every release target, and records them in `xtask/std-functions.json`. Run it after changing the table, the root `clippy.toml`, or the version or targets in `rust-toolchain.toml`; `cargo test` fails until you do. A use that is right as written has an `#[expect(clippy::disallowed_methods)]`
+- **Dependencies**: `LAYERS` in `xtask/src/layers.rs` lists every package that each crate and its tests may use. A new crate or dependency fails `cargo test` until it has an entry
+- **I/O**: the same table says what each crate may not do. `cargo run -p xtask -- layers` turns that into the crate's `clippy.toml`, with every function in std that would do it. It takes those from the pinned toolchain's std for every release target, and records them in `xtask/std-functions.json`. Run it after changing the table, the root `clippy.toml`, or the version or targets in `rust-toolchain.toml`; `cargo test` fails until you do. A use that is right as written has an `#[expect(clippy::disallowed_methods)]`, which fails once it isn't needed
 - **Signatures**: `every_crate_keeps_to_its_layer` also reads `ctxctl-app`'s public signatures, and fails on one that names a type from the store, the parsers, `serde_json` or `toml`, or that borrows a `BoundSession`
 - **One use case per handler**: a use case takes its `BoundSession` by value and it can't be cloned, so a second one on the same binding doesn't compile
 - **Wording**: clippy denies `format!`, and `write!` to a `String`, in `ctxctl-app`. Say what failed in a `thiserror` message. A path or a key gets an `#[expect(clippy::disallowed_macros)]`

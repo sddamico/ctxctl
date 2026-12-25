@@ -3,9 +3,9 @@
 use std::collections::{HashMap, HashSet};
 
 use ctxctl_domain::{
-    ArtifactTrail, CompactionGeneration, EventPreview, EventSeq, EventSummary, HumanQuote, PolicyLimits, Provenance,
-    REDACTOR_VERSION, ReadCursor, ReadError, ReadPage, ReadPayload, RedactedName, RedactedText, Redactor, ReplyUsage,
-    SearchError, SearchHit, SearchMode, SearchQuery, SearchResults, SessionUsage, SkippedRows, ToolEffect,
+    ArchivedEvent, ArtifactTrail, CompactionGeneration, EventPreview, EventSeq, EventSummary, HumanQuote, PolicyLimits,
+    Provenance, REDACTOR_VERSION, ReadCursor, ReadError, ReadPage, ReadPayload, RedactedName, RedactedText, Redactor,
+    ReplyUsage, SearchError, SearchHit, SearchMode, SearchQuery, SearchResults, SessionUsage, SkippedRows, ToolEffect,
     UnrecognizedRows,
 };
 use rusqlite::{OptionalExtension, params};
@@ -14,14 +14,6 @@ use crate::StoreError;
 use crate::ingest::SkipReason;
 use crate::session_archive::SessionArchive;
 use crate::source::{EventKind, read_redacted_event, redact_name};
-
-#[derive(Clone, Debug)]
-pub struct StoredRedactedEvent {
-    pub seq: EventSeq,
-    pub provenance: Provenance,
-    pub text: RedactedText,
-    pub is_compaction_boundary: bool,
-}
 
 /// What the transcript says about its model and tokens.
 #[derive(Clone, Debug)]
@@ -275,7 +267,7 @@ impl SessionArchive {
     }
 
     /// Fails if any of them can't be read back, because the eval would then measure an incomplete history.
-    pub fn load_redacted_events(&self) -> Result<Vec<StoredRedactedEvent>, StoreError> {
+    pub fn load_redacted_events(&self) -> Result<Vec<ArchivedEvent>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT seq, source_offset, source_len, provenance, is_compaction_boundary
              FROM events ORDER BY seq ASC",
@@ -295,7 +287,7 @@ impl SessionArchive {
             let prov = Provenance::parse(&prov_s).unwrap_or(Provenance::Unattributed);
             let seq = EventSeq(seq);
             let (text, _) = read_redacted_event(&self.record, seq, off, len)?;
-            out.push(StoredRedactedEvent {
+            out.push(ArchivedEvent {
                 seq,
                 provenance: prov,
                 text,

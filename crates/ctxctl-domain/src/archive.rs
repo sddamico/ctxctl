@@ -147,6 +147,15 @@ pub enum ReadPayload {
     },
 }
 
+/// One event of a session's history, with all of its text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArchivedEvent {
+    pub seq: EventSeq,
+    pub provenance: Provenance,
+    pub text: RedactedText,
+    pub is_compaction_boundary: bool,
+}
+
 /// What the human said in one event.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HumanQuote {

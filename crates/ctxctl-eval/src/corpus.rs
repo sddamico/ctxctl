@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::path::PathBuf;
 
-use ctxctl_app::{AppConfig, LocalTranscript, local_transcripts};
-use ctxctl_domain::{Harness, SessionKey};
-use ctxctl_transcript::{ParseOutcome, parse_line};
+use ctxctl_app::{AppError, CtxApp, InspectRequest, LocalTranscript, PinnedSession, local_transcripts};
+use ctxctl_domain::{Harness, InspectDetail, ReadCutoff, SessionKey};
 use serde::{Deserialize, Serialize};
+
+use crate::with_causes;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -22,7 +22,7 @@ pub struct CandidateSession {
     pub harness: Harness,
     pub project_lineage: String,
     pub transcript_path: PathBuf,
-    pub compaction_count: usize,
+    pub compaction_count: u32,
     pub total_events: usize,
     pub bytes: u64,
     pub split: Split,
@@ -36,15 +36,18 @@ pub struct CorpusManifest {
 
 /// Scan local Claude Code and Codex session transcripts for multi-compaction candidates,
 /// assigning splits strictly by project lineage so dev and held-out never share a repo.
-pub fn scan_local_corpus(config: &AppConfig, now_unix_secs: u64) -> CorpusManifest {
-    let raw_candidates = local_transcripts(config).into_iter().filter_map(candidate);
-
+///
+/// `scratch` is an app whose archives nobody else needs: the scan indexes every session, and purges each
+/// once it is counted.
+pub fn scan_local_corpus(scratch: &CtxApp, now_unix_secs: u64) -> Result<CorpusManifest, String> {
     // Group by project_lineage and assign alternating groups (sorted by total compactions desc) to dev / held-out.
     let mut by_lineage: BTreeMap<String, Vec<CandidateSession>> = BTreeMap::new();
-    for c in raw_candidates {
-        by_lineage.entry(c.project_lineage.clone()).or_default().push(c);
+    for transcript in local_transcripts(scratch.config()) {
+        if let Some(c) = candidate(scratch, transcript)? {
+            by_lineage.entry(c.project_lineage.clone()).or_default().push(c);
+        }
     }
-    let mut groups: Vec<(String, usize, Vec<CandidateSession>)> = by_lineage
+    let mut groups: Vec<(String, u32, Vec<CandidateSession>)> = by_lineage
         .into_iter()
         .map(|(lineage, mut list)| {
             list.sort_by(|a, b| {
@@ -52,7 +55,7 @@ pub fn scan_local_corpus(config: &AppConfig, now_unix_secs: u64) -> CorpusManife
                     .cmp(&a.compaction_count)
                     .then_with(|| b.total_events.cmp(&a.total_events))
             });
-            let total_comp: usize = list.iter().map(|s| s.compaction_count).sum();
+            let total_comp: u32 = list.iter().map(|s| s.compaction_count).sum();
             (lineage, total_comp, list)
         })
         .collect();
@@ -75,69 +78,72 @@ pub fn scan_local_corpus(config: &AppConfig, now_unix_secs: u64) -> CorpusManife
         sessions.extend(group);
     }
 
-    CorpusManifest {
+    Ok(CorpusManifest {
         generated_unix_secs: now_unix_secs,
         sessions,
-    }
+    })
 }
 
 /// The session, if it is long enough to replay and compacted at least once.
-fn candidate(transcript: LocalTranscript) -> Option<CandidateSession> {
-    let LocalTranscript {
-        key,
-        path,
-        claude_project_dir,
-    } = transcript;
-    let harness = key.harness();
-    if harness == Harness::Agy
-        || claude_project_dir
-            .as_deref()
-            .is_some_and(|dir| path.parent() != Some(dir))
-    {
-        return None;
+fn candidate(scratch: &CtxApp, transcript: LocalTranscript) -> Result<Option<CandidateSession>, String> {
+    let harness = transcript.key.harness();
+    let project_dir = transcript.claude_project_dir.as_deref();
+    if harness == Harness::Agy || project_dir.is_some_and(|dir| transcript.path.parent() != Some(dir)) {
+        return Ok(None);
     }
-    let bytes = fs::metadata(&path).ok()?.len();
-    if bytes < 8_192 {
-        return None;
-    }
-    let (compaction_count, total_events) = count_compactions(&path, harness)?;
-    if compaction_count == 0 {
-        return None;
-    }
-    let project_lineage = match claude_project_dir {
-        Some(dir) => normalize_claude_lineage(&dir.file_name()?.to_string_lossy()),
-        None => read_codex_cwd(&path).unwrap_or_else(|| "codex-unknown".into()),
+    let Some(bytes) = fs::metadata(&transcript.path).ok().map(|meta| meta.len()) else {
+        return Ok(None);
     };
-    Some(CandidateSession {
-        canonical_id: key.canonical_id(),
-        session_key: key,
+    if bytes < 8_192 {
+        return Ok(None);
+    }
+    let Some((compaction_count, total_events)) = count_events(scratch, &transcript)? else {
+        return Ok(None);
+    };
+    if compaction_count == 0 {
+        return Ok(None);
+    }
+    let project_lineage = match project_dir {
+        Some(dir) => normalize_claude_lineage(&dir.file_name().unwrap_or_default().to_string_lossy()),
+        None => transcript.codex_cwd().map_or_else(
+            || "codex-unknown".into(),
+            |cwd| normalize_claude_lineage(&cwd.as_str().replace('/', "-")),
+        ),
+    };
+    Ok(Some(CandidateSession {
+        canonical_id: transcript.key.canonical_id(),
+        session_key: transcript.key,
         harness,
         project_lineage,
-        transcript_path: path,
+        transcript_path: transcript.path,
         compaction_count,
         total_events,
         bytes,
         split: Split::Dev,
-    })
+    }))
 }
 
-fn count_compactions(path: &Path, harness: Harness) -> Option<(usize, usize)> {
-    let file = File::open(path).ok()?;
-    let reader = BufReader::new(file);
-    let mut compactions = 0usize;
-    let mut events = 0usize;
-    for line in reader.lines() {
-        let Ok(l) = line else {
-            continue;
-        };
-        if let Ok(ParseOutcome::Event(event, _)) = parse_line(harness, &l) {
-            events = events.saturating_add(1);
-            if event.is_compaction_boundary {
-                compactions = compactions.saturating_add(1);
-            }
-        }
-    }
-    Some((compactions, events))
+/// How many compactions and events a session has, or `None` if its transcript has just gone.
+fn count_events(scratch: &CtxApp, transcript: &LocalTranscript) -> Result<Option<(u32, usize)>, String> {
+    let id = transcript.key.canonical_id();
+    let explain = |err: AppError| format!("{id}: {}", with_causes(&err));
+    let session = PinnedSession {
+        key: transcript.key.clone(),
+        transcript_path: transcript.path.clone(),
+        cutoff: ReadCutoff::Live,
+        reader: None,
+    };
+    let request = InspectRequest {
+        detail: InspectDetail::Summary,
+        limit: None,
+    };
+    let counted = match scratch.inspect(session.bind(), request) {
+        Ok(result) => Some((result.compaction_generation.0, result.total_events)),
+        Err(AppError::TranscriptNotFound(_)) => None,
+        Err(err) => return Err(explain(err)),
+    };
+    scratch.purge_session(&id).map_err(explain)?;
+    Ok(counted)
 }
 
 fn normalize_claude_lineage(slug: &str) -> String {
@@ -153,16 +159,6 @@ fn normalize_claude_lineage(slug: &str) -> String {
         return format!("repo:{repo}");
     }
     slug.to_string()
-}
-
-fn read_codex_cwd(path: &Path) -> Option<String> {
-    let file = File::open(path).ok()?;
-    let mut reader = BufReader::new(file);
-    let mut first = String::new();
-    reader.read_line(&mut first).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&first).ok()?;
-    let cwd = v.get("payload")?.get("cwd")?.as_str()?;
-    Some(normalize_claude_lineage(&cwd.replace('/', "-")))
 }
 
 pub fn summarize_manifest(manifest: &CorpusManifest) -> BTreeMap<String, usize> {
@@ -182,4 +178,90 @@ pub fn summarize_manifest(manifest: &CorpusManifest) -> BTreeMap<String, usize> 
         }
     }
     counts
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use ctxctl_app::{AppConfig, SystemClock};
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
+
+    use super::*;
+
+    /// Over the length below which a session is left out, with this many compactions.
+    fn session(first_row: &Value, compaction: &Value, compactions: usize) -> String {
+        let filler = json!({"type": "unknown", "text": "x".repeat(8_192)});
+        let mut rows = vec![first_row, &filler];
+        rows.extend(std::iter::repeat_n(compaction, compactions));
+        rows.iter().map(|row| format!("{row}\n")).collect()
+    }
+
+    fn write(path: &Path, text: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn a_scan_lists_each_compacted_session_under_its_project_and_splits_by_project() {
+        let tmp = TempDir::new().unwrap();
+        let prompt = json!({"type": "user", "origin": {"kind": "human"}, "message": {"role": "user", "content": "hi"}});
+        let boundary = json!({"type": "system", "subtype": "compact_boundary", "content": "Conversation compacted"});
+        let claude = |compactions| session(&prompt, &boundary, compactions);
+        let projects = tmp.path().join("claude/projects");
+        for (path, text) in [
+            ("-home-u-workspace-app/main.jsonl", claude(2)),
+            ("-home-u--worktrees-app-fix/worktree.jsonl", claude(1)),
+            ("-home-u-workspace-app/uncompacted.jsonl", claude(0)),
+            ("-home-u-workspace-app/short.jsonl", format!("{prompt}\n{boundary}\n")),
+            ("-home-u-workspace-app/main/subagents/agent-a1.jsonl", claude(1)),
+        ] {
+            write(&projects.join(path), &text);
+        }
+        let compacted = json!({"type": "compacted", "payload": {"message": "summary"}});
+        let meta = |cwd: &str| json!({"type": "session_meta", "payload": {"cwd": cwd}});
+        for (n, first_row) in [
+            (1, meta("/home/u/workspace/app")),
+            (2, meta("/srv/tool")),
+            (3, json!({})),
+        ] {
+            let name = format!("rollout-2026-12-16T10-00-00-01a2a64c-000{n}-7a93-a801-77a3e15cebac.jsonl");
+            let rollout = tmp.path().join("codex/sessions/2026/12/16").join(name);
+            write(&rollout, &session(&first_row, &compacted, 1));
+        }
+
+        let config = AppConfig::rooted_at(tmp.path());
+        let archives = config.state_dir.join("sessions");
+        let app = CtxApp::open(config, Arc::new(SystemClock)).unwrap();
+        let manifest = scan_local_corpus(&app, 0).unwrap();
+        let mut listed: Vec<_> = manifest
+            .sessions
+            .iter()
+            .map(|s| {
+                let id = s.canonical_id.as_str();
+                (
+                    s.project_lineage.as_str(),
+                    id,
+                    s.compaction_count,
+                    s.total_events,
+                    s.split,
+                )
+            })
+            .collect();
+        listed.sort_by_key(|(lineage, id, ..)| (*lineage, *id));
+        let codex = |n| format!("codex:01a2a64c-000{n}-7a93-a801-77a3e15cebac");
+        assert_eq!(
+            listed,
+            [
+                ("-srv-tool", codex(2).as_str(), 1, 1, Split::HeldOut),
+                ("codex-unknown", &codex(3), 1, 1, Split::HeldOut),
+                ("repo:app", "claude:main", 2, 3, Split::Dev),
+                ("repo:app", "claude:worktree", 1, 2, Split::Dev),
+                ("repo:app", &codex(1), 1, 1, Split::Dev),
+            ]
+        );
+        assert_eq!(fs::read_dir(archives).unwrap().count(), 0, "a session wasn't purged");
+    }
 }

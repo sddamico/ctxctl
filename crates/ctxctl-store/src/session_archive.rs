@@ -18,14 +18,14 @@ pub const SCHEMA_VERSION: u32 = 3;
 
 /// The code that made an archive, the oldest first.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-struct MadeBy {
-    schema: u32,
-    parser: u32,
-    redactor: u32,
+pub struct MadeBy {
+    pub schema: u32,
+    pub parser: u32,
+    pub redactor: u32,
 }
 
 impl MadeBy {
-    fn this_build(harness: Harness) -> Self {
+    pub fn this_build(harness: Harness) -> Self {
         Self {
             schema: SCHEMA_VERSION,
             parser: parser_version(harness),

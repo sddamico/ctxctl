@@ -21,8 +21,6 @@ struct Layer {
     uses: &'static [&'static str],
     /// What only its tests may use as well.
     tests_use: &'static [&'static str],
-    /// Dependencies that it still has and shouldn't. The check fails once one is gone, so its entry goes too.
-    known_crossings: &'static [&'static str],
     /// What its code may not do, and what clippy says to whoever tries. A crate that denies nothing keeps
     /// the root's `clippy.toml`.
     denies: &'static [(Effect, &'static str)],
@@ -68,7 +66,6 @@ const LAYERS: &[Layer] = &[
         name: "ctxctl-domain",
         uses: &["serde", "thiserror"],
         tests_use: &["proptest", "serde_json"],
-        known_crossings: &[],
         denies: PURE,
         except: &[],
     },
@@ -76,7 +73,6 @@ const LAYERS: &[Layer] = &[
         name: "ctxctl-transcript",
         uses: &["ctxctl-domain", "serde_json", "thiserror"],
         tests_use: &["proptest"],
-        known_crossings: &[],
         denies: PURE,
         except: &[],
     },
@@ -90,7 +86,6 @@ const LAYERS: &[Layer] = &[
             "thiserror",
         ],
         tests_use: &["proptest", "serde", "tempfile"],
-        known_crossings: &[],
         denies: &[
             (
                 Effect::Env,
@@ -113,7 +108,6 @@ const LAYERS: &[Layer] = &[
             "toml",
         ],
         tests_use: &["tempfile"],
-        known_crossings: &[],
         denies: &[
             (
                 Effect::Env,
@@ -130,7 +124,6 @@ const LAYERS: &[Layer] = &[
         name: "ctxctl-render",
         uses: &["ctxctl-domain"],
         tests_use: &[],
-        known_crossings: &[],
         denies: PURE,
         except: &[],
     },
@@ -145,7 +138,6 @@ const LAYERS: &[Layer] = &[
             "serde_json",
         ],
         tests_use: &["proptest", "tempfile", "tiny_http"],
-        known_crossings: &[],
         denies: &[
             (Effect::Files, NO_IO),
             (Effect::Env, NO_IO),
@@ -168,7 +160,6 @@ const LAYERS: &[Layer] = &[
             "tempfile",
         ],
         tests_use: &[],
-        known_crossings: &["ctxctl-store", "ctxctl-transcript"],
         denies: &[],
         except: &[],
     },
@@ -186,7 +177,6 @@ const LAYERS: &[Layer] = &[
             "toml",
         ],
         tests_use: &[],
-        known_crossings: &[],
         denies: &[],
         except: &[],
     },
@@ -263,16 +253,9 @@ impl Package {
         let mut problems = Vec::new();
         for Dependency { package, only_in_tests } in &self.dependencies {
             let listed = |list: &[&str]| list.contains(&package.as_str());
-            if !(listed(layer.uses) || listed(layer.known_crossings) || (*only_in_tests && listed(layer.tests_use))) {
+            if !(listed(layer.uses) || (*only_in_tests && listed(layer.tests_use))) {
                 let where_from = if *only_in_tests { " in its tests" } else { "" };
                 problems.push(format!("{name} may not depend on {package}{where_from}"));
-            }
-        }
-        for crossing in layer.known_crossings {
-            if !self.dependencies.iter().any(|d| d.package == *crossing) {
-                problems.push(format!(
-                    "{name} no longer depends on {crossing}: remove it from known_crossings"
-                ));
             }
         }
         let lints = self.manifest.get("lints").and_then(|lints| lints.get("workspace"));
@@ -389,7 +372,10 @@ impl Effect {
             Self::Network => (&["net", "os/unix/net"], &["std::net::ToSocketAddrs::to_socket_addrs"]),
             Self::Stdio => (&[], &["std::io::stderr", "std::io::stdin", "std::io::stdout"]),
             Self::Time => (&[], &["std::time::Instant::now"]),
-            Self::RawText => (&[], &["ctxctl_transcript::parse_line"]),
+            Self::RawText => (
+                &[],
+                &["ctxctl_transcript::codex_session_cwd", "ctxctl_transcript::parse_line"],
+            ),
             Self::UnframedText => (
                 &[],
                 &[

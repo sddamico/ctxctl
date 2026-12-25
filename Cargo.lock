@@ -220,8 +220,6 @@ dependencies = [
  "ctxctl-app",
  "ctxctl-domain",
  "ctxctl-render",
- "ctxctl-store",
- "ctxctl-transcript",
  "serde",
  "serde_json",
  "tempfile",

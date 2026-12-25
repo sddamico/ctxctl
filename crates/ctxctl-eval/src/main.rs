@@ -7,15 +7,17 @@ mod probes;
 mod runner;
 
 use std::collections::BTreeMap;
+use std::error::Error;
 use std::fs;
+use std::iter::successors;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 
 use clap::{Parser, Subcommand, ValueEnum};
-use ctxctl_app::{AppConfig, SystemClock};
+use ctxctl_app::{AppConfig, CtxApp, SystemClock};
 use ctxctl_domain::{Clock, Harness};
-use ctxctl_store::ArchiveStore;
+use tempfile::TempDir;
 
 use crate::bootstrap::BootstrapResult;
 use crate::corpus::{CorpusManifest, Split, scan_local_corpus, summarize_manifest};
@@ -154,12 +156,29 @@ fn split_slug(split: Split) -> &'static str {
     }
 }
 
+fn open_app(config: &AppConfig, state_dir: PathBuf) -> Result<CtxApp, String> {
+    let mut config = config.clone();
+    config.state_dir = state_dir;
+    CtxApp::open(config, Arc::new(SystemClock)).map_err(|e| with_causes(&e))
+}
+
+/// An error and what caused it. An app's error leaves out what went wrong in the archive.
+fn with_causes(err: &(dyn Error + 'static)) -> String {
+    let chain: Vec<String> = successors(Some(err), |&err| err.source())
+        .map(ToString::to_string)
+        .collect();
+    chain.join(": ")
+}
+
 fn run_replay(cfg: &AppConfig, action: ReplayAction) -> Result<(), String> {
     match action {
         ReplayAction::Scan { corpus_dir } => {
             let dir = default_corpus_dir(cfg, corpus_dir);
             fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            let manifest = scan_local_corpus(cfg, SystemClock.now_unix_secs());
+            // Beside the corpus, because a session's archive can be too large for a `/tmp` in memory.
+            let scratch = TempDir::new_in(&dir).map_err(|e| e.to_string())?;
+            let app = open_app(cfg, scratch.path().into())?;
+            let manifest = scan_local_corpus(&app, SystemClock.now_unix_secs())?;
             let path = dir.join("manifest.json");
             fs::write(
                 &path,
@@ -188,14 +207,14 @@ fn run_replay(cfg: &AppConfig, action: ReplayAction) -> Result<(), String> {
             let manifest_raw = fs::read_to_string(dir.join("manifest.json")).map_err(|e| e.to_string())?;
             let manifest: CorpusManifest = serde_json::from_str(&manifest_raw).map_err(|e| e.to_string())?;
             let target_split: Split = split.into();
-            let eval_store = ArchiveStore::open(dir.join("archive-state")).map_err(|e| e.to_string())?;
+            let app = open_app(cfg, dir.join("archive-state"))?;
 
             let mut windows: Vec<ReplayWindow> = Vec::new();
             for cand in manifest.sessions.iter().filter(|s| s.split == target_split) {
                 if windows.len() >= max_windows {
                     break;
                 }
-                let extracted = extract_windows(&eval_store, cand, max_probes_per_window)?;
+                let extracted = extract_windows(&app, cand, max_probes_per_window)?;
                 // Take at most `max_per_session` highest-k windows per session so cluster bootstrap spans distinct sessions.
                 for w in extracted.into_iter().rev().take(max_per_session.max(1)) {
                     if windows.len() >= max_windows {
@@ -439,7 +458,6 @@ fn verdict(decision: &GateDecision) -> String {
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
-    use tempfile::TempDir;
 
     use super::*;
     use crate::made_by::MadeBy;

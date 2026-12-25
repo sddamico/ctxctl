@@ -25,9 +25,10 @@ use thiserror::Error;
 use connection::ensure_dir_0700;
 
 pub use ingest::{IngestOutcome, RebuildReason};
-pub use query::{EventCounts, EventOrder, RecordedUsage, StoredRedactedEvent};
+pub use query::{EventCounts, EventOrder, RecordedUsage};
 pub use registry::{CallBinding, SessionRecord};
-pub use session_archive::{SCHEMA_VERSION, SessionArchive};
+pub use session_archive::{MadeBy, SCHEMA_VERSION, SessionArchive};
+pub use source::codex_cwd;
 
 #[derive(Debug, Error)]
 pub enum StoreError {

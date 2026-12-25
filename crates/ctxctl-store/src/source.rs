@@ -1,13 +1,13 @@
 //! Reads transcripts: the one path from their text to `RedactedText`, and what shows that a file is still the one indexed.
 
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use ctxctl_domain::{EventSeq, Harness, ReadError, RedactedName, RedactedText, Redactor, UnreadableCause};
-use ctxctl_transcript::{EventPayload, ParseOutcome, ParsedEvent, parse_line};
+use ctxctl_transcript::{EventPayload, ParseOutcome, ParsedEvent, codex_session_cwd, parse_line};
 
 use crate::{SessionRecord, StoreError};
 
@@ -38,6 +38,15 @@ pub(crate) fn read_redacted_event(
         EventPayload::Truncated { original_bytes } => EventKind::Truncated { original_bytes },
     };
     Ok((Redactor.redact(&event.text), kind))
+}
+
+/// Where a rollout's first row says that its session started.
+pub fn codex_cwd(rollout: &Path) -> Option<RedactedName> {
+    let mut first_row = String::new();
+    BufReader::new(File::open(rollout).ok()?)
+        .read_line(&mut first_row)
+        .ok()?;
+    redact_name(codex_session_cwd(&first_row))
 }
 
 /// The archive stores a tool's and a model's name as the transcript gives it.

@@ -1,6 +1,5 @@
-use ctxctl_domain::{Harness, REDACTOR_VERSION};
-use ctxctl_store::SCHEMA_VERSION;
-use ctxctl_transcript::parser_version;
+use ctxctl_domain::Harness;
+use ctxctl_store::MadeBy;
 
 /// The versions that decide what a transcript becomes in its archive: which rows are events, and so what
 /// number each has, and what their text is.
@@ -14,10 +13,15 @@ pub struct ArchiveVersions {
 impl ArchiveVersions {
     /// What this build makes a harness's archives with.
     pub fn of_this_build(harness: Harness) -> Self {
+        let MadeBy {
+            schema,
+            parser,
+            redactor,
+        } = MadeBy::this_build(harness);
         Self {
-            schema: SCHEMA_VERSION,
-            parser: parser_version(harness),
-            redactor: REDACTOR_VERSION,
+            schema,
+            parser,
+            redactor,
         }
     }
 }

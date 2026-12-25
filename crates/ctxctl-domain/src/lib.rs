@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use archive::{
-    EventPreview, EventSummary, HumanQuote, InspectDetail, ReadCursor, ReadPage, ReadPayload, SearchHit, SearchMode,
-    SearchQuery, SearchResults, SkippedRows, UnrecognizedRows,
+    ArchivedEvent, EventPreview, EventSummary, HumanQuote, InspectDetail, ReadCursor, ReadPage, ReadPayload, SearchHit,
+    SearchMode, SearchQuery, SearchResults, SkippedRows, UnrecognizedRows,
 };
 pub use redaction::{REDACTED_MARKER, REDACTOR_VERSION, RedactedName, RedactedText, Redactor};
 pub use usage::{

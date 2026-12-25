@@ -17,7 +17,7 @@ use ctxctl_domain::{Harness, Provenance, ReplyUsage, ToolEffect};
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-pub use codex::codex_thread_id;
+pub use codex::{codex_session_cwd, codex_thread_id};
 
 #[derive(Debug, Error)]
 pub enum ParseError {

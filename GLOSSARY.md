@@ -36,6 +36,8 @@
 
 **Read Cutoff**: `ReadCutoff::Live` or `ReadCutoff::At(EventSeq)`, given when an archive is opened, so that a replay can't read past `t_cut`. The archive then answers as it would have just before the next event: with the model, usage, cost and confirmed effects of that moment. What a row without an event says, such as a token count, belongs to the event before it.
 
+**Session History**: every event of a session up to a `ReadCutoff`, with its human quotes, trail and compaction count. `CtxApp::history` gives it, and refuses one with an event that can't be read back. Only `ctxctl-eval` asks for one.
+
 **Compaction Generation**: the transcript-derived count of compaction boundaries observed in a session.
 
 **Usage Snapshot**: normalized per-harness token accounting (`context_tokens`, `input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens`). Claude Code is additive (`input + cache_creation + cache_read`), and so is `agy` (`input + cache_read`). Codex `input_tokens` already includes cached tokens.

@@ -4,7 +4,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ctxctl_domain::{Harness, ReadCutoff, ReportedWindow, SessionBindingError, SessionKey};
+use ctxctl_domain::{Harness, ReadCutoff, RedactedName, ReportedWindow, SessionBindingError, SessionKey};
+use ctxctl_store::codex_cwd;
 use ctxctl_transcript::codex_thread_id;
 
 use crate::{AppConfig, AppError, CtxApp};
@@ -233,6 +234,16 @@ pub struct LocalTranscript {
     /// Claude Code keeps a directory for each project. The transcripts directly in it are the project's own
     /// sessions, and those further down belong to subagents and Remote Control.
     pub claude_project_dir: Option<PathBuf>,
+}
+
+impl LocalTranscript {
+    /// The directory that a Codex session started in. It is read from the transcript, unlike the rest.
+    pub fn codex_cwd(&self) -> Option<RedactedName> {
+        match self.key {
+            SessionKey::Codex { .. } => codex_cwd(&self.path),
+            SessionKey::Claude { .. } | SessionKey::Agy { .. } => None,
+        }
+    }
 }
 
 /// Every session's transcript that the harnesses have kept, in no particular order.

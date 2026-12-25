@@ -1,17 +1,18 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use ctxctl_app::{CtxApp, PinnedSession, SessionHistory};
 use ctxctl_domain::{
-    ArtifactTrail, Clock, EventSeq, Harness, PolicyLimits, PostCompactContext, Provenance, ReadCutoff, SessionKey,
-    ToolEffect,
+    ArchivedEvent, ArtifactTrail, EventSeq, Harness, PolicyLimits, PostCompactContext, Provenance, ReadCutoff,
+    SessionKey, ToolEffect,
 };
 use ctxctl_render::post_compaction_message;
-use ctxctl_store::{ArchiveStore, StoredRedactedEvent};
 use serde::{Deserialize, Serialize};
 
 use crate::checkpoint::{CheckpointInput, build_checkpoint_within_limit};
 use crate::corpus::{CandidateSession, Split};
 use crate::made_by::MadeBy;
+use crate::with_causes;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -27,7 +28,7 @@ pub struct EvalProbe {
     pub session_id: String,
     pub category: ProbeCategory,
     /// Compaction boundary count at `t_cut` (`k = 1, 2, 3...`).
-    pub compaction_k: usize,
+    pub compaction_k: u32,
     /// 1-based compaction window where the target fact originally appeared (1 = earliest window).
     pub origin_window: usize,
     pub source_seq: EventSeq,
@@ -46,7 +47,7 @@ pub struct ReplayWindow {
     pub split: Split,
     pub project_lineage: String,
     pub transcript_path: PathBuf,
-    pub compaction_k: usize,
+    pub compaction_k: u32,
     /// Strict temporal upper bound (`t_cut`) — strictly before the compaction boundary.
     pub cutoff_seq: EventSeq,
     /// The actual native compaction summary recorded in the transcript right after `cutoff_seq`.
@@ -90,34 +91,27 @@ pub fn read_windows(json: &str) -> Result<Vec<ReplayWindow>, String> {
     serde_json::from_str(json).map_err(|e| e.to_string())
 }
 
-struct ZeroClock;
-impl Clock for ZeroClock {
-    fn now_unix_secs(&self) -> u64 {
-        0
-    }
-}
-
 /// Freeze replay windows strictly at each compaction boundary `t_cut` and extract deterministic probes
 /// solely from events `<= t_cut`.
 pub fn extract_windows(
-    store: &ArchiveStore,
+    app: &CtxApp,
     candidate: &CandidateSession,
     max_probes_per_window: usize,
 ) -> Result<Vec<ReplayWindow>, String> {
-    store
-        .ingest_session(&candidate.session_key, &candidate.transcript_path, &ZeroClock)
-        .map_err(|e| e.to_string())?;
-    let archive_at = |cutoff| {
-        let archive = store.archive_at(&candidate.session_key, cutoff);
-        let archive = archive.map_err(|e| e.to_string())?;
-        archive.ok_or_else(|| "the session has no archive".to_string())
+    let history_at = |cutoff| {
+        let session = PinnedSession {
+            key: candidate.session_key.clone(),
+            transcript_path: candidate.transcript_path.clone(),
+            cutoff,
+            reader: None,
+        };
+        app.history(session.bind())
+            .map_err(|e| format!("{}: {}", candidate.canonical_id, with_causes(&e)))
     };
-    let all_events = archive_at(ReadCutoff::Live)?
-        .load_redacted_events()
-        .map_err(|e| e.to_string())?;
+    let all_events = history_at(ReadCutoff::Live)?.events;
 
     // Find every compaction boundary and the native summary event immediately following it.
-    let mut boundaries: Vec<(usize, EventSeq, String)> = Vec::new();
+    let mut boundaries: Vec<(EventSeq, String)> = Vec::new();
     for (idx, ev) in all_events.iter().enumerate() {
         if ev.is_compaction_boundary {
             let native_summary = all_events
@@ -125,23 +119,25 @@ pub fn extract_windows(
                 .filter(|next| next.provenance == Provenance::CompactSummary)
                 .map(|next| next.text.as_str().to_string())
                 .unwrap_or_else(|| ev.text.as_str().to_string());
-            boundaries.push((idx, ev.seq, native_summary));
+            boundaries.push((ev.seq, native_summary));
         }
     }
 
     let mut windows = Vec::new();
-    for (b_idx, &(event_pos, boundary_seq, ref native_summary)) in boundaries.iter().enumerate() {
-        if event_pos == 0 || boundary_seq.0 <= 1 {
+    for (boundary_seq, native_summary) in boundaries {
+        if boundary_seq.0 <= 1 {
             continue;
         }
         let cutoff_seq = EventSeq(boundary_seq.0.saturating_sub(1));
-        let archive = archive_at(ReadCutoff::At(cutoff_seq))?;
-        let k = b_idx.saturating_add(1);
+        // Everything in the window but the native summary comes from here.
+        let SessionHistory {
+            events,
+            human_quotes,
+            trail,
+            compactions,
+        } = history_at(ReadCutoff::At(cutoff_seq))?;
+        let k = compactions.0.saturating_add(1);
 
-        let trail = archive.artifact_trail().map_err(|e| e.to_string())?;
-        let human_quotes = archive.load_human_quotes().map_err(|e| e.to_string())?;
-
-        // Only from events <= t_cut.
         let ckpt_input = CheckpointInput {
             handoff: native_summary.clone(),
             archive_start: EventSeq(1),
@@ -158,16 +154,12 @@ pub fn extract_windows(
         };
         let stage1_injection = post_compaction_message(&context, PolicyLimits::default());
 
-        // Extract deterministic probes strictly from `all_events[..event_pos]` (events <= t_cut!).
-        let pre_events = all_events.get(..event_pos).unwrap_or_default();
-        let first_boundary_pos = boundaries.first().map(|(pos, _, _)| *pos).unwrap_or(event_pos);
         let probes = generate_deterministic_probes(
             &candidate.canonical_id,
             k,
-            pre_events,
-            first_boundary_pos,
+            &events,
             &context.trail,
-            native_summary,
+            &native_summary,
             max_probes_per_window,
         );
         if probes.is_empty() {
@@ -185,7 +177,7 @@ pub fn extract_windows(
             transcript_path: candidate.transcript_path.clone(),
             compaction_k: k,
             cutoff_seq,
-            native_summary: native_summary.clone(),
+            native_summary,
             domain_checkpoint,
             stage1_injection,
             probes,
@@ -197,9 +189,8 @@ pub fn extract_windows(
 
 fn generate_deterministic_probes(
     session_id: &str,
-    k: usize,
-    pre_events: &[StoredRedactedEvent],
-    first_boundary_pos: usize,
+    k: u32,
+    pre_events: &[ArchivedEvent],
     trail: &ArtifactTrail,
     native_summary: &str,
     max_probes: usize,
@@ -236,6 +227,10 @@ fn generate_deterministic_probes(
     }
 
     // 2. Exact identifier probes (prioritize window-1 identifiers that were dropped from native_summary).
+    let first_boundary_pos = pre_events
+        .iter()
+        .position(|ev| ev.is_compaction_boundary)
+        .unwrap_or(pre_events.len());
     let mut id_candidates: Vec<(bool, usize, EventSeq, String, String)> = Vec::new();
     for (pos, ev) in pre_events.iter().enumerate() {
         if ev.provenance == Provenance::CompactSummary {
@@ -368,7 +363,7 @@ fn is_ticket_key(tok: &str) -> bool {
 }
 
 /// Whether every place the clue appears is followed by `ident`, so the question has one answer.
-fn clue_points_only_to(clue: &str, ident: &str, events: &[StoredRedactedEvent]) -> bool {
+fn clue_points_only_to(clue: &str, ident: &str, events: &[ArchivedEvent]) -> bool {
     let mut found = false;
     for ev in events {
         let text = ev.text.as_str().replace('\n', " ");
@@ -449,11 +444,16 @@ fn extract_distinctive_terms(text: &str, max_terms: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ctxctl_app::{AppConfig, CtxApp, PinnedSession};
+    use ctxctl_app::{AppConfig, SystemClock};
     use ctxctl_domain::SessionSource;
     use std::fs;
+    use std::path::Path;
     use std::sync::Arc;
     use tempfile::TempDir;
+
+    fn app_in(dir: &Path) -> CtxApp {
+        CtxApp::open(AppConfig::rooted_at(dir), Arc::new(SystemClock)).unwrap()
+    }
 
     fn candidate(transcript_path: PathBuf) -> CandidateSession {
         CandidateSession {
@@ -483,10 +483,7 @@ mod tests {
         );
         fs::write(&transcript, body).unwrap();
 
-        let store = ArchiveStore::open(tmp.path().join("state")).unwrap();
-        let cand = candidate(transcript);
-
-        let windows = extract_windows(&store, &cand, 10).unwrap();
+        let windows = extract_windows(&app_in(tmp.path()), &candidate(transcript), 10).unwrap();
         assert_eq!(windows.len(), 1);
         let w = &windows[0];
         assert_eq!(w.cutoff_seq, EventSeq(3));
@@ -505,8 +502,7 @@ mod tests {
         let rows = include_str!("../../../tests/fixtures/transcripts/claude_sample.jsonl");
         let candidate = candidate(tmp.path().join("whole.jsonl"));
         fs::write(&candidate.transcript_path, rows).unwrap();
-        let store = ArchiveStore::open(tmp.path().join("eval")).unwrap();
-        let windows = extract_windows(&store, &candidate, 10).unwrap();
+        let windows = extract_windows(&app_in(&tmp.path().join("eval")), &candidate, 10).unwrap();
         let [window] = windows.as_slice() else {
             panic!("the fixture compacts once: {windows:?}")
         };
@@ -519,7 +515,7 @@ mod tests {
             rows.split_inclusive('\n').take(kept).collect::<String>(),
         )
         .unwrap();
-        let app = CtxApp::open(AppConfig::rooted_at(tmp.path()), Arc::new(ZeroClock)).unwrap();
+        let app = app_in(tmp.path());
         let pinned = PinnedSession {
             key: candidate.session_key.clone(),
             transcript_path: before_cutoff,
@@ -539,11 +535,11 @@ mod tests {
 
     #[test]
     fn a_clue_that_fits_several_identifiers_is_no_probe() {
-        let events = |texts: &[&str]| -> Vec<StoredRedactedEvent> {
+        let events = |texts: &[&str]| -> Vec<ArchivedEvent> {
             texts
                 .iter()
                 .enumerate()
-                .map(|(i, t)| StoredRedactedEvent {
+                .map(|(i, t)| ArchivedEvent {
                     seq: EventSeq(i as u64 + 1),
                     provenance: Provenance::Assistant,
                     text: ctxctl_domain::Redactor.redact(t),

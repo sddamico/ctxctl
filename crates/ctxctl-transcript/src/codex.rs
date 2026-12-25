@@ -52,6 +52,12 @@ pub fn codex_thread_id(rollout: &Path) -> Option<String> {
     (uuid.len() == 36 && uuid.chars().all(|c| c.is_ascii_hexdigit() || c == '-')).then_some(uuid)
 }
 
+/// The directory in a rollout's first row, which describes its session. It isn't redacted.
+pub fn codex_session_cwd(first_row: &str) -> Option<String> {
+    let row: Value = serde_json::from_str(first_row).ok()?;
+    Some(row.pointer("/payload/cwd")?.as_str()?.to_string())
+}
+
 pub(crate) fn parse_row(row: &Map<String, Value>) -> ParseOutcome {
     let payload = row.get("payload").and_then(Value::as_object);
     match type_of(row) {

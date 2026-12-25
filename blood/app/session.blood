@@ -25,6 +25,23 @@ pub enum HookIdentity {
     Agy { conversation_id: str, artifacts_dir: str },
 }
 
+/// No `PreToolUse` hook recorded this call, so its session isn't known.
+@derive(Eq, Show)
+pub struct UnregisteredToolCall { pub tool_use_id: str }
+
+/// The rollout's name has no thread ID.
+@derive(Eq, Show)
+pub struct UnnamedRollout { pub rollout: str }
+
+/// One session for every call that a server answers, so that `xtask compare` can replay it.
+pub struct PinnedSession {
+    pub key: domain.SessionKey,
+    pub transcript_path: str,
+    pub cutoff: domain.ReadCutoff = .Live,
+    /// The harness that reads the results, when it isn't the session's own.
+    pub reader: Option<domain.Harness> = .None,
+}
+
 /// A session and the transcript that is its own. Every use case that reads an archive takes one, and
 /// only this file makes them, because indexing another session's transcript replaces the archive.
 ///
@@ -33,39 +50,47 @@ pub linear struct BoundSession {
     priv key: domain.SessionKey,
     /// The file may not exist yet: a harness can run a session's first hooks before it writes one.
     priv transcript_path: str,
+    priv cutoff: domain.ReadCutoff,
+    priv reader: domain.Harness,
     /// The window that the harness reported with this call or hook.
     priv reported_window: Option<domain.ReportedWindow>,
 }
 
 /// The harness that shows the results to its model.
-pub fn BoundSession.harness(session: BoundSession) -> domain.Harness { session.key.harness() }
+pub fn BoundSession.reader(session: BoundSession) -> domain.Harness { session.reader }
+
+priv fn live_session(
+    move key: domain.SessionKey,
+    move transcript_path: str,
+    move reported_window: Option<domain.ReportedWindow>,
+) -> BoundSession {
+    BoundSession { reader: key.harness(), key, transcript_path, cutoff: .Live, reported_window }
+}
+
+pub fn PinnedSession.bind(move pinned: PinnedSession) -> BoundSession {
+    let PinnedSession { key, transcript_path, cutoff, reader } = move pinned
+    BoundSession { reader: reader ?? key.harness(), key, transcript_path, cutoff, reported_window: .None }
+}
 
 pub fn HookIdentity.bind(
     move identity: HookIdentity,
-) -> BoundSession needs { std.sys.Fs } fails { domain.SessionBindingError } {
+) -> BoundSession needs { std.sys.Fs } fails { UnnamedRollout } {
     match move identity {
         .Claude { session_id, agent_id: .Some(agent), main_transcript, window } if !agent.is_empty() => {
             let session_dir = std.text.strip_suffix(main_transcript, ".jsonl") ?? main_transcript
-            BoundSession {
-                key: .Claude { session_id, agent_id: .Some(agent.clone()) },
-                transcript_path: "$session_dir/subagents/agent-$agent.jsonl",
-                reported_window: window,
-            }
+            let transcript_path = "$session_dir/subagents/agent-$agent.jsonl"
+            live_session(.Claude { session_id, agent_id: .Some(agent) }, transcript_path, window)
         }
-        .Claude { session_id, main_transcript, window, .. } => BoundSession {
-            key: .Claude { session_id, agent_id: .None },
-            transcript_path: main_transcript,
-            reported_window: window,
-        },
+        .Claude { session_id, main_transcript, window, .. } => {
+            live_session(.Claude { session_id, agent_id: .None }, main_transcript, window)
+        }
         .Codex { rollout } => {
-            let .Some(thread_id) = transcript.codex_thread_id(rollout) else { fail .UnnamedRollout { rollout } }
-            BoundSession { key: .Codex { thread_id }, transcript_path: rollout, reported_window: .None }
+            let .Some(thread_id) = transcript.codex_thread_id(rollout) else { fail UnnamedRollout { rollout } }
+            live_session(.Codex { thread_id }, rollout, .None)
         }
-        .Agy { conversation_id, artifacts_dir } => BoundSession {
-            key: .Agy { conversation_id },
-            transcript_path: agy_transcript(artifacts_dir),
-            reported_window: .None,
-        },
+        .Agy { conversation_id, artifacts_dir } => {
+            live_session(.Agy { conversation_id }, agy_transcript(artifacts_dir), .None)
+        }
     }
 }
 
@@ -73,13 +98,13 @@ pub fn HookIdentity.bind(
 pub fn CtxApp.bind_call(
     app: CtxApp,
     move identity: CallIdentity,
-) -> BoundSession needs { store.Storage } fails { ArchiveError, domain.TranscriptNotFound, domain.SessionBindingError } {
+) -> BoundSession needs { store.Storage } fails { ArchiveError, domain.TranscriptNotFound, UnregisteredToolCall } {
     match move identity {
         .ClaudeToolUse { tool_use_id } => {
             let recorded = app.archives.call_binding(tool_use_id) catch { e => fail sqlite_error(e) }
-            let .Some(binding) = recorded else { fail domain.SessionBindingError.UnregisteredToolCall { tool_use_id } }
+            let .Some(binding) = recorded else { fail UnregisteredToolCall { tool_use_id } }
             let store.CallBinding { key, transcript_path, reported_window } = binding
-            BoundSession { key, transcript_path, reported_window }
+            live_session(key, transcript_path, reported_window)
         }
         .CodexThread { thread_id } => {
             let rollout = app.codex_rollout(thread_id) catch { e => fail sqlite_error(e) }
@@ -98,7 +123,7 @@ pub fn CtxApp.bind_claude_tool_call(
     tool_use_id: str,
     move session: BoundSession,
 ) needs { store.Storage } fails { ArchiveError } {
-    let BoundSession { key, transcript_path, reported_window } = move session
+    let BoundSession { key, transcript_path, reported_window, .. } = move session
     app.archives.record_call_binding(tool_use_id, key, transcript_path, reported_window) catch { e => fail sqlite_error(e) }
 }
 
@@ -107,7 +132,7 @@ priv fn written(
     move transcript_path: Option<str>,
 ) -> BoundSession needs { std.sys.Fs } fails { domain.TranscriptNotFound } {
     if transcript_path is .Some(path) && is_there(path) {
-        return BoundSession { key, transcript_path: path, reported_window: .None }
+        return live_session(key, path, .None)
     }
     fail domain.TranscriptNotFound { session: key.canonical_id() }
 }

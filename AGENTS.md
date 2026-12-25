@@ -59,18 +59,24 @@ Review has to catch the rest: a rule in a handler, a handler that binds its sess
 
 `blood/` is ctxctl's rewrite in [Blood](https://github.com/anomalyco/blood), tracked in `ctxctl-0vh`. We still release the Rust build. Until Blood replaces it, the Rust gets fixes only.
 
-- **Both builds share archives**: they use one `registry.db` and the same versions, so Blood must make the archive that Rust makes. Its tests read the same `tests/golden/` and `tests/fixtures/`. A fix that raises a version goes into both builds in one commit
+- **Both builds share archives**: they use one `registry.db` and the same versions, so Blood must make the archive that Rust makes. Its tests read the same `tests/golden/` and `tests/fixtures/`, and Rust's hook, doctor and harness tests run on either build. A fix that raises a version goes into both builds in one commit
 - **One package per crate**, under the crate's name without `ctxctl-`. Beside them are `sqlite`, the binding to SQLite, and `planted`, which writes secrets into texts for the property tests. `caps` in `package.blood` says what a package may do, and `domain` and `transcript` may do nothing
 - **The evals stay in Rust**: `ctxctl-eval` isn't ported, and it runs from the last Rust tag. So Blood leaves out what only the evals call, such as reading a whole history back
-- **`app` answers in types only**: its errors are enums without wording, which the frontend adds. A `BoundSession` is `linear`, so a handler has to give it to exactly one use case. Check a tool's arguments before binding its session
+- **`app` answers in types only**: its errors have no wording, which the frontend adds. A `BoundSession` is `linear`, so a handler has to give it to exactly one use case. Check a tool's arguments before binding its session
+- **A trap can't be caught**: an index out of bounds or an overflow ends the process with exit code 101. That doesn't block a harness, as only exit code 2 does, but the hook then says nothing
 - **Pin the compiler**: Blood has breaking changes in most releases. `workspace.blood` and `blood/mise.toml` name the version, and an upgrade is a commit of its own
-
 - **SQLite is its own C source**, unmodified in `blood/sqlite/vendor/`, at the version that the Rust build links. Blood compiles it again on every run unless `SOURCE_DATE_EPOCH` is set, because it can't rule out a date macro in it
 
 ```sh
 cd blood
 export SOURCE_DATE_EPOCH=0
 blood test && blood check && blood lint
+
+# Rust's hook, doctor and harness tests against the Blood build
+blood build ctxctl.main --release -o /tmp/ctxctl-blood
+export CTXCTL_TEST_BINARY=/tmp/ctxctl-blood
+cargo test -p ctxctl --test hooks --test doctor
+cargo test -p ctxctl --test harness -- --ignored
 ```
 
 ## Architectural rules
@@ -187,6 +193,7 @@ Schemas and `_meta` keys come from live captures in [docs/phase0-verification.md
 - When a harness changes how it records something, reproduce it here before changing a parser
 - Read results in a later prompt than the calls that made them: Claude Code writes its transcript slightly behind the conversation
 - Claude Code's `REPL` can't be turned on against the mock, so `claude_repl.jsonl` covers it
+- On a very busy machine a harness can stop a hook at its 5 seconds, and `unregistered tool_use_id` is then the only sign of it. Run the test again alone before looking for a bug
 
 ## Property tests
 

@@ -3,6 +3,9 @@
 #![expect(clippy::unwrap_used, reason = "a panic is how a test fails")]
 #![expect(clippy::disallowed_methods, reason = "the tests write files and run the binary")]
 
+#[path = "../../../tests/support/binary.rs"]
+mod binary;
+
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
@@ -12,7 +15,7 @@ use tempfile::TempDir;
 
 /// Runs `ctxctl` with nothing but `bin` on its `PATH`.
 fn ctxctl(home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_ctxctl"))
+    Command::new(binary::ctxctl())
         .args(args)
         .env_clear()
         .env("HOME", home)
@@ -39,7 +42,7 @@ fn doctor_fails_while_another_user_can_read_the_archive() {
     let [state, bin] = ["state", "bin"].map(|dir| tmp.path().join(dir));
     // Any program that answers `--version` will do.
     fs::create_dir(&bin).unwrap();
-    symlink(env!("CARGO_BIN_EXE_ctxctl"), bin.join("codex")).unwrap();
+    symlink(binary::ctxctl(), bin.join("codex")).unwrap();
     assert!(ctxctl(tmp.path(), &["inspect"]).status.success());
     let session = state.join("sessions/one.db");
     fs::write(&session, "").unwrap();

@@ -1,0 +1,270 @@
+/// The hooks. One must not fail its harness, so what goes wrong is reported on stderr, and the harness
+/// gets an empty answer.
+namespace ctxctl
+
+@derive(Copy, cli.Command)
+priv enum HookHarness {
+    @cli.Command(help: "Claude Code lifecycle hooks")
+    Claude(ClaudeHook),
+    @cli.Command(help: "Codex lifecycle hooks")
+    Codex(CodexHook),
+    @cli.Command(help: "Antigravity (agy) lifecycle hooks")
+    Agy(AgyHook),
+}
+
+@derive(Copy, cli.Command)
+priv enum ClaudeHook { PreToolUse, PostToolBatch, UserPromptSubmit, PreCompact, SessionStart }
+
+@derive(Copy, cli.Command)
+priv enum CodexHook { UserPromptSubmit, SessionStart }
+
+@derive(Copy, cli.Command)
+priv enum AgyHook { PreInvocation }
+
+/// A subagent's hooks give its `agent_id`, but the main session's transcript.
+@derive(std.Json)
+priv struct ClaudeSession {
+    session_id: str,
+    agent_id: Option<str>,
+    transcript_path: str,
+    /// Only `PreToolUse` and `PostToolBatch` give the model with its window.
+    model: Option<str>,
+    context_window: Option<ClaudeWindow>,
+}
+
+@derive(Copy, std.Json)
+priv struct ClaudeWindow { context_window_size: Option<u64> }
+
+@derive(std.Json)
+priv struct ClaudeToolCall { @std.Json(flatten: true) session: ClaudeSession, tool_use_id: str }
+
+@derive(std.Json)
+priv struct ClaudeCompaction { @std.Json(flatten: true) session: ClaudeSession, cwd: Option<str> }
+
+@derive(std.Json)
+priv struct ClaudeStart { @std.Json(flatten: true) session: ClaudeSession, source: str, cwd: Option<str> }
+
+@derive(std.Json)
+priv struct CodexSession {
+    /// `null` in a session that Codex doesn't save.
+    transcript_path: Required<str>,
+}
+
+@derive(std.Json)
+priv struct CodexStart { @std.Json(flatten: true) session: CodexSession, source: str, cwd: Option<str> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct AgyInvocation {
+    conversation_id: str,
+    /// Counts the model's replies to one prompt, from 0.
+    invocation_num: u64,
+    artifact_directory_path: str,
+}
+
+/// A field that can be `null` but not left out, unlike an `Option`.
+@derive(Copy)
+priv struct Required<T> { value: Option<T> }
+
+impl<T: std.Json> std.Json for Required<T> {
+    fn to_json(field: Self, mut out: [u8], mut at: u64) { field.value.to_json(mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Required<T> fails { std.json.Bad } {
+        Required { value: std.Json.from_json<Option<T>>(bytes, mut at)? }
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Required<T> fails { std.json.Bad } {
+        Required { value: std.Json.from_json_at<Option<T>>(bytes, mut at, depth)? }
+    }
+    fn absent() -> Required<T> fails { std.json.Bad } { Required { value: .Some(std.Json.absent<T>()?) } }
+}
+
+/// How Claude Code and Codex take text for the model.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct HookAnswer { hook_specific_output: AdditionalContext }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct AdditionalContext { hook_event_name: str, additional_context: str }
+
+/// How `agy` takes it.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct AgyAnswer { inject_steps: Vec<AgyStep>, termination_behavior: str = "" }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct AgyStep { system_message: AgySystemMessage }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct AgySystemMessage { system_message: str }
+
+priv const NO_ANSWER: str = "{}"
+
+priv fn run_hook(move config: app.Config, harness: HookHarness) needs { app.Machine, std.sys.Stdio } {
+    send(hook_answer(config, harness) ?? NO_ANSWER)
+}
+
+priv fn send(answer: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("$answer\n") catch { e => complain("answer the hook", e.kind.message()) }
+}
+
+priv fn hook_answer(
+    move config: app.Config,
+    harness: HookHarness,
+) -> Option<str> needs { app.Machine, std.sys.Stdio } {
+    let input = std.sys.Stdio.read_all_bytes(std.u64.MAX) catch {
+        e => { complain(READ_INPUT, e.kind.message()); return .None }
+    }
+    let ctx = app.CtxApp.open(config) catch {
+        e => { complain("open the archive", cause_of(e)); return .None }
+    }
+    match harness {
+        .Claude(event) => answer_claude(ctx, event, input),
+        .Codex(event) => answer_codex(ctx, event, input),
+        .Agy(event) => answer_agy(ctx, event, input),
+    }
+}
+
+priv const READ_INPUT: str = "read the hook's input"
+
+priv fn complain(action: str, cause: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("ctxctl: could not $action: $cause")
+}
+
+priv fn answer_claude(
+    ctx: app.CtxApp,
+    event: ClaudeHook,
+    input: [u8],
+) -> Option<str> needs { app.Machine, std.sys.Stdio } {
+    match event {
+        .PreToolUse => {
+            let ClaudeToolCall { session, tool_use_id } = parsed<ClaudeToolCall>(input)?
+            let .Some(caller) = bound(session.identity()) else { return .None }
+            ctx.bind_claude_tool_call(tool_use_id, caller) catch { e => complain("bind the tool call", archive_failed(e)) }
+            .None
+        }
+        .PostToolBatch => {
+            meter_answer(ctx, "PostToolBatch", parsed<ClaudeSession>(input)?.identity())
+        }
+        .UserPromptSubmit => {
+            meter_answer(ctx, "UserPromptSubmit", parsed<ClaudeSession>(input)?.identity())
+        }
+        .PreCompact => {
+            let ClaudeCompaction { session, cwd } = parsed<ClaudeCompaction>(input)?
+            let .Some(compacted) = bound(session.identity()) else { return .None }
+            report(ctx.before_compaction(compacted, cwd))
+            .None
+        }
+        .SessionStart => {
+            let ClaudeStart { session, source, cwd } = parsed<ClaudeStart>(input)?
+            start_answer(ctx, session.identity(), source, cwd)
+        }
+    }
+}
+
+priv fn answer_codex(
+    ctx: app.CtxApp,
+    event: CodexHook,
+    input: [u8],
+) -> Option<str> needs { app.Machine, std.sys.Stdio } {
+    match event {
+        .UserPromptSubmit => {
+            let CodexSession { transcript_path } = parsed<CodexSession>(input)?
+            meter_answer(ctx, "UserPromptSubmit", .Codex { rollout: transcript_path.value? })
+        }
+        .SessionStart => {
+            let CodexStart { session, source, cwd } = parsed<CodexStart>(input)?
+            start_answer(ctx, .Codex { rollout: session.transcript_path.value? }, source, cwd)
+        }
+    }
+}
+
+priv fn answer_agy(
+    ctx: app.CtxApp,
+    event: AgyHook,
+    input: [u8],
+) -> Option<str> needs { app.Machine, std.sys.Stdio } {
+    match event {
+        .PreInvocation => {
+            let AgyInvocation { conversation_id, invocation_num, artifact_directory_path } = parsed<AgyInvocation>(input)?
+            if invocation_num != 0 { return .None }
+            let meter = new_meter_line(ctx, .Agy { conversation_id, artifacts_dir: artifact_directory_path })?
+            let step = AgyStep { system_message: AgySystemMessage { system_message: meter } }
+            .Some(std.json.encode(AgyAnswer { inject_steps: [step] }))
+        }
+    }
+}
+
+priv fn ClaudeSession.identity(move session: ClaudeSession) -> app.HookIdentity {
+    let ClaudeSession { session_id, agent_id, transcript_path, model, context_window } = move session
+    let window: Option<domain.ReportedWindow> = match (move model, move context_window) {
+        (.Some(name), .Some(ClaudeWindow { context_window_size: .Some(tokens) })) => {
+            .Some(domain.ReportedWindow { model: name, tokens })
+        }
+        _ => .None,
+    }
+    .Claude { session_id, agent_id, main_transcript: transcript_path, window }
+}
+
+priv fn meter_answer(
+    ctx: app.CtxApp,
+    event: str,
+    move identity: app.HookIdentity,
+) -> Option<str> needs { app.Machine, std.sys.Stdio } {
+    .Some(additional_context(event, new_meter_line(ctx, identity)?))
+}
+
+priv fn new_meter_line(
+    ctx: app.CtxApp,
+    move identity: app.HookIdentity,
+) -> Option<str> needs { app.Machine, std.sys.Stdio } {
+    let .Some(session) = bound(identity) else { return .None }
+    let meter = ctx.turn_started(session) catch {
+        e => { complain("read the meter", archive_failed(e)); return .None }
+    }
+    .Some(render.meter_line(meter?))
+}
+
+priv fn start_answer(
+    ctx: app.CtxApp,
+    move identity: app.HookIdentity,
+    source: str,
+    cwd: Option<str>,
+) -> Option<str> needs { app.Machine, std.sys.Stdio } {
+    let .Some(session) = bound(identity) else { return .None }
+    let app.SessionStarted { lost_context, failures } =
+        ctx.session_started(session, domain.SessionSource.from_name(source) ?? .Other, cwd)
+    report(failures)
+    .Some(additional_context("SessionStart", render.post_compaction_message(lost_context?, domain.PostCompactLimits {})))
+}
+
+priv fn additional_context(event: str, move text: str) -> str {
+    std.json.encode(HookAnswer {
+        hook_specific_output: AdditionalContext { hook_event_name: event.clone(), additional_context: text },
+    })
+}
+
+priv fn parsed<T: std.Json>(input: [u8]) -> Option<T> needs { std.sys.Stdio } {
+    .Some(std.json.decode_bytes<T>(input) catch { e => { complain(READ_INPUT, malformed(e)); return .None } })
+}
+
+priv fn bound(move identity: app.HookIdentity) -> Option<app.BoundSession> needs { std.sys.Fs, std.sys.Stdio } {
+    .Some(identity.bind() catch {
+        app.UnnamedRollout { rollout } => {
+            complain("tell which session this is", "no thread ID in the rollout's name `$rollout`")
+            return .None
+        }
+    })
+}
+
+priv fn report(failures: Vec<app.StepFailure>) needs { std.sys.Stdio } {
+    for failure in failures {
+        let step = match failure.step {
+            .Index => "index the session",
+            .CaptureWorkspace => "capture the workspace",
+            .ListFiles => "list the session's files",
+        }
+        complain(step, archive_failed(failure.why))
+    }
+}

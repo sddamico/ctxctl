@@ -43,7 +43,7 @@ priv fn write(path: str, content: str) needs { std.sys.Fs } fails { std.sys.IoEr
 priv fn claude_session(
     id: str,
     main_transcript: str,
-) -> BoundSession needs { std.sys.Fs } fails { domain.SessionBindingError } {
+) -> BoundSession needs { std.sys.Fs } fails { UnnamedRollout } {
     claude_hook(id, .None, main_transcript).bind()?
 }
 

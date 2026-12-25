@@ -1,0 +1,204 @@
+/// The command line.
+namespace ctxctl
+
+/// The version of this build. A release changes it here and in the Rust build together.
+priv const VERSION: str = "0.1.17"
+
+@derive(cli.Command)
+@cli.Command(name: "ctxctl", about: "Cross-harness self-managed context tools")
+priv enum Command {
+    @cli.Command(help: "Run the stdio MCP server")
+    Mcp(PinArgs),
+    @cli.Command(help: "Lifecycle hook entrypoints for Claude Code, Codex, and Antigravity")
+    Hook(HookHarness),
+    @cli.Command(help: "Inspect indexed sessions in the local archive registry")
+    Inspect(InspectArgs),
+    @cli.Command(help: "Delete session archive databases and registry rows cleanly")
+    Purge(PurgeArgs),
+    @cli.Command(help: "Check the archive's permissions, the harness and its ctxctl plugin. Exits 1 if a check fails")
+    Doctor(DoctorArgs),
+}
+
+/// Pins the server to one session, so that `ctxctl-eval` and `xtask compare` can replay it. `compare`
+/// passes the first three to released binaries, so their names and meaning can't change.
+@derive(cli.Command)
+priv struct PinArgs {
+    @cli.Command(hidden: true, require: "eval_transcript", help: "The session's canonical ID")
+    eval_session: Option<SessionArg>,
+    @cli.Command(hidden: true, require: "eval_session", help: "Its transcript")
+    eval_transcript: Option<str>,
+    @cli.Command(hidden: true, require: "eval_session", help: "The last event that any call may see. Without it, all of them")
+    eval_cutoff: Option<u64>,
+    @cli.Command(hidden: true, require: "eval_session", help: "The harness that reads the results, when it isn't the session's own")
+    eval_reader: Option<HarnessArg>,
+}
+
+@derive(Copy, cli.Command)
+priv struct InspectArgs { @cli.Command(help: "Output raw JSON") json: bool }
+
+@derive(cli.Command)
+priv struct PurgeArgs {
+    @cli.Command(value_name: "ID", conflicts: "older_than all", help: "Only this session")
+    session: Option<str>,
+    @cli.Command(value_name: "DAYS", conflicts: "session all", help: "Every session that was last used longer ago")
+    older_than: Option<u64>,
+    @cli.Command(conflicts: "session older_than", help: "Every session")
+    all: bool,
+}
+
+@derive(Copy, cli.Command)
+priv struct DoctorArgs { @cli.Command(positional: true, help: "The harness to check") harness: HarnessArg }
+
+@derive(Copy)
+priv struct HarnessArg { harness: domain.Harness }
+
+impl cli.Value for HarnessArg {
+    fn kind() -> cli.Kind { .One }
+    fn choices() -> Vec<str> { names_of<domain.Harness>() }
+    fn read(move texts: Vec<str>) -> HarnessArg fails { cli.ValueError } {
+        let text = texts.pop() ?? ""
+        let .Some(harness) = domain.Harness.from_name(text) else {
+            fail cli.ValueError { text, expected: listed(names_of<domain.Harness>(), "or") }
+        }
+        HarnessArg { harness }
+    }
+}
+
+priv struct SessionArg { key: domain.SessionKey }
+
+impl cli.Value for SessionArg {
+    fn kind() -> cli.Kind { .One }
+    fn choices() -> Vec<str> { [] }
+    fn read(move texts: Vec<str>) -> SessionArg fails { cli.ValueError } {
+        let text = texts.pop() ?? ""
+        let .Some(key) = domain.SessionKey.from_canonical_id(text) else {
+            fail cli.ValueError { text, expected: "a session's canonical ID" }
+        }
+        SessionArg { key }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, sqlite.Native } { run(std.os.args()) }
+}
+
+/// Runs a command and gives its exit code.
+priv fn run(args: Vec<str>) -> u8 needs { app.Machine, std.sys.Stdio } {
+    let command = cli.parse_versioned<Command>("ctxctl", "ctxctl $VERSION", args) catch {
+        usage => {
+            if usage.code == 0 || args.is_empty() || args[0] != "hook" { return cli.report(usage) }
+            // Exit code 2 tells a harness to block the prompt or tool call. A plugin newer than this binary
+            // can name an event that it doesn't know.
+            std.sys.Stdio.eprintln("ctxctl: ${cli.show(usage).trim_end()}")
+            send(NO_ANSWER)
+            return 0
+        }
+    }
+    let config = app.Config.from_env()
+    try {
+        match move command {
+            .Mcp(pin) => serve(opened(config)?, pin.binding())?,
+            .Hook(harness) => run_hook(config, harness),
+            .Inspect(InspectArgs { json }) => list_sessions(opened(config)?, json)?,
+            .Purge(request) => purge(opened(config)?, request)?,
+            // Doctor doesn't open the archive, because that repairs the permissions it reports.
+            .Doctor(DoctorArgs { harness: HarnessArg { harness } }) => return run_doctor(config, harness)?,
+        }
+        0
+    } catch {
+        Stopped { why } => failed(why)
+        std.io.TooLong { .. } => failed("a request is too long")
+        std.sys.IoError { path, kind } => failed("$path: ${kind.message()}")
+        why => failed(archive_failed(why))
+    }
+}
+
+/// Why a command can't go on.
+priv struct Stopped { why: str }
+
+priv fn failed(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("ctxctl: $why")
+    1
+}
+
+priv fn opened(move config: app.Config) -> app.CtxApp needs { app.Machine } fails { Stopped } {
+    app.CtxApp.open(config) catch { e => fail Stopped { why: "could not open the archive: ${cause_of(e)}" } }
+}
+
+priv fn PinArgs.binding(move pin: PinArgs) -> Binding {
+    let PinArgs { eval_session, eval_transcript, eval_cutoff, eval_reader } = move pin
+    let .Some(SessionArg { key }) = eval_session else { return .PerCall }
+    let .Some(transcript_path) = eval_transcript else { return .PerCall }
+    .Pinned { session: app.PinnedSession {
+        key,
+        transcript_path,
+        cutoff: if eval_cutoff is .Some(number) { .At(domain.EventSeq { number }) } else { .Live },
+        reader: if eval_reader is .Some(reader) { .Some(reader.harness) } else { .None },
+    } }
+}
+
+/// A session as `ctxctl inspect --json` lists it.
+@derive(std.Json)
+priv struct ListedSession {
+    canonical_id: str,
+    harness: str,
+    transcript_path: str,
+    started_at: u64,
+    last_seen_at: u64,
+    last_meter_turn: u64,
+    skipped_rows: Option<domain.SkippedRows>,
+}
+
+priv fn list_sessions(
+    ctx: app.CtxApp,
+    json: bool,
+) needs { app.Machine, std.sys.Stdio } fails { app.ArchiveError, std.sys.IoError } {
+    let listed: Vec<ListedSession> = []
+    for session in move ctx.list_sessions()? {
+        let app.SessionSummary { key, transcript_path, started_at, last_seen_at, last_meter_turn, archive } = move session
+        let canonical_id = key.canonical_id()
+        let skipped_rows: Option<domain.SkippedRows> = match move archive {
+            .Indexed { skipped } => .Some(skipped),
+            .NotIndexed => .None,
+            .Unusable { why } => {
+                std.sys.Stdio.eprintln("ctxctl: $canonical_id: ${archive_failed(why)}")
+                .None
+            }
+        }
+        let harness = key.harness().name()
+        listed.push(ListedSession { canonical_id, harness, transcript_path, started_at, last_seen_at, last_meter_turn, skipped_rows })
+    }
+    let page = if json {
+        "${std.json.encode_pretty(listed)}\n"
+    } else if listed.is_empty() {
+        "No indexed sessions yet.\n"
+    } else {
+        std.text.join([session.line() for session in listed], "")
+    }
+    std.sys.Stdio.write_out(page)?
+}
+
+priv fn ListedSession.line(session: ListedSession) -> str {
+    let skipped = if session.skipped_rows is .Some(rows) {
+        "  unrecognized=${rows.all_unrecognized()}  invalid=${rows.invalid}"
+    } else {
+        ""
+    }
+    "${session.canonical_id}  (${session.harness})  turn=${session.last_meter_turn}$skipped  ${session.transcript_path}\n"
+}
+
+priv fn purge(
+    ctx: app.CtxApp,
+    request: PurgeArgs,
+) needs { app.Machine, std.sys.Stdio } fails { app.ArchiveError, std.sys.IoError, Stopped } {
+    let done = if request.session is .Some(id) {
+        if ctx.purge_session(id)? { "Purged session $id" } else { "Session not found: $id" }
+    } else if request.older_than is .Some(days) {
+        "Purged ${ctx.purge_older_than(days)?} session(s) older than $days days"
+    } else if request.all {
+        "Purged all ${ctx.purge_all()?} session(s)"
+    } else {
+        fail Stopped { why: "specify --session <id>, --older-than <days>, or --all" }
+    }
+    std.sys.Stdio.write_out("$done\n")?
+}

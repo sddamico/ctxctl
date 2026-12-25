@@ -1,0 +1,26 @@
+/// How ctxctl says what went wrong.
+namespace ctxctl
+
+priv const BUSY: str = "another ctxctl process is writing to the archive; try again in a few seconds"
+priv const UNUSABLE: str = "could not use the archive"
+
+/// For a person, so it can quote SQLite and name files.
+priv fn archive_failed(why: app.ArchiveError) -> str {
+    if why is .Busy { BUSY } else { "$UNUSABLE: ${cause_of(why)}" }
+}
+
+priv fn cause_of(why: app.ArchiveError) -> str {
+    match why {
+        .Busy => BUSY,
+        .File { path, kind } => "$path: ${kind.message()}",
+        .Sqlite { code, message } => "$message (SQLite error $code)",
+        .Malformed => "it holds something that this version of ctxctl doesn't write",
+    }
+}
+
+/// Why a harness's JSON isn't what ctxctl expects, on one line.
+priv fn malformed(why: std.json.Bad) -> str {
+    if why.found == .Missing && why.field is .Some(name) { return "missing field `$name`" }
+    let expected = "expected ${why.expected} at byte ${why.at}"
+    if why.field is .Some(name) { "field `$name`: $expected" } else { expected }
+}

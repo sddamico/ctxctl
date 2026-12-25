@@ -1,0 +1,90 @@
+/// `ctxctl doctor`: what is wrong with the setup, and what to do about it.
+namespace ctxctl
+
+/// Prints a line for each finding, and gives the exit code: 1 if one is a failure.
+priv fn run_doctor(config: app.Config, harness: domain.Harness) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let page = "ctxctl doctor (${harness.name()})\n"
+    let failed: u64 = 0
+    for finding in app.diagnose(config, harness) {
+        let label = match finding.severity() {
+            .Ok => "ok",
+            .Info => "info",
+            .Warn => "warn",
+            .Fail => { failed += 1; "fail" }
+        }
+        page.push("  [$label] ${described(finding)}\n")
+    }
+    std.sys.Stdio.write_out(page)?
+    if failed == 0 { return 0 }
+    std.sys.Stdio.eprintln(if failed == 1 { "ctxctl: 1 check failed" } else { "ctxctl: $failed checks failed" })
+    1
+}
+
+priv const INSTALL: str = "see https://github.com/sddamico/ctxctl#install"
+
+/// What was found and, if something is wrong, what to do about it.
+priv fn described(finding: app.Finding) -> str {
+    match finding {
+        .ArchivePrivate { state_dir } => "only you can read the archive in $state_dir",
+        .NoArchive { state_dir } => {
+            "there is no archive in $state_dir yet: ctxctl makes it when a harness first runs it"
+        }
+        .ArchiveExposed { path, mode, private_mode } => {
+            "$path is open to other users (mode 0${octal(mode)}): run `chmod ${octal(private_mode)}` on it"
+        }
+        .ArchiveUnreadable { path, kind } => "could not open $path (${kind.message()}): check who owns it",
+        .HarnessRuns { harness, version } => "`${harness.name()}` runs: $version",
+        .HarnessNotFound { harness } => {
+            "`${harness.name()}` is not on your PATH: install it, or add its directory to PATH"
+        }
+        .HarnessNotRun { harness, kind } => harness_failed(harness, kind.message()),
+        .HarnessFailed { harness, status } => harness_failed(harness, match status {
+            .Code { code } => "exit status: $code",
+            .Signal { number } => "signal: $number",
+            .Unknown => "unknown exit status",
+        }),
+        .ConfigUnreadable { path, why } => {
+            let reason = match why {
+                .Unreadable { kind } => kind.message(),
+                .Malformed { line, column } => "not valid at line $line column $column",
+            }
+            "could not check $path ($reason): fix the file, then run doctor again"
+        }
+        .NoBaseUrl => "ANTHROPIC_BASE_URL is not set in your shell or in Claude Code's settings",
+        .BaseUrl { set_in } => {
+            "ANTHROPIC_BASE_URL is set in ${place(set_in)}, which turns off Claude Code's Remote Control: unset it unless you use a gateway"
+        }
+        .ToolSearch { value, set_in } => {
+            "ENABLE_TOOL_SEARCH is $value in ${place(set_in)}: the plugin loads ctxctl's tools whatever it is"
+        }
+        .PluginOn { plugin, path } => "the $plugin plugin is on in $path",
+        .PluginOff { plugin, path } => "the $plugin plugin is turned off in $path: turn it on there",
+        .PluginNotInstalled { plugin, path } => {
+            "the $plugin plugin is turned on in $path but not installed: run `claude plugin install $plugin`"
+        }
+        .NoPlugin { harness } => "found no ctxctl plugin in ${harness.name()}: $INSTALL",
+        .OnlyCodexServer { path } => {
+            "$path sets up ctxctl's MCP server without its plugin, which adds the context meter: $INSTALL"
+        }
+        .CodexHooksTrusted => {
+            "you trusted ctxctl's hooks in Codex: `/hooks` there shows whether an update changed them since"
+        }
+        .CodexHooksNotRun { events } => {
+            "Codex does not run ctxctl's ${std.text.join(events, " and ")} hooks: run `/hooks` in Codex to trust them and turn them on"
+        }
+    }
+}
+
+priv fn harness_failed(harness: domain.Harness, reason: str) -> str {
+    "`${harness.name()} --version` failed ($reason): run it yourself to see why"
+}
+
+priv fn place(set_in: app.SetIn) -> str {
+    match set_in {
+        .Environment => "your shell",
+        .File { path } => path.clone(),
+    }
+}
+
+/// The three digits that `chmod` takes.
+priv fn octal(mode: u16) -> str { "${mode >> 6 & 7}${mode >> 3 & 7}${mode & 7}" }

@@ -154,7 +154,7 @@ priv fn ReadPage.first_chars(page: ReadPage, chars: u64) -> ReadPage {
 pub enum InspectDetail { Summary, Turns, Largest, Trail }
 
 /// The rows of a transcript that its archive has nothing of, though they may hold something.
-@derive(Eq)
+@derive(Eq, std.Json)
 pub struct SkippedRows {
     /// The types of row that the parser doesn't know, the most frequent first.
     pub unrecognized: Vec<UnrecognizedRows> = [],
@@ -164,7 +164,7 @@ pub struct SkippedRows {
     pub invalid: u64 = 0,
 }
 
-@derive(Eq)
+@derive(Eq, std.Json)
 pub struct UnrecognizedRows {
     /// Empty if the rows have no type.
     pub kind: RedactedName,

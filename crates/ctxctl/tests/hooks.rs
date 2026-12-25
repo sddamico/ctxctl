@@ -3,6 +3,9 @@
 #![expect(clippy::unwrap_used, reason = "a panic is how a test fails")]
 #![expect(clippy::disallowed_methods, reason = "the tests write files and run the binary")]
 
+#[path = "../../../tests/support/binary.rs"]
+mod binary;
+
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{BufRead, ErrorKind, Write};
@@ -22,7 +25,7 @@ fn ctxctl(state_dir: &Path, args: &[&str], stdin: &[u8]) -> Output {
 }
 
 fn ctxctl_with(env: &[(&str, &OsStr)], state_dir: &Path, args: &[&str], stdin: &[u8]) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ctxctl"))
+    let mut child = Command::new(binary::ctxctl())
         .args(args)
         .env_clear()
         .envs(env.iter().copied())

@@ -42,9 +42,9 @@ pub fn CtxApp.inspect(
     move session: BoundSession,
     request: InspectRequest,
 ) -> InspectResult needs { store.Storage } fails { ArchiveError, domain.TranscriptNotFound } {
-    let BoundSession { key, transcript_path, reported_window } = move session
+    let BoundSession { key, transcript_path, cutoff, reported_window, .. } = move session
     try {
-        let archive = up_to_date_archive(app, key, transcript_path)?
+        let archive = up_to_date_archive(app, key, transcript_path, cutoff)?
         defer archive.close()
         let counts = archive.event_counts()?
         let recorded = archive.recorded_usage()?
@@ -55,8 +55,8 @@ pub fn CtxApp.inspect(
             estimated_active_tokens: counts.estimated_active_tokens,
             model: recorded.model.clone(),
             last_usage: recorded.usage.last(),
-            usage: context_usage(app, key, reported_window, recorded)?,
-            detail: app.inspected_detail(key, archive, request)?,
+            usage: context_usage(app, key, cutoff, reported_window, recorded)?,
+            detail: app.inspected_detail(key, cutoff, archive, request)?,
         }
     } catch {
         domain.TranscriptNotFound { session: id } => fail domain.TranscriptNotFound { session: id }
@@ -68,6 +68,7 @@ pub fn CtxApp.inspect(
 priv fn CtxApp.inspected_detail(
     app: CtxApp,
     key: domain.SessionKey,
+    cutoff: domain.ReadCutoff,
     archive: store.SessionArchive,
     request: InspectRequest,
 ) -> InspectedDetail needs { store.Storage } fails { sqlite.Error } {
@@ -82,7 +83,7 @@ priv fn CtxApp.inspected_detail(
                 std.num.min(limit, domain.INSPECT_TRAIL_MAX_READS),
                 std.num.min(limit, domain.INSPECT_TRAIL_MAX_EXECS),
             )
-            .Trail { trail, omitted, workspace: app.archives.latest_workspace_snapshot(key, .Live)? }
+            .Trail { trail, omitted, workspace: app.archives.latest_workspace_snapshot(key, cutoff)? }
         }
     }
 }
@@ -90,11 +91,12 @@ priv fn CtxApp.inspected_detail(
 priv fn context_usage(
     app: CtxApp,
     key: domain.SessionKey,
+    cutoff: domain.ReadCutoff,
     reported_window: Option<domain.ReportedWindow>,
     recorded: store.RecordedUsage,
 ) -> ContextUsage needs { store.Storage } fails { sqlite.Error } {
     let model: Option<str> = if recorded.model is .Some(name) { .Some("${name.as_str()}") } else { .None }
-    let known_window = app.known_window(key, reported_window, recorded, model)?
+    let known_window = app.known_window(key, cutoff, reported_window, recorded, model)?
     let context_window = window_in_force(app.config.context_limits, key.harness(), known_window)
     ContextUsage {
         context_window,
@@ -107,6 +109,7 @@ priv fn context_usage(
 priv fn CtxApp.known_window(
     app: CtxApp,
     key: domain.SessionKey,
+    cutoff: domain.ReadCutoff,
     reported: Option<domain.ReportedWindow>,
     recorded: store.RecordedUsage,
     model: Option<str>,
@@ -116,7 +119,7 @@ priv fn CtxApp.known_window(
     if reported is .Some(window) { return .Some(window.tokens) }
     let .Some(name) = model else { return .None }
     // One reported earlier counts only while the replies come from its model.
-    if app.archives.latest_reported_window(key, .Live)? is .Some(earlier) && domain.is_same_model(name, earlier.model) {
+    if app.archives.latest_reported_window(key, cutoff)? is .Some(earlier) && domain.is_same_model(name, earlier.model) {
         return .Some(earlier.tokens)
     }
     if domain.lookup_model(name) is .Some(spec) { .Some(spec.context_window) } else { .None }

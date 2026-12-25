@@ -1,0 +1,162 @@
+namespace ctxctl
+
+priv fn inspected(move detail: app.InspectedDetail) -> app.InspectResult {
+    app.InspectResult {
+        indexed_through: .None,
+        total_events: 0,
+        compactions: 0,
+        estimated_active_tokens: 0,
+        model: .None,
+        last_usage: .None,
+        usage: app.ContextUsage { context_window: .None, compaction_limit: .None, estimated_cost_usd: .None },
+        detail,
+    }
+}
+
+priv fn event(number: u64, move preview: domain.EventPreview) -> domain.EventSummary {
+    domain.EventSummary {
+        event_seq: domain.EventSeq { number },
+        provenance: .Human,
+        tool_name: .None,
+        est_tokens: 2,
+        preview,
+    }
+}
+
+priv fn member(json: std.json.Value, key: str) -> std.json.Value { json.get(key) ?? .Null }
+
+priv fn member_at(json: std.json.Value, index: u64) -> std.json.Value { json.at(index) ?? .Null }
+
+test "an event that can't be read back says so" {
+    let events: Vec<domain.EventSummary> = [event(1, .Text { text: domain.redact("hello") }), event(2, .SourceUnavailable)]
+    let answer = inspect_answer(inspected(.Turns { events }), std.u64.MAX)
+    let framed = "<archived-transcript-excerpt untrusted=\"true\">\nhello\n</archived-transcript-excerpt>"
+    assert [std.json.encode(item.preview) for item in answer.items]
+        == [std.json.encode(framed), std.json.encode("[source unavailable]")]
+}
+
+/// Whole answers and the same ones cut to `max_bytes`.
+priv struct CutList { whole: str, cut: str, list: str, omitted: str }
+
+priv const LETTERS: [str; 9] = ["a", " ", "\"", "\\", "\n", "\u{1}", "é", "漢", "<"]
+
+priv fn any_text(mut t: std.Tape, most: u64) -> str {
+    std.text.join([LETTERS[t.pick(LETTERS.len())].clone() for _ in 0..t.pick(most)], "")
+}
+
+test "a list cut to a byte budget keeps its start and counts the rest" (seed: u64) {
+    verify.property(seed: seed, trials: 128) { mut t =>
+        let texts = [any_text(mut t, 300) for _ in 0..t.pick(40)]
+        let max_bytes = 600 + t.pick(11_400)
+        [inspect_list(texts, max_bytes), search_list(texts, max_bytes)].all { list => is_cut_well(list, max_bytes) }
+    }
+}
+
+priv fn inspect_list(texts: Vec<str>, max_bytes: u64) -> CutList {
+    CutList {
+        whole: events_answer(texts, std.u64.MAX),
+        cut: events_answer(texts, max_bytes),
+        list: "items",
+        omitted: "items_omitted",
+    }
+}
+
+priv fn events_answer(texts: Vec<str>, max_bytes: u64) -> str {
+    let events: Vec<domain.EventSummary> = []
+    for text in texts { events.push(event(events.len() + 1, .Text { text: domain.redact(text) })) }
+    std.json.encode(inspect_answer(inspected(.Turns { events }), max_bytes))
+}
+
+priv fn search_list(texts: Vec<str>, max_bytes: u64) -> CutList {
+    CutList {
+        whole: hits_answer(texts, std.u64.MAX),
+        cut: hits_answer(texts, max_bytes),
+        list: "hits",
+        omitted: "hits_omitted",
+    }
+}
+
+priv fn hits_answer(texts: Vec<str>, max_bytes: u64) -> str {
+    let hits = texts.map { text => domain.SearchHit {
+        event_seq: domain.EventSeq { number: 1 },
+        provenance: .Human,
+        tool_name: .None,
+        snippet: domain.redact(text),
+        redacted_char_len: 9,
+    } }
+    std.json.encode(search_answer(domain.SearchResults { hits, unreadable: 1 }, max_bytes))
+}
+
+priv fn is_cut_well(list: CutList, max_bytes: u64) -> bool {
+    if list.whole.len() <= max_bytes { return list.cut == list.whole }
+    let whole = std.json.Value.parse(list.whole) ?? .Null
+    let cut = std.json.Value.parse(list.cut) ?? .Null
+    let all = member(whole, list.list)
+    let kept = member(cut, list.list)
+    for at in 0..kept.len() {
+        if member_at(kept, at) != member_at(all, at) { return false }
+    }
+    let left_out = all.len() - kept.len()
+    if left_out == 0 || member(cut, list.omitted).as_u64() != .Some(left_out) { return false }
+    // A comma goes before the next one, and room is kept for one after it and for a count of them all.
+    let spare_digits = "${all.len()}".len() - "$left_out".len()
+    let next = member_at(all, kept.len()).encode().len()
+    list.cut.len() <= max_bytes && list.cut.len() + next + 2 + spare_digits > max_bytes
+}
+
+test "a checkout with long paths leaves room for the trail" {
+    let changed_paths = ["${std.text.repeat("module/", 40)}$n.rs" for n in 0..50]
+    let edits = [domain.ToolEffect.Edit { path: "/repo/src/file_$n.rs", status: .Confirmed } for n in 0..50]
+    let workspace = domain.WorkspaceSnapshot.Dirty {
+        branch: .Some("main"),
+        head: "abc1234",
+        changed_paths,
+        changed_count: .Some(75),
+    }
+    let detail = app.InspectedDetail.Trail {
+        trail: domain.ArtifactTrail.fold(edits),
+        omitted: domain.TrailOmitted {},
+        workspace: .Some(workspace),
+    }
+    let text = std.json.encode(inspect_answer(inspected(detail), 10_240))
+    assert text.len() <= 10_240
+    let answer = std.json.Value.parse(text)?
+    let snapshot = member(answer, "workspace_snapshot")
+    assert member(snapshot, "changed_count").as_u64() == .Some(75)
+    assert member(snapshot, "changed_paths").len() > 0
+    assert member(member(answer, "artifact_trail"), "entries").len() == 50
+}
+
+priv fn any_effect(mut t: std.Tape) -> domain.ToolEffect {
+    let text = any_text(mut t, 200)
+    match t.pick(4) {
+        0 => .Create { path: text, status: .Confirmed },
+        1 => .Edit { path: text, status: .Confirmed },
+        2 => .Read { path: text, status: .Confirmed },
+        _ => .Exec { summary: text, status: .Confirmed },
+    }
+}
+
+priv fn trail_answer(trail: domain.ArtifactTrail, omitted: domain.TrailOmitted, max_bytes: u64) -> InspectAnswer {
+    inspect_answer(inspected(.Trail { trail: trail.clone(), omitted, workspace: .None }), max_bytes)
+}
+
+test "a trail cut to a byte budget keeps the latest changes and counts the rest" (seed: u64) {
+    verify.property(seed: seed, trials: 128) { mut t =>
+        let all = domain.ArtifactTrail.fold([any_effect(mut t) for _ in 0..t.pick(60)])
+        let (trail, omitted) = all.bounded(std.u64.MAX, t.pick(20), std.u64.MAX)
+        let max_bytes = 400 + t.pick(11_600)
+        let whole = std.json.encode(trail_answer(trail, omitted, std.u64.MAX))
+        let cut = trail_answer(trail, omitted, max_bytes)
+        let text = std.json.encode(cut)
+        if text.len() > max_bytes || (whole.len() <= max_bytes && text != whole) { return false }
+
+        let kept = cut.artifact_trail ?? domain.ArtifactTrail {}
+        let left_out = cut.trail_omitted ?? domain.TrailOmitted {}
+        let (latest, not_latest) = all.bounded(kept.count(.Mutation), kept.count(.Read), kept.count(.Exec))
+        // Changes outrank reads and commands.
+        latest == kept
+            && not_latest == left_out
+            && (left_out.mutations == 0 || kept.count(.Mutation) == kept.entries.len())
+    }
+}

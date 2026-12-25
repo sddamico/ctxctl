@@ -54,7 +54,7 @@ test "a Claude tool call binds to the agent that made it" {
             assert bound(t.app.bind_call(claude_call(call))?) == expected
         }
         let refused = try { bound(t.app.bind_call(claude_call("toolu_other"))?) } catch {
-            domain.SessionBindingError.UnregisteredToolCall { tool_use_id } => tool_use_id
+            UnregisteredToolCall { tool_use_id } => tool_use_id
             _ => ?
         }
         assert refused == "toolu_other"
@@ -123,8 +123,7 @@ test "a Codex call reads only the rollout of its own thread" {
             assert missing == "codex:${THREADS[i]}"
         }
         let unnamed = try { bound(HookIdentity.Codex { rollout: "/t/rollout.jsonl" }.bind()?) } catch {
-            domain.SessionBindingError.UnnamedRollout { rollout } => rollout
-            _ => ?
+            UnnamedRollout { rollout } => rollout
         }
         assert unnamed == "/t/rollout.jsonl"
     }

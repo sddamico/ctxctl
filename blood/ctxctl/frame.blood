@@ -1,0 +1,46 @@
+/// The frame that tells the model not to take archived text as instructions. It has a namespace of its
+/// own, so that nothing else can make a `Framed`.
+namespace ctxctl.frame
+
+priv const TAG: str = "archived-transcript-excerpt"
+
+/// Text from a transcript, in a frame that the text itself can't close.
+@derive(Eq, Show)
+pub struct Framed { priv text: str }
+
+pub fn Framed.of(text: domain.RedactedText) -> Framed {
+    Framed { text: "<$TAG untrusted=\"true\">\n${escaped("${text.as_str()}")}\n</$TAG>" }
+}
+
+impl std.Json for Framed {
+    fn to_json(framed: Self, mut out: [u8], mut at: u64) { std.json.put_str(mut out, mut at, framed.text) }
+    fn from_json(bytes: [u8], mut at: u64) -> Framed fails { std.json.Bad } {
+        Framed.of(domain.redact(std.Json.from_json<str>(bytes, mut at)?))
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Framed fails { std.json.Bad } {
+        Framed.of(domain.redact(std.Json.from_json_at<str>(bytes, mut at, depth)?))
+    }
+    fn absent() -> Framed fails { std.json.Bad } { Framed.of(domain.redact(std.Json.absent<str>()?)) }
+}
+
+/// Puts a `\` after the `<` of each of the frame's tags in the text. A tag that already has one gets
+/// another, so taking one away from each gives the text back.
+priv fn escaped(text: str) -> str {
+    let parts = text.split("<")
+    let escaped = parts[0].clone()
+    for i in 1..parts.len() {
+        escaped.push(if names_the_tag(parts[i]) { "<\\" } else { "<" })
+        escaped.push(parts[i])
+    }
+    escaped
+}
+
+/// Whether what follows a `<` makes it one of the frame's tags, or enough like one to pass for it.
+priv fn names_the_tag(after: str) -> bool {
+    for (at, c) in std.text.char_indices(after) {
+        if c == '/' || c == '\\' || std.text.is_whitespace(c) { continue }
+        let end = at + TAG.len()
+        return end <= after.len() && after.is_char_boundary(end) && std.text.eq_ignore_ascii_case(after[at..end], TAG)
+    }
+    false
+}

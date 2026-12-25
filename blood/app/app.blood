@@ -1,6 +1,9 @@
 /// The use cases that read an archive or clear it.
 namespace app
 
+/// What the use cases do their I/O with.
+pub bundle Machine = { store.Storage, std.sys.Env, std.sys.Process }
+
 pub struct CtxApp { priv config: Config, priv archives: store.ArchiveStore }
 
 pub fn CtxApp.open(move config: Config) -> CtxApp needs { store.Storage } fails { ArchiveError } {
@@ -23,10 +26,10 @@ pub fn CtxApp.search(
     move session: BoundSession,
     move request: SearchRequest,
 ) -> domain.SearchResults needs { store.Storage } fails { ArchiveError, domain.TranscriptNotFound, domain.SearchError } {
-    let BoundSession { key, transcript_path, .. } = move session
+    let BoundSession { key, transcript_path, cutoff, .. } = move session
     let SearchRequest { query, mode, provenance, limit } = move request
     try {
-        let archive = up_to_date_archive(app, key, transcript_path)?
+        let archive = up_to_date_archive(app, key, transcript_path, cutoff)?
         defer archive.close()
         archive.search(domain.SearchQuery { query, mode, provenance, limit: limit ?? domain.DEFAULT_SEARCH_LIMIT })?
     } catch {
@@ -49,9 +52,9 @@ pub fn CtxApp.read(
     move session: BoundSession,
     request: ReadRequest,
 ) -> domain.ReadPage needs { store.Storage } fails { ArchiveError, domain.TranscriptNotFound, domain.ReadError, domain.Unreadable } {
-    let BoundSession { key, transcript_path, .. } = move session
+    let BoundSession { key, transcript_path, cutoff, .. } = move session
     try {
-        let archive = up_to_date_archive(app, key, transcript_path)?
+        let archive = up_to_date_archive(app, key, transcript_path, cutoff)?
         defer archive.close()
         archive.read_event(request.event_seq, request.cursor, request.max_chars ?? domain.DEFAULT_READ_MAX_CHARS)?
     } catch {
@@ -68,9 +71,10 @@ priv fn up_to_date_archive(
     app: CtxApp,
     key: domain.SessionKey,
     transcript_path: str,
+    cutoff: domain.ReadCutoff,
 ) -> store.SessionArchive needs { store.Storage } fails { domain.TranscriptNotFound, std.sys.IoError, sqlite.Error } {
     let _ = app.archives.ingest_session(key, transcript_path)?
     // Only another process that purged it just now leaves none.
-    let .Some(archive) = app.archives.archive_at(key, .Live)? else { fail sqlite.Error.Busy }
+    let .Some(archive) = app.archives.archive_at(key, cutoff)? else { fail sqlite.Error.Busy }
     archive
 }

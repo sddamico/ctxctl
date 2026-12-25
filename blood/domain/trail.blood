@@ -3,11 +3,11 @@ namespace domain
 
 /// Pure session-scoped fold of `ToolEffect`s up to a `ReadCutoff`.
 /// Never merged with shared-checkout `WorkspaceSnapshot` state.
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct ArtifactTrail { pub entries: Vec<ToolEffect> = [] }
 
 /// How many entries of each kind were left out of a trail that was cut short.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub struct TrailOmitted { pub mutations: u64 = 0, pub reads: u64 = 0, pub execs: u64 = 0 }
 
 pub fn TrailOmitted.is_empty(o: TrailOmitted) -> bool { o == TrailOmitted {} }

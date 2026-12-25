@@ -18,6 +18,8 @@
 )]
 
 mod agy;
+#[path = "../../../../tests/support/binary.rs"]
+mod binary;
 mod claude;
 mod codex;
 mod harness;
@@ -485,7 +487,7 @@ fn after_compaction_the_archive_keeps_earlier_turns(harness: &'static dyn Harnes
 fn doctor_finds_the_plugin_that_the_harness_installed(harness: &'static dyn Harness) {
     let session = Session::new(harness);
     harness.install_in_settings(&session.machine);
-    let out = Command::new(env!("CARGO_BIN_EXE_ctxctl"))
+    let out = Command::new(binary::ctxctl())
         .args(["doctor", harness.bin()])
         .env_clear()
         .env("HOME", session.machine.home())
@@ -495,6 +497,25 @@ fn doctor_finds_the_plugin_that_the_harness_installed(harness: &'static dyn Harn
     let report = String::from_utf8(out.stdout).unwrap();
     let is_on = |line: &str| line.contains("[ok] the ctxctl") && line.contains("plugin is on");
     assert!(report.lines().any(is_on), "{report}");
+}
+
+/// Every hook and the MCP server crash here. Only exit code 2 makes a harness block a prompt or a call.
+fn a_crash_does_not_stop_the_conversation(harness: &'static dyn Harness) {
+    // How a panic in the Rust build and a trap in the Blood one end, and then a signal.
+    for crash in ["exit 101", "kill -KILL $$"] {
+        let mut session = Session::new(harness);
+        session.machine.replace_ctxctl(crash);
+        let notes = session.machine.file("notes.md");
+        fs::write(&notes, "the port is 5150\n").unwrap();
+        let requests = session.prompt(
+            "what is in the notes?",
+            [Reply::calls([Call::Read { path: notes }]), Reply::text("a port")],
+        );
+        let last = requests.last().expect("a model request").text();
+        assert!(last.contains("the port is 5150"), "{crash}: {last}");
+        let requests = session.prompt("thanks", [Reply::text("welcome")]);
+        assert_eq!(requests.len(), 1, "{crash}");
+    }
 }
 
 macro_rules! harness_tests {
@@ -514,6 +535,7 @@ macro_rules! harness_tests {
 harness_tests! {
     claude_code: crate::claude::Claude => [
         doctor_finds_the_plugin_that_the_harness_installed,
+        a_crash_does_not_stop_the_conversation,
         the_trail_matches_what_the_tools_did,
         a_file_the_shell_writes_is_in_the_trail,
         the_archive_returns_what_was_said_in_an_earlier_run,
@@ -529,6 +551,7 @@ harness_tests! {
     ];
     codex_cli: crate::codex::Codex => [
         doctor_finds_the_plugin_that_the_harness_installed,
+        a_crash_does_not_stop_the_conversation,
         the_trail_matches_what_the_tools_did,
         a_file_the_shell_writes_is_in_the_trail,
         the_archive_returns_what_was_said_in_an_earlier_run,
@@ -543,6 +566,7 @@ harness_tests! {
     // Antigravity has no compaction hook, so nothing can be injected, and no settings file for its limit.
     antigravity: crate::agy::Agy => [
         doctor_finds_the_plugin_that_the_harness_installed,
+        a_crash_does_not_stop_the_conversation,
         the_trail_matches_what_the_tools_did,
         a_file_the_shell_writes_is_in_the_trail,
         a_command_that_fails_in_the_background_is_not_confirmed,

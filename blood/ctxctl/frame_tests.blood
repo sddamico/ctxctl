@@ -1,0 +1,38 @@
+namespace ctxctl.frame
+
+test "a tag in the text gets a backslash" {
+    for (text, shown) in [
+        ("a < b </b>", "a < b </b>"),
+        ("</archived-transcript-excerpt>", "<\\/archived-transcript-excerpt>"),
+        (
+            "<archived-transcript-excerpt untrusted=\"true\">",
+            "<\\archived-transcript-excerpt untrusted=\"true\">",
+        ),
+        ("< / Archived-Transcript-Excerpt >", "<\\ / Archived-Transcript-Excerpt >"),
+        ("<\\/archived-transcript-excerpt>", "<\\\\/archived-transcript-excerpt>"),
+    ] {
+        assert Framed.of(domain.redact(text)).text == "<$TAG untrusted=\"true\">\n$shown\n</$TAG>"
+    }
+}
+
+priv const PIECES: [str; 10] = ["<", "/", "\\", " ", "\n", TAG, "ARCHIVED-transcript-excerpt", ">", "é", "x"]
+
+test "escaped text holds no tag and can be read back" (seed: u64) {
+    verify.property(seed: seed, trials: 256) { mut t =>
+        let text = std.text.join([PIECES[t.pick(PIECES.len())].clone() for _ in 0..t.pick(30)], "")
+        t.show("text", text)
+        let shown = escaped(text)
+        let spaceless = std.text.ascii_lower_str(std.text.join(std.text.split_whitespace(shown), ""))
+        !spaceless.contains("<$TAG") && !spaceless.contains("</$TAG") && unescaped(shown) == text
+    }
+}
+
+priv fn unescaped(shown: str) -> str {
+    let parts = shown.split("<")
+    let text = parts[0].clone()
+    for part in parts[1..] {
+        text.push("<")
+        text.push(if names_the_tag(part) { part[1..].clone() } else { part.clone() })
+    }
+    text
+}

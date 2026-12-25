@@ -1,0 +1,286 @@
+/// What each tool takes. The schema that a model reads and the check on what it sends are made from
+/// the same list, whose names and limits are the domain's.
+namespace ctxctl
+
+/// A tool call whose arguments are what its schema says.
+priv enum ToolCall {
+    Inspect { request: app.InspectRequest },
+    Search { request: app.SearchRequest },
+    Read { request: app.ReadRequest },
+}
+
+/// Why a call gets no answer, in words that the agent can act on.
+@derive(Eq, Show)
+priv struct Refusal { message: str }
+
+@derive(Copy)
+priv enum ToolKind { Inspect, Search, Read }
+
+priv struct Tool { kind: ToolKind, name: str, description: str, arguments: Vec<Argument> }
+
+priv struct Argument { name: str, takes: Takes, without: Without }
+
+/// What a call gets that leaves an argument out.
+priv enum Without {
+    Refusal,
+    Default { value: std.json.Value },
+    /// What the tool's description says.
+    Nothing,
+}
+
+priv enum Takes {
+    Text,
+    NonEmptyText,
+    Integer { min: u64, max: Option<u64> },
+    OneOf { names: Vec<str> },
+    SomeOf { names: Vec<str> },
+}
+
+priv const DEFAULT_DETAIL: domain.InspectDetail = .Largest
+priv const DEFAULT_MODE: domain.SearchMode = .Literal
+
+priv fn tools() -> Vec<Tool> {
+    [
+        Tool {
+            kind: .Inspect,
+            name: "context_inspect",
+            description: "Inspect this session's current context usage and compaction count, with what `detail` names: `largest` lists the heaviest archived events, `turns` the archived events in order from the session's first, `trail` the Artifact Trail + Workspace Snapshot, and `summary` counts the transcript rows that ctxctl couldn't read. `items_omitted` and `trail_omitted` count what was left out to keep the answer short.",
+            arguments: [
+                Argument {
+                    name: "detail",
+                    takes: .OneOf { names: names_of<domain.InspectDetail>() },
+                    without: .Default { value: .Str { value: DEFAULT_DETAIL.name() } },
+                },
+                Argument {
+                    name: "limit",
+                    takes: .Integer { min: 1, max: .Some(domain.MAX_INSPECT_LIMIT) },
+                    without: .Default { value: std.json.Value.from_u64(domain.DEFAULT_INSPECT_LIMIT) },
+                },
+            ],
+        },
+        Tool {
+            kind: .Search,
+            name: "context_search",
+            description: "Search archived and compacted events in this session for an exact piece of text, or for keywords with mode `fts`. Returns untrusted snippets and event_seq IDs. `hits_omitted` counts hits left out to keep the answer short.",
+            arguments: [
+                Argument { name: "query", takes: .NonEmptyText, without: .Refusal },
+                Argument {
+                    name: "mode",
+                    takes: .OneOf { names: names_of<domain.SearchMode>() },
+                    without: .Default { value: .Str { value: DEFAULT_MODE.name() } },
+                },
+                Argument {
+                    name: "provenance",
+                    takes: .SomeOf { names: names_of<domain.Provenance>() },
+                    without: .Nothing,
+                },
+                Argument {
+                    name: "limit",
+                    takes: .Integer { min: 1, max: .Some(domain.MAX_SEARCH_LIMIT) },
+                    without: .Default { value: std.json.Value.from_u64(domain.DEFAULT_SEARCH_LIMIT) },
+                },
+            ],
+        },
+        Tool {
+            kind: .Read,
+            name: "context_read",
+            description: "Read a paginated slice of a specific archived event by event_seq. A page can be shorter than max_chars; pass its next_cursor as cursor to read on. Output is redacted and framed as untrusted data.",
+            arguments: [
+                Argument { name: "event_seq", takes: .Integer { min: 1, max: .None }, without: .Refusal },
+                Argument { name: "cursor", takes: .Text, without: .Nothing },
+                Argument {
+                    name: "max_chars",
+                    takes: .Integer { min: domain.MIN_READ_CHARS, max: .Some(domain.MAX_READ_CHARS) },
+                    without: .Default { value: std.json.Value.from_u64(domain.DEFAULT_READ_MAX_CHARS) },
+                },
+            ],
+        },
+    ]
+}
+
+/// The call that a model made, or what the tool takes if that isn't what it sent.
+priv fn tool_call(name: str, arguments: std.json.Value) -> ToolCall fails { Refusal } {
+    for tool in tools() {
+        if tool.name != name { continue }
+        tool.check(arguments)?
+        return match tool.kind {
+            .Inspect => .Inspect {
+                request: app.InspectRequest {
+                    detail: named<domain.InspectDetail>(arguments, "detail") ?? DEFAULT_DETAIL,
+                    limit: number(arguments, "limit"),
+                },
+            },
+            .Search => .Search {
+                request: app.SearchRequest {
+                    query: text(arguments, "query") ?? "",
+                    mode: named<domain.SearchMode>(arguments, "mode") ?? DEFAULT_MODE,
+                    provenance: provenances(arguments),
+                    limit: number(arguments, "limit"),
+                },
+            },
+            .Read => .Read {
+                request: app.ReadRequest {
+                    event_seq: domain.EventSeq { number: number(arguments, "event_seq") ?? 0 },
+                    cursor: text(arguments, "cursor"),
+                    max_chars: number(arguments, "max_chars"),
+                },
+            },
+        }
+    }
+    fail Refusal { message: "ctxctl has no such tool" }
+}
+
+// These read arguments that `Tool.check` has passed, so `.None` is one that the call left out.
+
+priv fn text(arguments: std.json.Value, name: str) -> Option<str> { arguments.get_view(name)?.as_str() }
+
+priv fn number(arguments: std.json.Value, name: str) -> Option<u64> { arguments.get_view(name)?.as_u64() }
+
+priv fn named<T: std.FromName>(arguments: std.json.Value, name: str) -> Option<T> { T.from_name(text(arguments, name)?) }
+
+priv fn provenances(arguments: std.json.Value) -> Option<Vec<domain.Provenance>> {
+    let listed = arguments.get_view("provenance")?
+    let provenances: Vec<domain.Provenance> = []
+    for at in 0..listed.len() { provenances.push(domain.Provenance.from_name(listed.at_view(at)?.as_str()?)?) }
+    .Some(provenances)
+}
+
+/// Whether the arguments are what the schema says. A `null` counts as left out.
+priv fn Tool.check(tool: Tool, arguments: std.json.Value) fails { Refusal } {
+    let given = given_names(arguments)?
+    if given.any({ name => !tool.arguments.any { argument => argument.name == name } }) {
+        let names = tool.arguments.map { argument => argument.name.clone() }
+        fail Refusal { message: "${tool.name} takes only ${listed(names, "and")}" }
+    }
+    for argument in tool.arguments {
+        if !given.contains(argument.name) { continue }
+        if arguments.get_view(argument.name) is .Some(value) && !argument.takes.accepts(value) {
+            fail Refusal { message: "`${argument.name}` must be ${argument.takes.described()}" }
+        }
+    }
+    for argument in tool.arguments {
+        if argument.without is .Refusal && !given.contains(argument.name) {
+            fail Refusal { message: "${tool.name} needs `${argument.name}`: ${argument.takes.described()}" }
+        }
+    }
+}
+
+priv fn given_names(arguments: std.json.Value) -> Vec<str> fails { Refusal } {
+    let given: Vec<str> = []
+    match arguments {
+        .Null => {}
+        .Object { keys, values } => for at in 0..keys.len() {
+            if !values[at].is_null() { given.push(keys[at].clone()) }
+        },
+        _ => fail Refusal { message: "`arguments` must be an object" },
+    }
+    given
+}
+
+priv fn Takes.accepts(takes: Takes, value: std.json.Value) -> bool {
+    match takes {
+        .Text => value.is_str(),
+        .NonEmptyText => value.as_str() is .Some(text) && !text.is_empty(),
+        .Integer { min, max } => value.as_u64() is .Some(n) && n >= min && n <= (max ?? std.u64.MAX),
+        .OneOf { names } => is_one_of(names, value),
+        .SomeOf { names } => value.is_array() && value.len() > 0 && are_all_of(names, value),
+    }
+}
+
+priv fn is_one_of(names: Vec<str>, value: std.json.Value) -> bool { value.as_str() is .Some(name) && names.contains(name) }
+
+priv fn are_all_of(names: Vec<str>, list: std.json.Value) -> bool {
+    for at in 0..list.len() {
+        if !(list.at_view(at) is .Some(item) && is_one_of(names, item)) { return false }
+    }
+    true
+}
+
+priv fn Takes.described(takes: Takes) -> str {
+    match takes {
+        .Text => "a string",
+        .NonEmptyText => "a string that isn't empty",
+        .Integer { min, max: .None } => "an integer from $min",
+        .Integer { min, max: .Some(max) } => "an integer from $min to $max",
+        .OneOf { names } => listed(names, "or"),
+        .SomeOf { names } => "a list of one or more of ${listed(names, "and")}",
+    }
+}
+
+/// A tool as `tools/list` describes it.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ToolDefinition {
+    name: str,
+    description: str,
+    annotations: Annotations = Annotations {},
+    input_schema: InputSchema,
+}
+
+/// Without these, Codex asks for approval on every call.
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Annotations {
+    read_only_hint: bool = true,
+    destructive_hint: bool = false,
+    idempotent_hint: bool = true,
+    open_world_hint: bool = false,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct InputSchema {
+    r#type: str = "object",
+    properties: Map<str, Schema>,
+    required: Vec<str>,
+    additional_properties: bool = false,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Schema {
+    r#type: str,
+    @std.Json(omit_empty: true) min_length: Option<u64> = .None,
+    @std.Json(omit_empty: true) minimum: Option<u64> = .None,
+    @std.Json(omit_empty: true) maximum: Option<u64> = .None,
+    @std.Json(omit_empty: true) min_items: Option<u64> = .None,
+    @std.Json(omit_empty: true) r#enum: Vec<str> = [],
+    @std.Json(omit_empty: true) items: Option<NameSchema> = .None,
+    @std.Json(omit_empty: true) default: Option<std.json.Value> = .None,
+}
+
+@derive(std.Json)
+priv struct NameSchema { r#type: str = "string", r#enum: Vec<str> }
+
+/// What `tools/list` answers.
+priv fn definitions() -> Vec<ToolDefinition> { [definition(tool) for tool in tools()] }
+
+priv fn definition(tool: Tool) -> ToolDefinition {
+    let properties = Map.new<str, Schema>()
+    let required: Vec<str> = []
+    for argument in tool.arguments {
+        properties.insert(argument.name.clone(), argument.schema())
+        if argument.without is .Refusal { required.push(argument.name.clone()) }
+    }
+    ToolDefinition {
+        name: tool.name.clone(),
+        description: tool.description.clone(),
+        input_schema: InputSchema { properties, required },
+    }
+}
+
+priv fn Argument.schema(argument: Argument) -> Schema {
+    let schema = match argument.takes {
+        .Text => Schema { r#type: "string" },
+        .NonEmptyText => Schema { r#type: "string", min_length: .Some(1) },
+        .Integer { min, max } => Schema { r#type: "integer", minimum: .Some(min), maximum: max },
+        .OneOf { names } => Schema { r#type: "string", r#enum: names.clone() },
+        .SomeOf { names } => Schema {
+            r#type: "array",
+            min_items: .Some(1),
+            items: .Some(NameSchema { r#enum: names.clone() }),
+        },
+    }
+    if argument.without is .Default { value } { schema.default = .Some(value.clone()) }
+    schema
+}

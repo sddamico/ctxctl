@@ -1,0 +1,15 @@
+/// The `ctxctl` binary: the command line, the MCP server and the hooks. It turns what it is given into
+/// one use case of `app`, and puts what comes back into words.
+Package {
+    name: "ctxctl"
+    entry: "ctxctl.main"
+    deps: [
+        Dep { name: "domain" }
+        Dep { name: "render" }
+        Dep { name: "sqlite", allow_ffi: true }
+        Dep { name: "store", allow_ffi: true, caps: [.Clock, .Fs] }
+        Dep { name: "app", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Process] }
+    ]
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

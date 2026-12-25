@@ -94,21 +94,21 @@ pub fn SessionUsage.record(mut s: SessionUsage, move model: Option<RedactedName>
     match std.mem.take(mut s.last) {
         .Some(last) => if last.reply.reply_id != reply.reply_id {
             s.turns += 1
-            s.add_up(last)
+            add_turn(mut s.earlier, last)
         },
         .None => { s.turns = 1 }
     }
     s.last = .Some(Turn { model, reply })
 }
 
-priv fn SessionUsage.add_up(mut s: SessionUsage, move turn: Turn) {
-    for total in mut s.earlier {
+priv fn add_turn(mut totals: Vec<ModelUsage>, move turn: Turn) {
+    for total in mut totals {
         if total.model == turn.model {
             total.usage = total.usage.plus(turn.reply.usage)
             return
         }
     }
-    s.earlier.push(ModelUsage { model: turn.model, usage: turn.reply.usage })
+    totals.push(ModelUsage { model: turn.model, usage: turn.reply.usage })
 }
 
 pub fn SessionUsage.last(s: SessionUsage) -> Option<UsageSnapshot> {
@@ -125,9 +125,10 @@ pub fn SessionUsage.cumulative(s: SessionUsage) -> UsageSnapshot {
 /// Prices each reply at its own model's rate. `.None` before the first reply, and when one came from a
 /// model without a price, because the rest would pass for the whole.
 pub fn SessionUsage.estimate_cost_usd(s: SessionUsage) -> Option<f64> {
-    let .Some(last) = s.last else { return .None }
-    let cost = cost_of(last.model, last.reply.usage)?
-    for total in s.earlier { cost += cost_of(total.model, total.usage)? }
+    let totals = s.earlier.clone()
+    add_turn(mut totals, s.last.clone()?)
+    let cost: f64 = 0.0
+    for total in totals { cost += cost_of(total.model, total.usage)? }
     .Some(cost)
 }
 

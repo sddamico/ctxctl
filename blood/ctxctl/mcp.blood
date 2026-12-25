@@ -1,0 +1,214 @@
+/// The MCP server, which speaks JSON-RPC over stdio, one message a line. Stdout carries nothing else.
+namespace ctxctl
+
+/// How the server finds the session that a tool call reads.
+priv enum Binding {
+    /// From what the harness says about each call.
+    PerCall,
+    /// The same session for every call, for a replay.
+    Pinned { session: app.PinnedSession },
+}
+
+@derive(std.Json)
+priv struct Reply<T> { jsonrpc: str = "2.0", id: std.json.Value, result: T }
+
+@derive(std.Json)
+priv struct Failure { jsonrpc: str = "2.0", id: std.json.Value, error: RpcError }
+
+@derive(std.Json)
+priv struct RpcError { code: i64, message: str }
+
+priv const PARSE_ERROR: i64 = -32700
+priv const METHOD_NOT_FOUND: i64 = -32601
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Initialized {
+    protocol_version: str = "2025-06-18",
+    capabilities: Capabilities = Capabilities {},
+    server_info: ServerInfo = ServerInfo {},
+}
+
+@derive(Copy, std.Json)
+priv struct Capabilities { tools: Nothing = Nothing {} }
+
+@derive(std.Json)
+priv struct ServerInfo { name: str = "ctxctl", version: str = VERSION }
+
+/// Written as `{}`.
+@derive(Copy, std.Json)
+priv struct Nothing {}
+
+@derive(std.Json)
+priv struct ToolList { tools: Vec<ToolDefinition> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ToolResult { content: Vec<ToolText>, is_error: bool }
+
+@derive(std.Json)
+priv struct ToolText { r#type: str = "text", text: str }
+
+/// Answers requests until stdin ends. Nothing is indexed before the first tool call, because Claude Code
+/// waits for the server when a session starts.
+priv fn serve(
+    ctx: app.CtxApp,
+    binding: Binding,
+) needs { app.Machine, std.sys.Stdio } fails { std.sys.IoError, std.io.TooLong } {
+    let lines = std.io.StdinLineReader.new(std.io.Options.bounded(MAX_REQUEST_BYTES))
+    while lines.next_line_bytes()? is .Some(line) {
+        if answered(ctx, line, binding) is .Some(answer) { std.sys.Stdio.write_out("$answer\n")? }
+    }
+}
+
+/// Far more than a tool call takes.
+priv const MAX_REQUEST_BYTES: u64 = 64 << 20
+
+/// The answer to one message, or `.None` if it takes none.
+priv fn answered(
+    ctx: app.CtxApp,
+    message: [u8],
+    binding: Binding,
+) -> Option<str> needs { app.Machine, std.sys.Stdio } {
+    if std.json.skip_ws(message, 0) == message.len() { return .None }
+    let request = std.json.Value.parse_bytes(message) catch {
+        e => return failure(.Null, PARSE_ERROR, "parse error: ${malformed(e)}")
+    }
+    let id = request.get("id") ?? .Null
+    let method = text(request, "method") ?? ""
+    match method {
+        "initialize" => reply(id, Initialized {}),
+        "ping" => reply(id, Nothing {}),
+        "tools/list" => reply(id, ToolList { tools: definitions() }),
+        "tools/call" => {
+            reply(id, call_tool(ctx, request.get("params") ?? .Null, binding))
+        }
+        // A notification has no ID, and takes no answer.
+        _ => if request.get_view("id") is .None { .None } else { failure(id, METHOD_NOT_FOUND, "method not found: $method") },
+    }
+}
+
+priv fn reply<T: std.Json>(move id: std.json.Value, move result: T) -> Option<str> {
+    .Some(std.json.encode(Reply { id, result }))
+}
+
+priv fn failure(move id: std.json.Value, code: i64, move message: str) -> Option<str> {
+    .Some(std.json.encode(Failure { id, error: RpcError { code, message } }))
+}
+
+priv fn call_tool(
+    ctx: app.CtxApp,
+    params: std.json.Value,
+    binding: Binding,
+) -> ToolResult needs { app.Machine, std.sys.Stdio } {
+    let (answer, is_error) = try { (answer_of(ctx, params, binding)?, false) } catch { Refusal { message } => (message, true) }
+    ToolResult { content: [ToolText { text: answer }], is_error }
+}
+
+priv fn answer_of(
+    ctx: app.CtxApp,
+    params: std.json.Value,
+    binding: Binding,
+) -> str needs { app.Machine, std.sys.Stdio } fails { Refusal } {
+    let call = tool_call(text(params, "name") ?? "", params.get("arguments") ?? .Null)?
+    let session = bind(ctx, params, binding)?
+    let max_bytes = domain.tool_result_max_bytes(session.reader())
+    match move call {
+        .Inspect { request } => std.json.encode(inspect_answer(inspect(ctx, session, request)?, max_bytes)),
+        .Search { request } => std.json.encode(search_answer(search(ctx, session, request)?, max_bytes)),
+        .Read { request } => std.json.encode(read_answer(read(ctx, session, request)?, max_bytes)),
+    }
+}
+
+priv fn inspect(
+    ctx: app.CtxApp,
+    move session: app.BoundSession,
+    request: app.InspectRequest,
+) -> app.InspectResult needs { app.Machine, std.sys.Stdio } fails { Refusal } {
+    ctx.inspect(session, request) catch {
+        domain.TranscriptNotFound { session: id } => fail no_transcript(id)
+        why => fail no_archive(why)
+    }
+}
+
+priv fn search(
+    ctx: app.CtxApp,
+    move session: app.BoundSession,
+    move request: app.SearchRequest,
+) -> domain.SearchResults needs { app.Machine, std.sys.Stdio } fails { Refusal } {
+    ctx.search(session, request) catch {
+        domain.TranscriptNotFound { session: id } => fail no_transcript(id)
+        domain.SearchError.LiteralQueryTooShort => fail Refusal {
+            message: "a literal query needs at least ${domain.LITERAL_MIN_CHARS} characters; `fts` finds shorter words",
+        }
+        why => fail no_archive(why)
+    }
+}
+
+priv fn read(
+    ctx: app.CtxApp,
+    move session: app.BoundSession,
+    request: app.ReadRequest,
+) -> domain.ReadPage needs { app.Machine, std.sys.Stdio } fails { Refusal } {
+    ctx.read(session, request) catch {
+        domain.TranscriptNotFound { session: id } => fail no_transcript(id)
+        domain.ReadError.EventNotFound { seq } => fail Refusal { message: "this session has no event ${seq.number}" }
+        domain.ReadError.InvalidCursor => fail Refusal {
+            message: "this is not a cursor for this event; leave it out to read from the start",
+        }
+        domain.ReadError.StaleCursor => fail Refusal {
+            message: "ctxctl's redaction changed after it gave this cursor; leave it out to read from the start",
+        }
+        domain.Unreadable { seq, cause } => {
+            let reason = match cause {
+                .TranscriptUnavailable => "the transcript can't be opened",
+                .TranscriptChanged => "the transcript changed after it was indexed",
+            }
+            fail Refusal { message: "event ${seq.number} can't be read back: $reason" }
+        }
+        why => fail no_archive(why)
+    }
+}
+
+priv fn no_transcript(session: str) -> Refusal { Refusal { message: "transcript file not found for session `$session`" } }
+
+/// Says only what the agent can act on. The cause goes to stderr.
+priv fn no_archive(why: app.ArchiveError) -> Refusal needs { std.sys.Stdio } {
+    if why is .Busy { return Refusal { message: BUSY } }
+    std.sys.Stdio.eprintln("ctxctl: ${archive_failed(why)}")
+    Refusal { message: "$UNUSABLE; ctxctl's stderr says why, and `ctxctl doctor` checks its permissions" }
+}
+
+/// The session that a call belongs to. A call that doesn't say is refused, and never given a guess.
+priv fn bind(
+    ctx: app.CtxApp,
+    params: std.json.Value,
+    binding: Binding,
+) -> app.BoundSession needs { app.Machine, std.sys.Stdio } fails { Refusal } {
+    if binding is .Pinned { session } { return session.clone().bind() }
+    let identity: Option<app.CallIdentity> = if params.get_view("_meta") is .Some(meta) { call_identity(meta) } else { .None }
+    let .Some(caller) = identity else { fail not_bound("missing session binding metadata") }
+    ctx.bind_call(caller) catch {
+        app.UnregisteredToolCall { tool_use_id } => {
+            fail not_bound("unregistered tool_use_id `$tool_use_id` in call binding registry")
+        }
+        domain.TranscriptNotFound { session: id } => fail not_bound(no_transcript(id).message)
+        why => fail not_bound(no_archive(why).message)
+    }
+}
+
+priv fn not_bound(why: str) -> Refusal { Refusal { message: "session binding failed: $why" } }
+
+/// Each harness puts its own keys in `_meta`.
+priv fn call_identity(meta: std.json.Value) -> Option<app.CallIdentity> {
+    if meta_text(meta, "threadId") is .Some(thread_id) { return .Some(.CodexThread { thread_id }) }
+    if meta_text(meta, "antigravity.google/conversation_id") is .Some(conversation_id) {
+        return .Some(.AgyConversation { conversation_id, artifacts_dir: meta_text(meta, "antigravity.google/artifacts_dir") })
+    }
+    .Some(.ClaudeToolUse { tool_use_id: meta_text(meta, "claudecode/toolUseId")? })
+}
+
+priv fn meta_text(meta: std.json.Value, key: str) -> Option<str> {
+    let value = text(meta, key)?
+    if value.is_empty() { .None } else { .Some(value) }
+}

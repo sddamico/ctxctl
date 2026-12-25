@@ -1,0 +1,12 @@
+/// The names of the domain's enums, as the user and the model write them.
+namespace ctxctl
+
+priv fn names_of<T: std.Variants + std.Name>() -> Vec<str> { std.Variants.values<T>().map { value => value.name() } }
+
+/// `a`, `b` and `c`.
+priv fn listed(names: Vec<str>, last: str) -> str {
+    let quoted = names.map { name => "`$name`" }
+    if quoted.len() < 2 { return std.text.join(quoted, "") }
+    let end = quoted.len() - 1
+    "${std.text.join(quoted.slice(0, end), ", ")} $last ${quoted[end]}"
+}

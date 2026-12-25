@@ -67,12 +67,3 @@ pub fn SessionSource.drops_context(source: SessionSource, harness: Harness) -> b
         .Codex | .Agy => source == .Compact,
     }
 }
-
-/// Why a call or a hook can't be given a session.
-@derive(Eq, Show)
-pub enum SessionBindingError {
-    MissingMetadata,
-    UnregisteredToolCall { tool_use_id: str },
-    /// The rollout's name has no thread ID.
-    UnnamedRollout { rollout: str },
-}

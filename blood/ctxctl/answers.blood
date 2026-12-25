@@ -1,0 +1,239 @@
+/// The JSON that each tool answers with. What was said in the session gets into it only inside a
+/// `Framed`, and the names of tools and models only as `RedactedName`s.
+namespace ctxctl
+
+@derive(std.Json)
+priv struct InspectAnswer {
+    indexed_through: Option<domain.EventSeq>,
+    total_events: u64,
+    compaction_generation: u64,
+    model: Option<domain.RedactedName>,
+    last_usage: Option<domain.UsageSnapshot>,
+    context_window: Option<u64>,
+    @std.Json(omit_empty: true) compaction_limit: Option<domain.CompactionLimit>,
+    estimated_active_tokens: u64,
+    estimated_cost_usd: Option<f64>,
+    @std.Json(omit_empty: true) skipped_rows: Option<domain.SkippedRows> = .None,
+    items: Vec<EventItem> = [],
+    @std.Json(omit_empty: true) items_omitted: Option<u64> = .None,
+    artifact_trail: Option<domain.ArtifactTrail> = .None,
+    @std.Json(omit_empty: true) trail_omitted: Option<domain.TrailOmitted> = .None,
+    workspace_snapshot: Option<domain.WorkspaceSnapshot> = .None,
+}
+
+@derive(std.Json)
+priv struct EventItem {
+    event_seq: domain.EventSeq,
+    provenance: domain.Provenance,
+    tool_name: Option<domain.RedactedName>,
+    est_tokens: u64,
+    preview: Preview,
+}
+
+priv enum Preview {
+    Excerpt { text: frame.Framed },
+    SourceUnavailable,
+}
+
+/// These are our own words, so they aren't in a frame.
+priv const SOURCE_UNAVAILABLE: str = "[source unavailable]"
+
+impl std.Json for Preview {
+    fn to_json(preview: Self, mut out: [u8], mut at: u64) {
+        match preview {
+            .Excerpt { text } => text.to_json(mut out, mut at),
+            .SourceUnavailable => std.json.put_str(mut out, mut at, SOURCE_UNAVAILABLE),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Preview fails { std.json.Bad } {
+        .Excerpt { text: std.Json.from_json<frame.Framed>(bytes, mut at)? }
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Preview fails { std.json.Bad } {
+        .Excerpt { text: std.Json.from_json_at<frame.Framed>(bytes, mut at, depth)? }
+    }
+    fn absent() -> Preview fails { std.json.Bad } { .Excerpt { text: std.Json.absent<frame.Framed>()? } }
+}
+
+/// Takes at most `max_bytes`, and counts the events, trail entries and changed files it leaves out for that.
+priv fn inspect_answer(move result: app.InspectResult, max_bytes: u64) -> InspectAnswer {
+    let app.InspectResult {
+        indexed_through, total_events, compactions, estimated_active_tokens, model, last_usage, usage, detail,
+    } = move result
+    let answer = InspectAnswer {
+        indexed_through,
+        total_events,
+        compaction_generation: compactions,
+        model,
+        last_usage,
+        context_window: usage.context_window,
+        compaction_limit: usage.compaction_limit,
+        estimated_active_tokens,
+        estimated_cost_usd: usage.estimated_cost_usd,
+    }
+    match move detail {
+        .Summary { skipped } => if !skipped.is_empty() { answer.skipped_rows = .Some(skipped) },
+        .Turns { events } | .Largest { events } => answer.items = [event_item(event) for event in events],
+        .Trail { trail, omitted, workspace } => {
+            answer.artifact_trail = .Some(trail)
+            answer.trail_omitted = unless_empty(omitted)
+            answer.workspace_snapshot = workspace
+        }
+    }
+    if json_bytes(answer) > max_bytes {
+        answer.fit_items(max_bytes)
+        answer.fit_workspace(max_bytes)
+        answer.fit_trail(max_bytes)
+    }
+    answer
+}
+
+priv fn event_item(event: domain.EventSummary) -> EventItem {
+    EventItem {
+        event_seq: event.event_seq,
+        provenance: event.provenance,
+        tool_name: event.tool_name.clone(),
+        est_tokens: event.est_tokens,
+        preview: match event.preview {
+            .Text { text } => .Excerpt { text: frame.Framed.of(text) },
+            .SourceUnavailable => .SourceUnavailable,
+        },
+    }
+}
+
+priv fn InspectAnswer.fit_items(mut answer: InspectAnswer, max_bytes: u64) {
+    let items = std.mem.take(mut answer.items)
+    answer.items_omitted = unless_zero(items.len())
+    let room = max_bytes.saturating_sub(json_bytes(answer))
+    let (fitting, omitted) = first_fitting(items, room)
+    answer.items = fitting
+    answer.items_omitted = omitted
+}
+
+/// The checkout's changed files take at most half of the answer, which leaves the rest to the trail.
+/// `changed_count` says how many there are.
+priv fn InspectAnswer.fit_workspace(mut answer: InspectAnswer, max_bytes: u64) {
+    let workspace = std.mem.take(mut answer.workspace_snapshot)
+    answer.workspace_snapshot = match move workspace {
+        .Some(.Dirty { branch, head, changed_paths, changed_count }) => {
+            let count = changed_count ?? changed_paths.len()
+            let (fitting, _) = first_fitting(changed_paths, max_bytes / 2)
+            .Some(.Dirty { branch, head, changed_paths: fitting, changed_count: .Some(count) })
+        }
+        other => other,
+    }
+}
+
+/// Leaves out trail entries until the answer fits, and counts them in `trail_omitted`.
+priv fn InspectAnswer.fit_trail(mut answer: InspectAnswer, max_bytes: u64) {
+    let .Some(trail) = std.mem.take(mut answer.artifact_trail) else { return }
+    let already_omitted = answer.trail_omitted ?? domain.TrailOmitted {}
+    // Counts as long as they can get, so the final ones take no more room than this.
+    let (none, all) = trail.bounded(0, 0, 0)
+    answer.artifact_trail = .Some(none)
+    answer.trail_omitted = .Some(already_omitted.plus(all))
+
+    let left = max_bytes.saturating_sub(json_bytes(answer))
+    let (fitting, omitted) = trail.bounded_by_cost(left) { effect => json_bytes(effect) + 1 }
+    answer.artifact_trail = .Some(fitting)
+    answer.trail_omitted = unless_empty(already_omitted.plus(omitted))
+}
+
+priv fn unless_empty(omitted: domain.TrailOmitted) -> Option<domain.TrailOmitted> {
+    if omitted.is_empty() { .None } else { .Some(omitted) }
+}
+
+priv fn unless_zero(count: u64) -> Option<u64> { if count == 0 { .None } else { .Some(count) } }
+
+/// The items from the start of a list that take at most `max_bytes` as JSON, and how many are left out.
+priv fn first_fitting<T: std.Json>(move items: Vec<T>, max_bytes: u64) -> (Vec<T>, Option<u64>) {
+    let left = max_bytes
+    let fitting: u64 = 0
+    for item in items {
+        // The comma after it too.
+        let needed = json_bytes(item) + 1
+        if needed > left { break }
+        left -= needed
+        fitting += 1
+    }
+    let omitted = unless_zero(items.len() - fitting)
+    items.truncate(fitting)
+    (items, omitted)
+}
+
+priv fn json_bytes<T: std.Json>(value: T) -> u64 { std.json.encode(value).len() }
+
+@derive(std.Json)
+priv struct SearchAnswer {
+    hits: Vec<Hit>,
+    @std.Json(omit_empty: true) hits_omitted: Option<u64> = .None,
+    /// Events that match, but that the transcript no longer gives back.
+    @std.Json(omit_empty: true) unreadable_events: Option<u64>,
+}
+
+@derive(std.Json)
+priv struct Hit {
+    event_seq: domain.EventSeq,
+    provenance: domain.Provenance,
+    redacted_char_len: u64,
+    snippet: frame.Framed,
+    tool_name: Option<domain.RedactedName>,
+}
+
+/// Takes at most `max_bytes`, and counts the hits it leaves out for that. The best come first.
+priv fn search_answer(results: domain.SearchResults, max_bytes: u64) -> SearchAnswer {
+    let hits = results.hits.map { hit => Hit {
+        event_seq: hit.event_seq,
+        provenance: hit.provenance,
+        redacted_char_len: hit.redacted_char_len,
+        snippet: frame.Framed.of(hit.snippet),
+        tool_name: hit.tool_name.clone(),
+    } }
+    let answer = SearchAnswer { hits, unreadable_events: unless_zero(results.unreadable) }
+    if json_bytes(answer) > max_bytes {
+        let hits = std.mem.take(mut answer.hits)
+        answer.hits_omitted = unless_zero(hits.len())
+        let room = max_bytes.saturating_sub(json_bytes(answer))
+        let (fitting, omitted) = first_fitting(hits, room)
+        answer.hits = fitting
+        answer.hits_omitted = omitted
+    }
+    answer
+}
+
+@derive(std.Json)
+priv struct ReadAnswer {
+    event_seq: domain.EventSeq,
+    provenance: domain.Provenance,
+    tool_name: Option<domain.RedactedName>,
+    payload: Payload,
+    total_chars: u64,
+    next_cursor: Option<str>,
+}
+
+@derive(std.Json)
+@std.Json(tag: "kind", rename_all: "snake_case")
+priv enum Payload {
+    Text { text: frame.Framed },
+    Image { media_type: Option<domain.RedactedName> },
+    Truncated { preview: frame.Framed, original_bytes: Option<u64> },
+}
+
+/// Takes at most `max_bytes`: a page that is too long stops earlier, and its cursor goes on from there.
+priv fn read_answer(move page: domain.ReadPage, max_bytes: u64) -> ReadAnswer {
+    page_answer(page.cut_to_fit { page => json_bytes(page_answer(page)) <= max_bytes })
+}
+
+priv fn page_answer(page: domain.ReadPage) -> ReadAnswer {
+    ReadAnswer {
+        event_seq: page.event_seq,
+        provenance: page.provenance,
+        tool_name: page.tool_name.clone(),
+        payload: match page.payload {
+            .Text { text } => .Text { text: frame.Framed.of(text) },
+            .Image { media_type } => .Image { media_type: media_type.clone() },
+            .Truncated { preview, original_bytes } => .Truncated { preview: frame.Framed.of(preview), original_bytes },
+        },
+        total_chars: page.total_chars,
+        next_cursor: if page.next_cursor is .Some(cursor) { .Some(cursor.encode()) } else { .None },
+    }
+}

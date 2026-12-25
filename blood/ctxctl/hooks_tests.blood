@@ -1,0 +1,117 @@
+namespace ctxctl
+
+/// A prompt and a reply that reports `input_tokens`, as Claude Code records them.
+priv fn claude_transcript(prompt: str, input_tokens: u64) -> str {
+    let reply = "{\"id\":\"msg_1\",\"role\":\"assistant\",\"model\":\"claude-opus-5-6\",\"content\":[{\"type\":\"text\",\"text\":\"noted\"}],\"usage\":{\"input_tokens\":$input_tokens,\"output_tokens\":5}}"
+    "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"$prompt\"}}\n{\"type\":\"assistant\",\"message\":$reply}\n"
+}
+
+test "a Claude Code subagent sees its own session and never its parent's" {
+    provide { std.sys.Host, sqlite.Native } {
+        let t = test_app()?
+        defer close_app(move t)
+        let main = "${t.dir.path()}/s1.jsonl"
+        let input = "{\"session_id\":\"s1\",\"agent_id\":\"2\",\"tool_use_id\":\"toolu_1\",\"transcript_path\":\"$main\"}"
+        let search = "{\"query\":\"the port is\"}"
+        let meta = "{\"claudecode/toolUseId\":\"toolu_1\"}"
+
+        // Claude Code can run a subagent's first hooks before it has written the subagent's transcript.
+        write(main, claude_transcript("the port is 48213", 900_000))?
+        assert answer_claude(t.ctx, .PostToolBatch, input) == .None
+        assert answer_claude(t.ctx, .PreToolUse, input) == .None
+        assert told(t.ctx, .PerCall, "context_search", search, meta)?.is_error
+
+        write("${t.dir.path()}/s1/subagents/agent-2.jsonl", claude_transcript("the port is 5150", 7_000))?
+        assert (answer_claude(t.ctx, .PostToolBatch, input) ?? "").contains("[ctx] turn 1 (last) | 7.0k/")
+        let found = told(t.ctx, .PerCall, "context_search", search, meta)?.text
+        assert found.contains("the port is 5150") && !found.contains("48213")
+    }
+}
+
+/// A reply that uses a tool on 400 files.
+priv fn calls_of(tool: str) -> str {
+    let file = "/repo/crates/some-crate/src/module/$tool"
+    let calls = [
+        "{\"type\":\"tool_use\",\"id\":\"$tool$n\",\"name\":\"$tool\",\"input\":{\"file_path\":\"${file}_$n.rs\"}}"
+        for n in 0..400
+    ]
+    "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[${std.text.join(calls, ",")}]}}\n"
+}
+
+test "a long session's files fit in what a hook may print" {
+    provide { std.sys.Host, sqlite.Native } {
+        let t = test_app()?
+        defer close_app(move t)
+        let transcript = "${t.dir.path()}/s1.jsonl"
+        write(transcript, "${calls_of("Edit")}${calls_of("Read")}")?
+        let input = "{\"session_id\":\"s1\",\"source\":\"compact\",\"transcript_path\":\"$transcript\",\"cwd\":\"${t.dir.path()}\"}"
+        let answer = std.json.Value.parse(answer_claude(t.ctx, .SessionStart, input) ?? "null")?
+        let message = member(member(answer, "hookSpecificOutput"), "additionalContext").as_str() ?? ""
+        assert message.contains("Edit_399.rs") && message.contains("Read_399.rs")
+        // Past this, Claude Code and Codex show the agent only a preview.
+        assert message.len() < 10_000
+    }
+}
+
+priv fn agy_answer(
+    ctx: app.CtxApp,
+    artifacts: str,
+    invocation: u64,
+) -> Option<str> needs { app.Machine, std.sys.Stdio } {
+    let input = "{\"conversationId\":\"c1\",\"invocationNum\":$invocation,\"artifactDirectoryPath\":\"$artifacts\"}"
+    answer_agy(ctx, .PreInvocation, input)
+}
+
+test "agy gets the meter once at the start of a turn" {
+    provide { std.sys.Host, sqlite.Native } {
+        let t = test_app()?
+        defer close_app(move t)
+        let artifacts = "${t.dir.path()}/agy/brain/conv-meter"
+        write("$artifacts/.system_generated/logs/transcript_full.jsonl", sample("agy_sample")?)?
+        assert agy_answer(t.ctx, artifacts, 1) == .None
+        let first = agy_answer(t.ctx, artifacts, 0) ?? ""
+        assert first.starts_with("{\"injectSteps\":[{\"systemMessage\":{\"systemMessage\":\"[ctx] ")
+        assert first.ends_with("\"}}],\"terminationBehavior\":\"\"}")
+        assert agy_answer(t.ctx, artifacts, 0) == .None
+    }
+}
+
+/// What a command prints on stdout and stderr.
+priv struct Printed { out: str, err: str }
+
+/// Runs a command as a harness does, and gives its exit code.
+priv fn ran(home: str, args: Vec<str>, input: str) -> (u8, Printed) needs { app.Machine } fails { std.Malformed } {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("HOME", home)
+        std.sys.Stdio.Capture.feed_text(input)
+        let code = run(args)
+        (code, Printed { out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()? })
+    }
+}
+
+priv const COULD_NOT_READ: str = "ctxctl: could not read the hook's input: "
+
+test "a hook says on stderr what it can't use and lets the harness carry on" {
+    provide { std.sys.Host, sqlite.Native } {
+        let dir = std.r#test.TempDir.with_prefix("ctxctl")?
+        defer dir.close_quiet()
+        for (hook, input, complaint) in [
+            ("claude post-tool-batch", "", COULD_NOT_READ),
+            ("codex user-prompt-submit", "{\"session_id\": ", COULD_NOT_READ),
+            ("claude post-tool-batch", "{\"session_id\":\"s1\"}", "${COULD_NOT_READ}missing field `transcript_path`\n"),
+            ("claude pre-tool-use", "{\"session_id\":\"s1\",\"transcript_path\":\"/none/s1.jsonl\"}", "${COULD_NOT_READ}missing field `tool_use_id`\n"),
+            // Codex gives `null` for a session that it doesn't save, but it always gives the field.
+            ("codex user-prompt-submit", "{\"session_id\":\"t1\"}", "${COULD_NOT_READ}missing field `transcript_path`\n"),
+            ("codex user-prompt-submit", "{\"transcript_path\":null}", ""),
+            ("codex user-prompt-submit", "{\"transcript_path\":\"/none/rollout.jsonl\"}", "ctxctl: could not tell which session this is: "),
+            // A plugin that is newer than the binary, whose exit code 2 would block every prompt.
+            ("claude not-yet-known", "{}", "ctxctl: "),
+        ] {
+            let (code, printed) = ran(dir.path(), "hook $hook".split(" "), input)?
+            assert code == 0 && printed.out == "{}\n"
+            assert printed.err.starts_with(complaint) && printed.err.is_empty() == complaint.is_empty()
+        }
+        let (code, _) = ran(dir.path(), ["not-yet-known"], "")?
+        assert code != 0
+    }
+}

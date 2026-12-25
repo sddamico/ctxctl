@@ -1,6 +1,7 @@
 //! What a test needs to know about a harness, and the throwaway machine it runs on.
 
 use std::io::{Read, Seek};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -77,7 +78,7 @@ impl Machine {
         for dir in ["home", "work", "bin"] {
             fs::create_dir(root.path().join(dir)).unwrap();
         }
-        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_ctxctl"), root.path().join("bin/ctxctl")).unwrap();
+        std::os::unix::fs::symlink(crate::binary::ctxctl(), root.path().join("bin/ctxctl")).unwrap();
         Self { root, bin: find(bin) }
     }
 
@@ -100,6 +101,14 @@ impl Machine {
 
     pub fn write_project(&self, name: &str, content: &str) {
         write(&self.project().join(name), content);
+    }
+
+    /// Puts a shell script in the place of `ctxctl`.
+    pub fn replace_ctxctl(&self, script: &str) {
+        let path = self.root.path().join("bin/ctxctl");
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     /// The harness with none of the developer's environment, credentials or settings.

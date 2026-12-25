@@ -19,16 +19,16 @@ pub fn CtxApp.turn_started(
     app: CtxApp,
     move session: BoundSession,
 ) -> Option<domain.MeterSnapshot> needs { store.Storage } fails { ArchiveError } {
-    let BoundSession { key, transcript_path, reported_window } = move session
+    let BoundSession { key, transcript_path, cutoff, reported_window, .. } = move session
     if key.harness() == .Agy && !app.config.agy_meter { return .None }
     try {
-        let archive = up_to_date_archive(app, key, transcript_path)?
+        let archive = up_to_date_archive(app, key, transcript_path, cutoff)?
         defer archive.close()
         let recorded = archive.recorded_usage()?
         if reported_window is .Some(window) { app.archives.record_reported_window(key, window)? }
         let .Some(last) = recorded.usage.last() else { return .None }
         if !app.archives.claim_meter_turn(key, recorded.usage.turns)? { return .None }
-        let usage = context_usage(app, key, reported_window, recorded)?
+        let usage = context_usage(app, key, cutoff, reported_window, recorded)?
         .Some(domain.MeterSnapshot {
             turn: recorded.usage.turns,
             context_tokens: last.context_tokens,
@@ -65,7 +65,7 @@ pub fn CtxApp.session_started(
     source: domain.SessionSource,
     cwd: Option<str>,
 ) -> SessionStarted needs { store.Storage, std.sys.Env, std.sys.Process } {
-    let BoundSession { key, transcript_path, .. } = move session
+    let BoundSession { key, transcript_path, cutoff, .. } = move session
     let failures: Vec<StepFailure> = []
     let workspace: Option<domain.WorkspaceSnapshot> = .None
     if cwd is .Some(dir) { workspace = .Some(app.capture_workspace(key, transcript_path, dir, mut failures)) }
@@ -74,11 +74,11 @@ pub fn CtxApp.session_started(
     // What the archive already holds is worth handing back even if the rest can't be indexed.
     app.index(key, transcript_path, mut failures)
     if workspace is .None {
-        workspace = app.archives.latest_workspace_snapshot(key, .Live) catch {
+        workspace = app.archives.latest_workspace_snapshot(key, cutoff) catch {
             e => { failures.push(StepFailure { step: .CaptureWorkspace, why: sqlite_error(e) }); .None }
         }
     }
-    let trail = app.trail_so_far(key) catch {
+    let trail = app.trail_so_far(key, cutoff) catch {
         e => { failures.push(StepFailure { step: .ListFiles, why: e }); return SessionStarted { lost_context: .None, failures } }
     }
     SessionStarted { lost_context: .Some(domain.PostCompactContext { trail, workspace }), failures }
@@ -117,9 +117,10 @@ priv fn CtxApp.capture_workspace(
 priv fn CtxApp.trail_so_far(
     app: CtxApp,
     key: domain.SessionKey,
+    cutoff: domain.ReadCutoff,
 ) -> domain.ArtifactTrail needs { store.Storage } fails { ArchiveError } {
     try {
-        let .Some(archive) = app.archives.archive_at(key, .Live)? else { return domain.ArtifactTrail {} }
+        let .Some(archive) = app.archives.archive_at(key, cutoff)? else { return domain.ArtifactTrail {} }
         defer archive.close()
         archive.artifact_trail()?
     } catch {

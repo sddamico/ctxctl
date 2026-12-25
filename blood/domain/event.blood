@@ -8,7 +8,8 @@ pub struct EventSeq { pub number: u64 }
 
 /// Where an event came from.
 /// Only an explicit human origin becomes `Human`, and only `Human` is quoted as a user instruction.
-@derive(Copy, Eq, Show, std.Enum)
+@derive(Copy, Eq, Show, std.Enum, std.Json)
+@std.Json(rename_all: "snake_case")
 pub enum Provenance {
     Human,
     Assistant,

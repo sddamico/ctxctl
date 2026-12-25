@@ -66,6 +66,18 @@ pub fn RedactedName.as_str(n: RedactedName) -> view str { n.text }
 
 pub fn RedactedName.into_str(move n: RedactedName) -> str { n.text }
 
+/// A name can go into JSON as it is. A `RedactedText` can't, because it is archived text.
+impl std.Json for RedactedName {
+    fn to_json(n: Self, mut out: [u8], mut at: u64) { std.json.put_str(mut out, mut at, n.text) }
+    fn from_json(bytes: [u8], mut at: u64) -> RedactedName fails { std.json.Bad } {
+        redact_name(std.Json.from_json<str>(bytes, mut at)?)
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> RedactedName fails { std.json.Bad } {
+        redact_name(std.Json.from_json_at<str>(bytes, mut at, depth)?)
+    }
+    fn absent() -> RedactedName fails { std.json.Bad } { redact_name(std.Json.absent<str>()?) }
+}
+
 /// The first `max_chars` characters, with a `…` for the rest.
 pub fn RedactedName.shortened(move n: RedactedName, max_chars: u64) -> RedactedName {
     let end = skip_chars(n.text, 0, max_chars)

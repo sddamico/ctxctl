@@ -38,7 +38,7 @@ No fallback to `cwd`, recency, or process-level env is needed on any of the thre
 - **No rollout**: `codex exec --ephemeral` saves none, and its hooks get `transcript_path: null`. Captured on 2026-12-23 with `codex` `0.179.0`
 
 ### Antigravity `agy` (`<artifacts_dir>/.system_generated/logs/transcript_full.jsonl`)
-- **Record types**: `USER_INPUT` (`source: "USER_EXPLICIT"`), `PLANNER_RESPONSE` (`source: "MODEL"`), `GENERIC` (`source: "MODEL"`), `SYSTEM_MESSAGE` (`source: "SYSTEM"`), keyed by monotonic `step_index`
+- **Record types**: `USER_INPUT` (`source: "USER_EXPLICIT"`), `PLANNER_RESPONSE` (`source: "MODEL"`), `GENERIC` (`source: "MODEL"`), `SYSTEM_MESSAGE` (`source: "SYSTEM"`), `ERROR_MESSAGE` (`source: "SYSTEM"`, what `agy` tells the model when a reply fails, with the same text in `error`), keyed by monotonic `step_index`
 - **Truncation**: compact `transcript.jsonl` records `truncated_fields`; prefer `transcript_full.jsonl` when present
 - **Token accounting (empirically proved additive)**:
   - Observed consecutive `PLANNER_RESPONSE` rows:

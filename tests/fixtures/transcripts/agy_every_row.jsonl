@@ -50,3 +50,5 @@
 {"step_index":44,"source":"SYSTEM","type":"CHECKPOINT","truncated_fields":["content"],"content":"cut sho"}
 {"step_index":45,"source":"SYSTEM","type":"EPHEMERAL_MESSAGE","content":"unknown"}
 {"content":"no type"}
+{"step_index":43,"source":"SYSTEM","type":"ERROR_MESSAGE","status":"DONE","content":"Error: The stream was interrupted.","error":"The stream was interrupted."}
+{"step_index":44,"source":"SYSTEM","type":"ERROR_MESSAGE","status":"DONE","content":"","error":""}

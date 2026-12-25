@@ -137,7 +137,7 @@ pub fn parser_version(harness: Harness) -> u32 {
     match harness {
         Harness::Claude => 4,
         Harness::Codex => 4,
-        Harness::Agy => 3,
+        Harness::Agy => 4,
     }
 }
 
@@ -223,6 +223,11 @@ mod tests {
                 Harness::Claude,
                 json!({"type": "attachment", "attachment": {"type": "queued_command"}}),
                 "attachment.queued_command",
+            ),
+            (
+                Harness::Claude,
+                json!({"type": "attachment", "attachment": {"type": "poll_events", "kinds": ["repl-eval"], "envelopes": []}}),
+                "attachment.poll_events",
             ),
             (Harness::Codex, json!({"type": "new_row"}), "new_row"),
             (
@@ -500,6 +505,7 @@ mod tests {
                 (step("MODEL", "PLANNER_RESPONSE", "words"), Assistant),
                 (step("MODEL", "GENERIC", "words"), ToolResult),
                 (step("SYSTEM", "SYSTEM_MESSAGE", "words"), System),
+                (step("SYSTEM", "ERROR_MESSAGE", "words"), System),
                 (step("SYSTEM", "SYSTEM_MESSAGE", "[ctx] words"), HookInjected),
                 (step("SYSTEM", "CHECKPOINT", "words"), CompactSummary),
             ],

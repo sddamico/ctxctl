@@ -49,8 +49,9 @@ pub(crate) fn parse_row(row: &Map<String, Value>) -> ParseOutcome {
             };
             (ParsedEvent::new(Provenance::ToolResult, content), facts)
         }
-        "SYSTEM_MESSAGE" | "CHECKPOINT" if content.is_empty() => return ParseOutcome::Bookkeeping,
-        "SYSTEM_MESSAGE" => {
+        "SYSTEM_MESSAGE" | "ERROR_MESSAGE" | "CHECKPOINT" if content.is_empty() => return ParseOutcome::Bookkeeping,
+        // The `error` field of an `ERROR_MESSAGE` only repeats its content.
+        "SYSTEM_MESSAGE" | "ERROR_MESSAGE" => {
             let provenance = if content.trim_start().starts_with(METER_PREFIX) {
                 Provenance::HookInjected
             } else {

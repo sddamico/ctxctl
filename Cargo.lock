@@ -176,7 +176,7 @@ dependencies = [
 
 [[package]]
 name = "ctxctl"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "clap",
  "ctxctl-app",
@@ -191,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "ctxctl-app"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "ctxctl-domain",
  "ctxctl-store",
@@ -204,7 +204,7 @@ dependencies = [
 
 [[package]]
 name = "ctxctl-domain"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "proptest",
  "serde",
@@ -214,7 +214,7 @@ dependencies = [
 
 [[package]]
 name = "ctxctl-eval"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "clap",
  "ctxctl-app",
@@ -227,14 +227,14 @@ dependencies = [
 
 [[package]]
 name = "ctxctl-render"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "ctxctl-domain",
 ]
 
 [[package]]
 name = "ctxctl-store"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "ctxctl-domain",
  "ctxctl-transcript",
@@ -248,7 +248,7 @@ dependencies = [
 
 [[package]]
 name = "ctxctl-transcript"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "ctxctl-domain",
  "proptest",
@@ -788,7 +788,7 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 
 [[package]]
 name = "xtask"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "clap",
  "ctxctl-app",

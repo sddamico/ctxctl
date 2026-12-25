@@ -47,7 +47,7 @@ priv fn append_rows(s: TestSession, rows: str) needs { std.sys.Fs } fails { std.
 
 priv fn ingest(
     s: TestSession,
-) -> IngestOutcome needs { Storage } fails { TranscriptNotFound, std.sys.IoError, sqlite.Error } {
+) -> IngestOutcome needs { Storage } fails { domain.TranscriptNotFound, std.sys.IoError, sqlite.Error } {
     s.store.ingest_session(s.key, s.transcript_path)?
 }
 

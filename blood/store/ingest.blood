@@ -22,16 +22,12 @@ pub struct IngestOutcome {
     pub new_events: u64,
 }
 
-/// The session has no transcript at the path that its harness gave.
-@derive(Eq, Show)
-pub struct TranscriptNotFound { pub session: str }
-
 /// Indexes the rows that the transcript has gained since the last ingest.
 pub fn ArchiveStore.ingest_session(
     store: ArchiveStore,
     key: domain.SessionKey,
     transcript_path: str,
-) -> IngestOutcome needs { Storage } fails { TranscriptNotFound, std.sys.IoError, sqlite.Error } {
+) -> IngestOutcome needs { Storage } fails { domain.TranscriptNotFound, std.sys.IoError, sqlite.Error } {
     ingest_in_chunks(store, key, transcript_path, CHUNK_BYTES)?
 }
 
@@ -40,9 +36,9 @@ priv fn ingest_in_chunks(
     key: domain.SessionKey,
     transcript_path: str,
     chunk_bytes: u64,
-) -> IngestOutcome needs { Storage } fails { TranscriptNotFound, std.sys.IoError, sqlite.Error } {
+) -> IngestOutcome needs { Storage } fails { domain.TranscriptNotFound, std.sys.IoError, sqlite.Error } {
     let file = std.sys.Fs.open(transcript_path, .Read) catch {
-        std.sys.IoError { kind: .NotFound, .. } => fail TranscriptNotFound { session: key.canonical_id() }
+        std.sys.IoError { kind: .NotFound, .. } => fail domain.TranscriptNotFound { session: key.canonical_id() }
         e => fail e
     }
     defer std.sys.close_quiet(move file)

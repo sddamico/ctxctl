@@ -315,7 +315,8 @@ pub fn ArchiveStore.claim_meter_turn(
     conn.changed_rows()? > 0
 }
 
-priv fn unix_now() -> u64 needs { std.sys.Clock } { std.num.max(std.sys.Clock.wall().ns / 1_000_000_000, 0).to_u64() }
+/// The time in seconds, as the registry keeps it.
+pub fn unix_now() -> u64 needs { std.sys.Clock } { std.num.max(std.sys.Clock.wall().ns / 1_000_000_000, 0).to_u64() }
 
 /// The value that a column holds as JSON.
 priv fn json_in<T: std.Json>(row: sqlite.Statement, column: i32) -> T needs { sqlite.Native } fails { sqlite.Error } {

@@ -54,7 +54,8 @@ impl SessionArchive {
                 None => return Ok(results),
             },
             SearchMode::Literal => {
-                let escaped = format!("\"{}\"", query.query.replace('"', "\"\""));
+                // FTS5 leaves a NUL out of the trigram index, and takes one in a query for its end.
+                let escaped = format!("\"{}\"", query.query.replace('\0', "").replace('"', "\"\""));
                 ("events_trigram", "seq DESC", escaped)
             }
         };
@@ -576,6 +577,21 @@ mod tests {
             live(&store, &key).search(&query("ci", SearchMode::Literal), PolicyLimits::default()),
             Err(StoreError::Search(SearchError::LiteralQueryTooShort { min_chars: 3 }))
         ));
+    }
+
+    #[test]
+    fn a_literal_text_may_hold_a_quote_or_a_nul() {
+        let tmp = TempDir::new().unwrap();
+        let rows = [prompt_row("say \"hi\" twice"), prompt_row("PATH=/bin\0HOME=/root")];
+        let (store, key) = ingested(&tmp, "session", &rows.concat());
+        for (text, found) in [("\"hi\"", vec![1]), ("bin\0HOME", vec![2]), ("binHOME", vec![])] {
+            let hits = search(&store, &key, &query(text, SearchMode::Literal));
+            assert_eq!(
+                hits.iter().map(|hit| hit.event_seq.0).collect::<Vec<_>>(),
+                found,
+                "{text:?}"
+            );
+        }
     }
 
     #[test]

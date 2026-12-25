@@ -1,7 +1,7 @@
 namespace store
 
 /// A session with a row in each table.
-priv fn fill(s: TestSession) needs { Storage } fails { TranscriptNotFound, std.sys.IoError, sqlite.Error } {
+priv fn fill(s: TestSession) needs { Storage } fails { domain.TranscriptNotFound, std.sys.IoError, sqlite.Error } {
     ingest(s)?
     s.store.record_call_binding("toolu_1", s.key, "a.jsonl", .None)?
     s.store.record_workspace_snapshot(s.key, "a.jsonl", on_branch("secret-plan"))?

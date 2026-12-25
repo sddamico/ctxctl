@@ -50,6 +50,10 @@ pub enum ReadError {
     StaleCursor,
 }
 
+/// The session has no transcript at the path that its harness gave.
+@derive(Eq, Show)
+pub struct TranscriptNotFound { pub session: str }
+
 /// A transcript no longer gives an event that was indexed from it.
 @derive(Copy, Eq, Show)
 pub struct Unreadable { pub seq: EventSeq, pub cause: UnreadableCause }

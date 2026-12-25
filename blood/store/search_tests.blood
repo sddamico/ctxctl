@@ -21,6 +21,18 @@ test "a search finds words in any order and a literal text as it is" {
     }
 }
 
+test "a literal text may hold a quote or a NUL" {
+    provide { std.sys.Host, sqlite.Native } {
+        let s = test_session("${prompt_row("say \"hi\" twice")}${prompt_row("PATH=/bin\0HOME=/root")}")?
+        defer close_session(move s)
+        ingest(s)?
+        assert found(search_at(s, literal("\"hi\""), .Live)?) == "1"
+        assert found(search_at(s, literal("bin\0HOME"), .Live)?) == "2"
+        assert found(search_at(s, literal("binHOME"), .Live)?) == ""
+        assert found(search_at(s, words("bin\0HOME"), .Live)?) == "2"
+    }
+}
+
 /// The events of the hits, in the order of their numbers.
 priv fn found(results: domain.SearchResults) -> str {
     let numbers = [hit.event_seq.number for hit in results.hits]
@@ -63,6 +75,7 @@ test "a snippet is centered on the match and marks where it is cut" {
     let radius = domain.SNIPPET_RADIUS_CHARS
     assert cut("${before}Needle$after", "needle") == "…${"é".repeat(radius)}Needle${"ü".repeat(radius)}…"
     assert cut("${before}Needle$after", "a needle") == "…${"é".repeat(radius)}Needle${"ü".repeat(radius + 2)}…"
+    assert cut("${before}Needle$after", "a\u{2003}needle") == "…${"é".repeat(radius)}Needle${"ü".repeat(radius + 2)}…"
     let query = "x".repeat(3 * radius)
     assert cut("$before$query$after", query) == "…${"é".repeat(radius)}${"x".repeat(2 * radius)}…"
 }

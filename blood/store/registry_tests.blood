@@ -182,7 +182,7 @@ test "only an ingest that worked changes which transcript an archive reads" {
         defer close_session(move s)
         ingest(s)?
         let elsewhere = s.dir.join("elsewhere.jsonl")?
-        assert (try { s.store.ingest_session(s.key, elsewhere)?; false } catch { TranscriptNotFound { .. } => true, _ => ? })
+        assert (try { s.store.ingest_session(s.key, elsewhere)?; false } catch { domain.TranscriptNotFound { .. } => true, _ => ? })
         s.store.record_call_binding("toolu_1", s.key, elsewhere, .None)?
         s.store.record_workspace_snapshot(s.key, elsewhere, on_branch("main"))?
         assert search_at(s, words("hello"), .Live)?.hits.len() == 1

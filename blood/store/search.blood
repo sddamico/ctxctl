@@ -78,28 +78,27 @@ priv fn Candidate.read(row: sqlite.Statement) -> Candidate needs { sqlite.Native
     }
 }
 
-/// A phrase in FTS5's query syntax.
-priv fn quoted(text: str) -> str { "\"${text.replace("\"", "\"\"")}\"" }
+/// A phrase in FTS5's query syntax. FTS5 leaves a NUL out of the trigram index, and takes one in a query for its end.
+priv fn quoted(text: str) -> str { "\"${text.replace("\0", "").replace("\"", "\"\"")}\"" }
 
 /// The query's words, all of which an event must have. It is empty if there are none.
 priv fn words_of(query: str) -> str {
-    let words = ""
-    let start: u64 = 0
-    while start < query.len() {
-        let end = start
-        while end < query.len() {
-            let decoded = std.text.decode_char(query, end)
-            if !std.text.is_alphanumeric(decoded.c) && query.byte(end) != '_' { break }
-            end += decoded.len
+    let words = words_in(query) { c => std.text.is_alphanumeric(c) || c == '_' }
+    std.text.join([quoted(word) for word in words], " ")
+}
+
+/// The longest runs of characters that belong in a word.
+priv fn words_in(text: str, is_in_word: std.text.Char -> bool) -> Vec<str> {
+    let words: Vec<str> = []
+    let word = ""
+    for c in text.chars() {
+        if is_in_word(c) {
+            word.push_char(c)
+        } else if !word.is_empty() {
+            words.push(std.mem.take(mut word))
         }
-        if end == start {
-            start += std.text.decode_char(query, start).len
-            continue
-        }
-        if !words.is_empty() { words.push(" ") }
-        words.push(quoted(query[start..end]))
-        start = end
     }
+    if !word.is_empty() { words.push(word) }
     words
 }
 
@@ -113,7 +112,8 @@ priv fn snippet(text: domain.RedactedText, lowered: str, query: str) -> domain.R
 }
 
 priv fn first_word_in(lowered: str, query: str) -> Option<u64> {
-    for word in std.text.split_whitespace(query) {
+    let words = words_in(query) { c => !std.text.is_whitespace(c) }
+    for word in words {
         if (try lowered.find(std.text.ascii_lower_str(word))) is .Ok(at) { return .Some(at) }
     }
     .None

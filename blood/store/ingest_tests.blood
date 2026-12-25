@@ -19,7 +19,7 @@ test "an ingest says why it started again and whether the last row is whole" {
         assert ingest(s)?.rebuilt == .Some(.TranscriptReplaced)
         std.sys.Fs.remove(s.transcript_path)?
         let is_missing = try { ingest(s)?; false } catch {
-            TranscriptNotFound { session } => session == "claude:session"
+            domain.TranscriptNotFound { session } => session == "claude:session"
             _ => ?
         }
         assert is_missing
@@ -162,7 +162,7 @@ priv fn ingest_often(
     store: ArchiveStore,
     key: domain.SessionKey,
     transcript_path: str,
-) needs { Storage } fails { TranscriptNotFound, std.sys.IoError, sqlite.Error } {
+) needs { Storage } fails { domain.TranscriptNotFound, std.sys.IoError, sqlite.Error } {
     loop {
         let outcome = store.ingest_session(key, transcript_path)?
         assert outcome.rebuilt == .None

@@ -1,0 +1,27 @@
+namespace domain
+
+@derive(std.Json)
+priv struct GoldenText { input: str, output: str }
+
+@derive(std.Json)
+priv struct GoldenTexts { cases: Vec<GoldenText> }
+
+test "a text is redacted as the Rust build does" {
+    provide { std.sys.Host } {
+        let golden = std.json.decode<GoldenTexts>(std.sys.Fs.read_text("../tests/golden/redactor.json")?)?
+        assert golden.cases.len() > 0
+        for text in golden.cases {
+            assert redact(text.input).as_str() == text.output
+        }
+    }
+}
+
+test "a slice counts characters, not bytes" {
+    let text = redact("héllo 🚀 world")
+    let (first, next) = text.slice_chars(0, 7)
+    assert first.as_str() == "héllo 🚀"
+    assert next == .Some(7)
+    let (second, end) = text.slice_chars(7, 20)
+    assert second.as_str() == " world"
+    assert end == .None
+}

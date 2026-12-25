@@ -1,0 +1,5 @@
+/// What the domain and the parsers ask of a character.
+namespace domain
+
+/// Whether `c` is in Unicode's category of control characters.
+pub fn is_control(c: u32) -> bool { c < 0x20 || (c >= 0x7f && c < 0xa0) }

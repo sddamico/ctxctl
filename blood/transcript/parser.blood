@@ -1,0 +1,106 @@
+/// Turns the rows of a harness's transcript into what an archive keeps of them.
+namespace transcript
+
+/// Version of what a `Parser` extracts per harness. Raise a harness's version when its parser
+/// changes, so archives indexed by the old one are rebuilt.
+pub fn parser_version(harness: domain.Harness) -> u32 {
+    match harness {
+        .Claude => 4,
+        .Codex => 4,
+        .Agy => 4,
+    }
+}
+
+/// What the parser made of one row.
+pub enum ParseOutcome {
+    /// It holds something to archive.
+    Event { event: ParsedEvent, facts: Facts },
+    /// It only says something about the session or its tool calls.
+    Facts { facts: Facts },
+    /// It is empty, or of a type that the parser leaves out on purpose.
+    Bookkeeping,
+    /// The parser doesn't know this type of row or how it is built, so what it holds is lost. `kind` is
+    /// the transcript's text and can hold anything: redact it like the name of a tool. It is empty when
+    /// the row has no type.
+    Unrecognized { kind: str },
+    /// It isn't a JSON object.
+    Invalid,
+}
+
+/// An event without content isn't archived, and leaves only its facts.
+priv fn outcome(move event: ParsedEvent, move facts: Facts) -> ParseOutcome {
+    let is_empty = event.payload is .Text && event.text.is_empty() && event.tool_effects.is_empty() && !event.is_compaction_boundary
+    if !is_empty { return .Event { event, facts } }
+    if facts.is_empty() { .Bookkeeping } else { .Facts { facts } }
+}
+
+/// `types` go from the row's own type down to the innermost one that says what the row is.
+priv fn unrecognized(types: [str]) -> ParseOutcome {
+    let kind: str = ""
+    for name in types {
+        if !kind.is_empty() && !name.is_empty() { kind.push(".") }
+        kind.push(name)
+    }
+    .Unrecognized { kind }
+}
+
+/// What a session did, before its text is redacted.
+pub struct ParsedEvent {
+    pub provenance: domain.Provenance,
+    pub payload: EventPayload = .Text,
+    pub text: str,
+    pub tool_name: Option<str> = .None,
+    pub tool_effects: Vec<ParsedEffect> = [],
+    pub is_compaction_boundary: bool = false,
+}
+
+/// An effect, with the ID of the call that will settle it.
+pub struct ParsedEffect { pub call_id: Option<str>, pub effect: domain.ToolEffect }
+
+pub enum EventPayload {
+    Text,
+    Image { media_type: Option<str> },
+    /// The harness cut the text short.
+    Truncated { original_bytes: Option<u64> },
+}
+
+/// What a row says about the session and its tool calls, whether or not it holds an event too.
+pub struct Facts {
+    pub model: Option<str> = .None,
+    pub usage: Option<domain.ReplyUsage> = .None,
+    pub context_window: Option<u64> = .None,
+    pub confirmations: Vec<ToolConfirmation> = [],
+}
+
+priv fn Facts.is_empty(f: Facts) -> bool {
+    f.model is .None && f.usage is .None && f.context_window is .None && f.confirmations.is_empty()
+}
+
+pub struct ToolConfirmation { pub call_id: str, pub outcome: ToolOutcome }
+
+@derive(Copy, Eq)
+pub enum ToolOutcome {
+    Succeeded,
+    Failed,
+    /// The call hasn't ended, or its row doesn't say how it did.
+    Unknown,
+}
+
+/// Reads one row after another, and reuses the memory that it reads them into.
+pub struct Parser { priv harness: domain.Harness, priv row: std.json.Doc }
+
+pub fn Parser.new(harness: domain.Harness) -> Parser { Parser { harness, row: std.json.Doc.new() } }
+
+/// Deeper rows are invalid, as they were to the Rust build.
+priv const MAX_JSON_DEPTH: u64 = 127
+
+pub fn Parser.read(mut p: Parser, line: str) -> ParseOutcome {
+    let text = line.trim_view()
+    if text.is_empty() { return .Bookkeeping }
+    let parsed = try p.row.parse_into_with(text, max_depth: MAX_JSON_DEPTH, surrogates: .Reject)
+    if parsed is .Err(_) || !p.row.root().is_object() { return .Invalid }
+    match p.harness {
+        .Claude => parse_claude_row(p.row.root()),
+        .Codex | .Agy => .Invalid,
+    }
+}

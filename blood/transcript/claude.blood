@@ -1,0 +1,330 @@
+/// Reads the transcripts of Claude Code.
+namespace transcript
+
+/// Model name on the rows Claude Code writes for tools that ran inside its `REPL`. No model replied,
+/// and their usage is all zeros.
+priv const SYNTHETIC_MODEL: str = "<synthetic>"
+
+/// Types of row that are left out. One that is in neither of these lists is `Unrecognized`.
+priv const BOOKKEEPING: [str; 29] = [
+    "agent-name",
+    "ai-title",
+    "api-request",
+    "api-request-blob",
+    "api-request-route",
+    "api-request-shape",
+    "atis-latch",
+    "bridge-session",
+    "call-started",
+    "continued-in",
+    "cost-state",
+    "custom-title",
+    "data-flow-incomplete",
+    "data-flow-records",
+    "declined-call",
+    "derived-from",
+    "file-history-delta",
+    "file-history-snapshot",
+    "fork-context-ref",
+    "last-prompt",
+    "mode",
+    "permission-mode",
+    "pr-link",
+    "progress",
+    "queue-operation",
+    "relocated",
+    "repl-mode",
+    "session-owner",
+    "tools-used",
+]
+
+priv const BOOKKEEPING_ATTACHMENTS: [str; 48] = [
+    "agent_listing_delta",
+    "auto_mode",
+    "auto_mode_exit",
+    "command_permissions",
+    "compact_file_reference",
+    "credential_org",
+    "critical_system_reminder",
+    "date",
+    "date_change",
+    "deferred_tools_delta",
+    "deferred_tools_record",
+    "diagnostics",
+    "edited_text_file",
+    "environment",
+    "file",
+    "hook_additional_context",
+    "hook_cancelled",
+    "hook_non_blocking_error",
+    "hook_success",
+    "hook_system_message",
+    "inlined_image_paths",
+    "instructions",
+    "invoked_skills",
+    "mcp_instructions_delta",
+    "model",
+    "nested_memory",
+    "output_style",
+    "output_style_instructions",
+    "peer_mention",
+    "plan_file_reference",
+    "plan_mode",
+    "plan_mode_exit",
+    "plan_mode_reentry",
+    "prompt_snapshot",
+    "read_truncation_notice",
+    "remote_session_change",
+    "repl_mcp_needs_auth",
+    "repl_mcp_servers",
+    "session_context",
+    "session_cron_carry",
+    "silent_turn_reminder",
+    "skill_listing",
+    "skill_mention",
+    "task_reminder",
+    "task_status",
+    "team_context",
+    "thinking_drop",
+    "total_tokens_reminder",
+]
+
+priv fn is_listed(names: [str], name: str) -> bool {
+    for listed in names {
+        if listed == name { return true }
+    }
+    false
+}
+
+priv fn parse_claude_row(row: std.json.DocNode) -> ParseOutcome {
+    let kind = type_of(row)
+    let parsed: Option<ParseOutcome> = match kind {
+        "system" => .Some(parse_system(row)),
+        "user" => parse_message(row, row.get("message").and_then { move message => message.get("content") }),
+        "attachment" => .Some(parse_attachment(row)),
+        "assistant" => parse_assistant(row),
+        _ => if is_listed(BOOKKEEPING, kind) { .Some(.Bookkeeping) } else { .None },
+    }
+    parsed ?? unrecognized([kind])
+}
+
+priv fn parse_system(row: std.json.DocNode) -> ParseOutcome {
+    let text = str_at(row, "content") ?? ""
+    let is_compaction_boundary = match str_at(row, "subtype") {
+        .Some("compact_boundary" | "microcompact_boundary") => true,
+        .Some(_) | .None => false,
+    }
+    let provenance: domain.Provenance = if is_compaction_boundary { .CompactSummary }
+        else if text.starts_with(domain.METER_PREFIX) { .HookInjected }
+        else { .System }
+    outcome(ParsedEvent { provenance, text, is_compaction_boundary }, Facts {})
+}
+
+/// A prompt sent while the model works is recorded only as a `queued_command` attachment. One that
+/// waits for the turn to end gets a `user` row and no attachment, so neither is archived twice.
+priv fn parse_attachment(row: std.json.DocNode) -> ParseOutcome {
+    let .Some(attachment) = row.get("attachment") else { return unrecognized(["attachment"]) }
+    let kind = type_of(attachment)
+    let parsed: Option<ParseOutcome> = match kind {
+        "queued_command" => parse_message(attachment, attachment.get("prompt")),
+        "poll_events" => parse_poll_events(attachment),
+        _ => if is_listed(BOOKKEEPING_ATTACHMENTS, kind) { .Some(.Bookkeeping) } else { .None },
+    }
+    parsed ?? unrecognized(["attachment", kind])
+}
+
+/// What the `REPL`'s scripts printed and returned, when Claude Code hands it over beside the conversation.
+/// The model can also fetch it with `Poll`. That is a tool result like any other, and its row here is empty.
+priv fn parse_poll_events(attachment: std.json.DocNode) -> Option<ParseOutcome> {
+    let kinds = attachment.get("kinds")?
+    let envelopes = attachment.get("envelopes")?
+    if !kinds.is_array() || !envelopes.is_array() || kinds.len() != envelopes.len() { return .None }
+    let results = Lines {}
+    for i in 0..kinds.len() {
+        let kind = kinds.at(i)?.as_str()?
+        match kind {
+            "repl-eval" => results.push(envelopes.at(i)?.as_str()?),
+            // How long a script has been running.
+            "repl-status" => {}
+            _ => return .Some(unrecognized(["attachment", "poll_events", kind])),
+        }
+    }
+    .Some(outcome(ParsedEvent { provenance: .ToolResult, text: results.text, tool_name: .Some("REPL") }, Facts {}))
+}
+
+/// Texts put together with a line break between them.
+priv struct Lines { text: str = "", is_empty: bool = true }
+
+priv fn Lines.push(mut lines: Lines, text: str) {
+    if !lines.is_empty { lines.text.push("\n") }
+    lines.is_empty = false
+    lines.text.push(text)
+}
+
+/// What the blocks of a message hold.
+priv struct Message {
+    said: Lines = Lines {},
+    image: Option<EventPayload> = .None,
+    confirmations: Vec<ToolConfirmation> = [],
+    is_tool_result: bool = false,
+    tool_name: Option<str> = .None,
+}
+
+/// `.None` when there is no content that a message can have.
+priv fn Message.read(content: std.json.DocNode) -> Option<Message> {
+    let message = Message {}
+    if content.as_str() is .Some(text) {
+        message.said.push(text)
+        return .Some(message)
+    }
+    if !content.is_array() { return .None }
+    let blocks = content.elems()
+    while blocks.next(content) is .Some(block) {
+        match type_of(block) {
+            "text" => { if str_at(block, "text") is .Some(text) { message.said.push(text) } }
+            "tool_result" => message.add_tool_result(block),
+            "image" => { message.image = .Some(image_of(block)) }
+            _ => {}
+        }
+    }
+    .Some(message)
+}
+
+priv fn Message.add_tool_result(mut m: Message, block: std.json.DocNode) {
+    m.is_tool_result = true
+    if str_at(block, "tool_use_id") is .Some(call_id) {
+        let is_error = block.get("is_error").and_then { move flag => flag.as_bool() } ?? false
+        m.confirmations.push(ToolConfirmation { call_id, outcome: if is_error { .Failed } else { .Succeeded } })
+    }
+    if m.tool_name is .None { m.tool_name = str_at(block, "name") }
+    let .Some(content) = block.get("content") else { return }
+    if content.as_str() is .Some(text) { m.said.push(text) }
+    let parts = content.elems()
+    while parts.next(content) is .Some(part) {
+        if str_at(part, "text") is .Some(text) {
+            m.said.push(text)
+        } else if type_of(part) == "image" {
+            m.image = .Some(image_of(part))
+        }
+    }
+}
+
+priv fn image_of(block: std.json.DocNode) -> EventPayload {
+    .Image { media_type: block.get("source").and_then { move source => str_at(source, "media_type") } }
+}
+
+/// Parses `content` under the sender that `envelope`, the object holding it, names. `.None` when there is
+/// no content that a message can have.
+priv fn parse_message(envelope: std.json.DocNode, content: Option<std.json.DocNode>) -> Option<ParseOutcome> {
+    let Message { said, image, confirmations, is_tool_result, tool_name } = Message.read(content?)?
+    let provenance = if is_tool_result && !is_compact_summary(envelope) { domain.Provenance.ToolResult } else { sender_of(envelope, said.text) }
+    let payload: EventPayload = if said.text.is_empty() { image ?? .Text } else { .Text }
+    // Claude Code leaves the result of a `Write` or `Edit` empty when it succeeds. It still confirms the call.
+    .Some(outcome(ParsedEvent { provenance, payload, text: said.text, tool_name }, Facts { confirmations }))
+}
+
+priv fn is_compact_summary(envelope: std.json.DocNode) -> bool {
+    envelope.get("isCompactSummary").and_then { move flag => flag.as_bool() } ?? false
+}
+
+/// Who sent a message that isn't the result of a tool.
+priv fn sender_of(envelope: std.json.DocNode, text: str) -> domain.Provenance {
+    if is_compact_summary(envelope) { return .CompactSummary }
+    let start = trim_start(text)
+    if start.starts_with(domain.METER_PREFIX) { return .HookInjected }
+    if start.starts_with("<system-reminder>") { return .Reminder }
+    let origin = envelope.get("origin").and_then { move origin => str_at(origin, "kind") }
+    match origin {
+        .Some("human") => .Human,
+        .Some("peer" | "coordinator") => .Peer,
+        .Some("task-notification") => .Reminder,
+        .Some(_) => .Unattributed,
+        // `claude -p` gives its prompt no origin. Hook feedback and the host's own messages never
+        // carry these sources, though a task notification can, beside its origin.
+        .None => match str_at(envelope, "promptSource") {
+            .Some("sdk" | "typed") => .Human,
+            .Some(_) | .None => .Unattributed,
+        },
+    }
+}
+
+priv fn trim_start(text: str) -> view str {
+    let at: u64 = 0
+    while at < text.len() {
+        let c = text.decode_char(at)
+        if !std.text.is_whitespace(c.c) { break }
+        at += c.len
+    }
+    text[at..]
+}
+
+/// `.None` for a row without a message.
+priv fn parse_assistant(row: std.json.DocNode) -> Option<ParseOutcome> {
+    let message = row.get("message")?
+    if !message.is_object() { return .None }
+    let model = str_at(message, "model").filter { model => model != SYNTHETIC_MODEL }
+    let usage: Option<domain.ReplyUsage> = if model is .Some(_) { reply_usage(row, message) } else { .None }
+    let cwd = str_at(row, "cwd")
+
+    let said = Lines {}
+    let tool_effects: Vec<ParsedEffect> = []
+    let tool_name: Option<str> = .None
+    if message.get("content") is .Some(content) {
+        if content.as_str() is .Some(text) { said.push(text) }
+        let blocks = content.elems()
+        while blocks.next(content) is .Some(block) {
+            match type_of(block) {
+                "text" => { if str_at(block, "text") is .Some(text) { said.push(text) } }
+                "tool_use" => {
+                    let name = str_at(block, "name") ?? ""
+                    if tool_name is .None && !name.is_empty() { tool_name = .Some(name.clone()) }
+                    let .Some(input) = block.get("input") else { continue }
+                    for effect in move claude_tool_effects(name, input, cwd) {
+                        tool_effects.push(ParsedEffect { call_id: str_at(block, "id"), effect })
+                    }
+                    let json = std.bytes.Bytes.new()
+                    push_sorted(mut json, input)
+                    said.push("[tool_use:$name] ${json.to_str() ?? ""}")
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if said.text.is_empty() && usage is .None && tool_effects.is_empty() { return .Some(.Bookkeeping) }
+    .Some(outcome(ParsedEvent { provenance: .Assistant, text: said.text, tool_name, tool_effects }, Facts { model, usage }))
+}
+
+/// Each content block gets its own row, and every one repeats the message's ID and usage.
+priv fn reply_usage(row: std.json.DocNode, message: std.json.DocNode) -> Option<domain.ReplyUsage> {
+    let usage = message.get("usage")?
+    if !usage.is_object() { return .None }
+    let id = if message.get("id") is .Some(id) { id } else { row.get("uuid")? }
+    .Some(domain.ReplyUsage {
+        reply_id: id.as_str()?,
+        usage: domain.UsageSnapshot.from_claude(
+            tokens_at(usage, "input_tokens"),
+            tokens_at(usage, "cache_creation_input_tokens"),
+            tokens_at(usage, "cache_read_input_tokens"),
+            tokens_at(usage, "output_tokens"),
+        ),
+    })
+}
+
+priv fn tokens_at(usage: std.json.DocNode, field: str) -> u64 {
+    usage.get(field).and_then { move tokens => tokens.as_u64() } ?? 0
+}
+
+priv fn claude_tool_effects(name: str, input: std.json.DocNode, cwd: Option<str>) -> Vec<domain.ToolEffect> {
+    if name == "Bash" {
+        return if str_at(input, "command") is .Some(command) { command_effects(command, cwd) } else { [] }
+    }
+    let path = str_at(input, "file_path") ?? str_at(input, "path") ?? ""
+    if path.is_empty() { return [] }
+    match name {
+        "Read" => [.Read { path, status: .Attempted }],
+        "Edit" | "MultiEdit" | "NotebookEdit" => [.Edit { path, status: .Attempted }],
+        "Write" => [.Create { path, status: .Attempted }],
+        _ => [],
+    }
+}

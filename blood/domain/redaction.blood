@@ -1,0 +1,541 @@
+/// Hides secrets in a transcript's text. Nothing else in ctxctl may show, index or store that text before this has read it.
+namespace domain
+
+/// Raise it whenever a rule here changes, so that archives and cursors made with the old rules are replaced.
+pub const REDACTOR_VERSION: u32 = 7
+
+/// Stands in for a secret.
+pub const REDACTED_MARKER: str = "[REDACTED]"
+
+/// Text without its secrets. Every index, preview, read and quote is made from this.
+@derive(Eq)
+pub struct RedactedText { priv text: str }
+
+/// The name of a tool, a model or a media type, without its secrets. The model gets it without a frame.
+@derive(Eq)
+pub struct RedactedName { priv text: str }
+
+pub fn redact(raw: str) -> RedactedText {
+    let text = redact_pem_blocks(raw.clone())
+    // Before the assignment pass, which can hide the header's name in `password= Authorization: Basic ...`.
+    text = redact_basic_credentials(move text)
+    // Before the assignment pass, which can take a password with a `=` in it apart.
+    text = redact_url_passwords(move text)
+    // Before the token passes, which can hide the name of the next secret.
+    text = redact_secret_assignments(move text)
+    text = redact_prefixed_tokens(move text)
+    text = redact_bearer_headers(move text)
+    RedactedText { text }
+}
+
+pub fn redact_name(raw: str) -> RedactedName {
+    let RedactedText { text } = redact(raw)
+    RedactedName { text }
+}
+
+pub fn RedactedText.as_str(t: RedactedText) -> view str { t.text }
+
+pub fn RedactedText.into_str(move t: RedactedText) -> str { t.text }
+
+pub fn RedactedText.char_len(t: RedactedText) -> u64 { t.text.char_count() }
+
+/// Up to `max_chars` characters from `char_offset` on, and the offset after them if the text goes on there.
+pub fn RedactedText.slice_chars(t: RedactedText, char_offset: u64, max_chars: u64) -> (RedactedText, Option<u64>) {
+    let from = skip_chars(t.text, 0, char_offset)
+    let to = skip_chars(t.text, from, max_chars)
+    let next: Option<u64> = if to < t.text.len() { .Some(char_offset + max_chars) } else { .None }
+    (RedactedText { text: t.text[from..to].clone() }, next)
+}
+
+/// The characters from `start` up to `end`, with a `…` where the text goes on.
+pub fn RedactedText.excerpt(t: RedactedText, start: u64, end: u64) -> RedactedText {
+    let (slice, next) = t.slice_chars(start, end.saturating_sub(start))
+    let before = if start > 0 { "…" } else { "" }
+    let after = if next is .Some(_) { "…" } else { "" }
+    RedactedText { text: "$before${slice.text}$after" }
+}
+
+pub fn RedactedText.on_one_line(t: RedactedText) -> RedactedText {
+    RedactedText { text: t.text.replace("\n", " ") }
+}
+
+pub fn RedactedName.as_str(n: RedactedName) -> view str { n.text }
+
+/// The first `max_chars` characters, with a `…` for the rest.
+pub fn RedactedName.shortened(move n: RedactedName, max_chars: u64) -> RedactedName {
+    let end = skip_chars(n.text, 0, max_chars)
+    if end == n.text.len() { return n }
+    let start: view str = n.text[..end]
+    RedactedName { text: "$start…" }
+}
+
+/// Where `text` is `count` characters after byte `from`, or its end.
+priv fn skip_chars(text: str, from: u64, count: u64) -> u64 {
+    let at = from
+    let left = count
+    while left > 0 && at < text.len() {
+        at += 1
+        while at < text.len() && !text.is_char_boundary(at) { at += 1 }
+        left -= 1
+    }
+    at
+}
+
+priv fn find(text: str, needle: str, from: u64) -> Option<u64> {
+    text.find_sub_in(from, text.len(), needle)
+}
+
+priv fn find_ignoring_case(text: str, needle: str, from: u64) -> Option<u64> {
+    (try text.find_fold_from(needle, from)).ok()
+}
+
+/// What comes before `suffix`, whatever its case, as a length.
+priv fn before_suffix(text: str, suffix: str) -> Option<u64> {
+    if text.len() < suffix.len() { return .None }
+    let at = text.len() - suffix.len()
+    if text.is_char_boundary(at) && text[at..].eq_ignore_ascii_case(suffix) { .Some(at) } else { .None }
+}
+
+priv fn is_blank(b: u8) -> bool { b == ' ' || b == '\t' }
+
+priv fn is_token_byte(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == '_' || b == '-' || b == '.' || b == '+' || b == '/' || b == '='
+}
+
+priv const PEM_BEGIN: str = "-----BEGIN "
+
+priv fn redact_pem_blocks(move input: str) -> str {
+    let found = find(input, PEM_BEGIN, 0)
+    if found is .None { return input }
+    let out = std.text.with_capacity(input.len())
+    let rest: u64 = 0
+    while found is .Some(at) {
+        out.push(input[rest..at])
+        let block = at + PEM_BEGIN.len()
+        rest = if after_private_key(input[block..]) is .Some(length) {
+            out.push(REDACTED_MARKER)
+            block + length
+        } else {
+            out.push(PEM_BEGIN)
+            block
+        }
+        found = find(input, PEM_BEGIN, rest)
+    }
+    out.push(input[rest..])
+    out
+}
+
+priv const PEM_END: str = "-----END "
+priv const DASHES: str = "-----"
+
+/// Where a private key ends in the text after its `BEGIN`. `.None` if no private key starts there.
+priv fn after_private_key(block: str) -> Option<u64> {
+    let label_end = find(block, DASHES, 0)?
+    let label: view str = block[..label_end]
+    if !label.contains("PRIVATE KEY") && !label.contains("OPENSSH PRIVATE") { return .None }
+    if find(block, PEM_END, 0) is .Some(footer) {
+        if find(block, DASHES, footer + PEM_END.len()) is .Some(close) { return .Some(close + DASHES.len()) }
+    }
+    let body = label_end + DASHES.len()
+    .Some(body + cut_off_key_body(block[body..])?)
+}
+
+/// Where the key lines end after a header whose END line is missing. `.None` if no key follows it.
+priv fn cut_off_key_body(body: str) -> Option<u64> {
+    let after_key: Option<u64> = .None
+    let rest: u64 = 0
+    loop {
+        let start = body.skip_bytes(rest, { b => !is_base64_byte(b) })
+        let end = body.skip_bytes(start, { b => is_base64_byte(b) })
+        if end - start >= 16 {
+            after_key = .Some(end)
+        } else if end == start || body.skip_bytes(start, { b => std.text.is_ascii_digit(b) }) < end {
+            // A short number can be a line number in front of a key line. Anything else ends the key.
+            return after_key
+        }
+        rest = end
+    }
+}
+
+priv fn is_base64_byte(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == '+' || b == '/' || b == '='
+}
+
+priv const SCHEME_END: str = "://"
+
+/// Hides `pass` in `scheme://user:pass@host`, whatever its length, because nothing else goes there.
+priv fn redact_url_passwords(move input: str) -> str {
+    let found = find(input, SCHEME_END, 0)
+    if found is .None { return input }
+    let out = std.text.with_capacity(input.len())
+    let rest: u64 = 0
+    while found is .Some(at) {
+        let after = at + SCHEME_END.len()
+        out.push(input[rest..after])
+        rest = after
+        if password_in_authority(input[after..]) is .Some((start, end)) {
+            out.push(input[after..after + start])
+            out.push(REDACTED_MARKER)
+            rest = after + end
+        }
+        found = find(input, SCHEME_END, rest)
+    }
+    out.push(input[rest..])
+    out
+}
+
+priv fn password_in_authority(text: str) -> Option<(u64, u64)> {
+    let end = authority_len(text)
+    let host = last_byte(text[..end], '@')?
+    let start = text[..host].find_byte_from(0, { b => b == ':' })? + 1
+    if start == host { return .None }
+    let first = text.byte(start)
+    if first == '$' || first == '{' || first == '[' { .None } else { .Some((start, host)) }
+}
+
+priv fn authority_len(text: str) -> u64 {
+    let at: u64 = 0
+    for c in text.chars() {
+        let ends = std.text.is_whitespace(c) || c == '/' || c == '?' || c == '#' || c == '"' || c == '\'' || c == '`' || c == '\\' || c == '<' || c == '>'
+        if ends { return at }
+        at = skip_chars(text, at, 1)
+    }
+    at
+}
+
+priv fn last_byte(text: str, wanted: u8) -> Option<u64> {
+    let after = text.rskip_bytes(text.len(), { b => b != wanted })
+    if after == 0 { .None } else { .Some(after - 1) }
+}
+
+priv struct TokenPrefix { text: str, min_len: u64 }
+
+priv const TOKEN_PREFIXES: [TokenPrefix; 20] = [
+    TokenPrefix { text: "sk-ant-", min_len: 16 },
+    TokenPrefix { text: "sk-proj-", min_len: 16 },
+    TokenPrefix { text: "sk-", min_len: 16 },
+    TokenPrefix { text: "ghp_", min_len: 16 },
+    TokenPrefix { text: "gho_", min_len: 16 },
+    TokenPrefix { text: "ghr_", min_len: 16 },
+    TokenPrefix { text: "ghs_", min_len: 16 },
+    TokenPrefix { text: "ghu_", min_len: 16 },
+    TokenPrefix { text: "github_pat_", min_len: 16 },
+    TokenPrefix { text: "glpat-", min_len: 16 },
+    TokenPrefix { text: "AKIA", min_len: 16 },
+    TokenPrefix { text: "ASIA", min_len: 16 },
+    TokenPrefix { text: "AIza", min_len: 16 },
+    TokenPrefix { text: "xapp-", min_len: 12 },
+    TokenPrefix { text: "xoxb-", min_len: 12 },
+    TokenPrefix { text: "xoxp-", min_len: 12 },
+    TokenPrefix { text: "xoxa-", min_len: 12 },
+    TokenPrefix { text: "xoxr-", min_len: 12 },
+    TokenPrefix { text: "xoxs-", min_len: 12 },
+    TokenPrefix { text: "BEARER_", min_len: 12 },
+]
+
+priv fn redact_prefixed_tokens(move input: str) -> str {
+    let out: str = ""
+    let copied: u64 = 0
+    let at: u64 = 0
+    while at < input.len() {
+        let b = input.byte(at)
+        let may_start = b == 's' || b == 'g' || b == 'A' || b == 'x' || b == 'B'
+        if may_start && starts_word(input, at, copied) {
+            if prefixed_token_end(input, at) is .Some(end) {
+                out.push(input[copied..at])
+                out.push(REDACTED_MARKER)
+                copied = end
+                at = end
+                continue
+            }
+        }
+        at += 1
+    }
+    if copied == 0 { return input }
+    out.push(input[copied..])
+    out
+}
+
+/// Whether a token could start at `at`: after anything but a letter or a digit, or after an escaped newline
+/// or tab. `after_token` is where the last token ended.
+priv fn starts_word(text: str, at: u64, after_token: u64) -> bool {
+    if at == after_token { return true }
+    let before = text.byte(at - 1)
+    if !std.text.is_ascii_alnum(before) { return true }
+    (before == 'n' || before == 'r' || before == 't') && at >= after_token + 2 && text.byte(at - 2) == '\\'
+}
+
+priv fn prefixed_token_end(text: str, at: u64) -> Option<u64> {
+    for prefix in TOKEN_PREFIXES {
+        if text.matches_at(at, prefix.text) {
+            let start = at + prefix.text.len()
+            let end = text.skip_bytes(start, { b => is_token_byte(b) })
+            if end - start >= prefix.min_len { return .Some(end) }
+        }
+    }
+    .None
+}
+
+priv const BEARER: str = "bearer "
+
+priv fn redact_bearer_headers(move input: str) -> str {
+    let found = find_ignoring_case(input, BEARER, 0)
+    if found is .None { return input }
+    let out = std.text.with_capacity(input.len())
+    let rest: u64 = 0
+    while found is .Some(at) {
+        let token = at + BEARER.len()
+        out.push(input[rest..token])
+        rest = token
+        let end = input.skip_bytes(token, { b => is_token_byte(b) })
+        if end - token >= 12 {
+            out.push(REDACTED_MARKER)
+            rest = end
+        }
+        found = find_ignoring_case(input, BEARER, rest)
+    }
+    out.push(input[rest..])
+    out
+}
+
+priv const BASIC: str = "basic"
+priv const ENCODED_SPACE: str = "%20"
+
+/// "Basic" is an ordinary word, so what follows it is hidden only when it decodes to `user:pass`, or when an
+/// `Authorization` header holds what looks like an API key.
+priv fn redact_basic_credentials(move input: str) -> str {
+    let found = find_ignoring_case(input, BASIC, 0)
+    if found is .None { return input }
+    let out = std.text.with_capacity(input.len())
+    let rest: u64 = 0
+    while found is .Some(at) {
+        let after = at + BASIC.len()
+        let start = if input.matches_at(after, ENCODED_SPACE) { after + ENCODED_SPACE.len() } else { input.skip_bytes(after, { b => is_blank(b) }) }
+        let end = after
+        if start > after {
+            let token = BasicToken.read(input[start..])
+            let is_api_key = token.text.len() >= 16 && token.text.find_byte_from(0, { b => std.text.is_ascii_digit(b) }) is .Some(_)
+            let is_credential = decodes_to_user_and_password(token.text) || (is_api_key && ends_with_authorization(input[rest..at]))
+            if token.text.len() >= 8 && is_credential { end = start + token.source_len }
+        }
+        if end > after {
+            out.push(input[rest..start])
+            out.push(REDACTED_MARKER)
+        } else {
+            out.push(input[rest..after])
+        }
+        rest = end
+        found = find_ignoring_case(input, BASIC, rest)
+    }
+    out.push(input[rest..])
+    out
+}
+
+/// A token with the base64 characters that were percent-encoded in it decoded, and its length before that.
+priv struct BasicToken { text: str, source_len: u64 }
+
+priv fn BasicToken.read(source: str) -> BasicToken {
+    let text: str = ""
+    let at: u64 = 0
+    loop {
+        let end = source.skip_bytes(at, { b => is_token_byte(b) })
+        text.push(source[at..end])
+        let decoded: str = if source.len() < end + 3 || source.byte(end) != '%' { "" } else {
+            match (source.byte(end + 1), std.text.ascii_lower(source.byte(end + 2))) {
+                ('2', 'b') => "+",
+                ('2', 'f') => "/",
+                ('3', 'd') => "=",
+                _ => "",
+            }
+        }
+        if decoded.is_empty() { return BasicToken { text, source_len: end } }
+        text.push(decoded)
+        at = end + 3
+    }
+}
+
+/// Whether `text` ends with the header's name and what separates it from its value, in a request, JSON or code.
+priv fn ends_with_authorization(text: str) -> bool {
+    let end = text.len()
+    loop {
+        end = text.rskip_bytes(end, { b => separates_header(b) })
+        if !ends_with_escaped_whitespace(text[..end]) { return before_suffix(text[..end], "authorization") is .Some(_) }
+        end -= 2
+    }
+}
+
+priv fn separates_header(b: u8) -> bool {
+    is_blank(b) || b == '\r' || b == '\n' || b == '"' || b == '\'' || b == '`' || b == '\\' || b == ':' || b == '=' || b == '>' || b == ',' || b == ']'
+}
+
+/// Whitespace as it looks inside a JSON string, which is how tool calls carry file contents and commands.
+priv fn is_escaped_whitespace(text: str, at: u64) -> bool {
+    if at + 2 > text.len() || text.byte(at) != '\\' { return false }
+    let b = text.byte(at + 1)
+    b == 'n' || b == 'r' || b == 't'
+}
+
+priv fn ends_with_escaped_whitespace(text: str) -> bool {
+    text.len() >= 2 && is_escaped_whitespace(text, text.len() - 2)
+}
+
+priv const SHORTEST_BASIC: u64 = 6
+
+priv fn decodes_to_user_and_password(token: str) -> bool {
+    // The shortest that pads to 8 characters. Shorter ones decode to `:` too often, as "Os.environ" does.
+    let base64: view str = token[..token.skip_bytes(0, { b => b != '=' && b != '.' })]
+    if base64.len() < SHORTEST_BASIC { return false }
+    let .Some(decoded) = decode_base64(base64) else { return false }
+    let .Ok(text) = try std.text.from_utf8(decoded) else { return false }
+    // `echo user:pass | base64` encodes the newline that echo adds.
+    let credentials: view str = text[..text.rskip_bytes(text.len(), { b => b == '\r' || b == '\n' })]
+    let has_colon = false
+    for c in credentials.chars() {
+        if is_control(c) { return false }
+        has_colon = has_colon || c == ':'
+    }
+    has_colon
+}
+
+/// Decodes unpadded base64 in the standard or the URL-safe alphabet. Drops a last character that is cut off.
+priv fn decode_base64(text: str) -> Option<Vec<u8>> {
+    let bytes = Vec.with_capacity<u8>(text.len())
+    let bits: u32 = 0
+    let count: u32 = 0
+    for i in 0..text.len() {
+        bits = ((bits << 6) | base64_value(text.byte(i))?) & 0xffffff
+        count += 6
+        if count >= 8 {
+            count -= 8
+            bytes.push((bits >> count).to_u8())
+        }
+    }
+    .Some(bytes)
+}
+
+priv fn base64_value(digit: u8) -> Option<u32> {
+    if std.text.is_ascii_upper(digit) { return .Some((digit - 'A').to_u32()) }
+    if std.text.is_ascii_lower(digit) { return .Some((digit - 'a').to_u32() + 26) }
+    if std.text.is_ascii_digit(digit) { return .Some((digit - '0').to_u32() + 52) }
+    if digit == '+' || digit == '-' { return .Some(62) }
+    if digit == '/' || digit == '_' { return .Some(63) }
+    .None
+}
+
+priv fn redact_secret_assignments(move input: str) -> str {
+    let out = std.text.with_capacity(input.len())
+    let at: u64 = 0
+    loop {
+        let end = input.find_byte_in(at, input.len(), '\n')
+        redact_assignments_in_line(input[at..end], mut out)
+        if end == input.len() { return out }
+        out.push("\n")
+        at = end + 1
+    }
+}
+
+priv fn redact_assignments_in_line(line: str, mut out: str) {
+    let rest: u64 = 0
+    while secret_assignment(line, rest) is .Some(separator) {
+        let assigned = line.skip_bytes(separator + 1, { b => is_blank(b) })
+        out.push(line[rest..assigned])
+        let value = AssignedValue.read(line, assigned)
+        let text: view str = line[value.start..value.end]
+        let is_secret = text.len() >= 8 && !text.starts_with("[") && !text.starts_with("$") && !names_next_secret(text, line[value.end..])
+        // A value that stays can name the next secret.
+        rest = assigned
+        if is_secret {
+            out.push(line[assigned..value.start])
+            out.push(REDACTED_MARKER)
+            rest = value.end
+        }
+    }
+    out.push(line[rest..])
+}
+
+/// The first `=` or `:` from `from` on that follows a secret's name.
+priv fn secret_assignment(line: str, from: u64) -> Option<u64> {
+    let at = from
+    while line.find_byte_from(at, { b => b == '=' || b == ':' }) is .Some(separator) {
+        if before_secret_key(line[from..separator]) is .Some(_) { return .Some(separator) }
+        at = separator + 1
+    }
+    .None
+}
+
+/// Where a value is in its line, without its quotes.
+@derive(Copy)
+priv struct AssignedValue { start: u64, end: u64 }
+
+priv fn AssignedValue.read(line: str, at: u64) -> AssignedValue {
+    let quote_at = line.skip_bytes(at, { b => b == '\\' })
+    if quote_at < line.len() {
+        let quote = line.byte(quote_at)
+        if quote == '"' || quote == '\'' {
+            let start = quote_at + 1
+            return AssignedValue { start, end: start + quoted_len(line[start..], quote, quote_at - at) }
+        }
+    }
+    AssignedValue { start: at, end: at + unquoted_len(line[at..]) }
+}
+
+/// How long a quoted value is. A quote inside it has more backslashes than the `escapes` of the opening one.
+priv fn quoted_len(text: str, quote: u8, escapes: u64) -> u64 {
+    let from: u64 = 0
+    while text.find_byte_from(from, { b => b == quote }) is .Some(at) {
+        let end = text.rskip_bytes(at, { b => b == '\\' })
+        if at - end <= escapes { return end }
+        from = at + 1
+    }
+    text.len()
+}
+
+/// How long an unquoted value is. In a JSON string, an escaped newline or quote can follow it.
+priv fn unquoted_len(text: str) -> u64 {
+    let stop = text.skip_bytes(0, { b => !is_blank(b) && b != ',' && b != ';' && b != ')' && b != '}' && b != ']' && b != '"' && b != '\'' })
+    let end = text.rskip_bytes(stop, { b => b == '\\' })
+    for at in 0..stop {
+        if at + 2 <= stop && is_escaped_whitespace(text, at) {
+            end = at
+            break
+        }
+    }
+    // In `password=x&token: y`, the value stops before `token`.
+    if end > 0 && (text.byte(end - 1) == '=' || text.byte(end - 1) == ':') {
+        if before_secret_key(text[..end - 1]) is .Some(name) { return name }
+    }
+    end
+}
+
+/// In `token: "client_secret": "..."`, the first value is only the name of the secret.
+priv fn names_next_secret(value: str, after_value: str) -> bool {
+    let next = after_value.skip_bytes(0, { b => is_between_name_and_separator(b) })
+    if next == after_value.len() { return false }
+    let b = after_value.byte(next)
+    (b == '=' || b == ':') && before_secret_key(value) is .Some(_)
+}
+
+priv fn is_between_name_and_separator(b: u8) -> bool {
+    is_blank(b) || b == '"' || b == '\'' || b == '\\'
+}
+
+// A bare `pwd` is usually a directory.
+priv const SECRET_NAMES: [str; 5] = ["password", "passwd", "mysql_pwd", "secret", "token"]
+priv const KINDS_OF_KEY: [str; 4] = ["access", "api", "private", "secret"]
+
+/// How much of `text` comes before a secret's name at its end, such as `x-` in `x-api-key` or `PG` in `PGPASSWORD`.
+priv fn before_secret_key(text: str) -> Option<u64> {
+    let name: view str = text[..text.rskip_bytes(text.len(), { b => is_between_name_and_separator(b) })]
+    if before_suffix(name, "key") is .Some(end) {
+        let has_separator = end > 0 && (name.byte(end - 1) == '_' || name.byte(end - 1) == '-')
+        let kind: view str = name[..if has_separator { end - 1 } else { end }]
+        for word in KINDS_OF_KEY {
+            if before_suffix(kind, word) is .Some(before) { return .Some(before) }
+        }
+        return .None
+    }
+    for word in SECRET_NAMES {
+        if before_suffix(name, word) is .Some(before) { return .Some(before) }
+    }
+    .None
+}

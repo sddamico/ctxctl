@@ -1,0 +1,55 @@
+/// What the parsers read from a row's JSON.
+namespace transcript
+
+/// The string at `key`, or `.None` for a value of another type.
+priv fn str_at(object: std.json.DocNode, key: str) -> Option<str> { object.get(key)?.as_str() }
+
+/// The type that a row, or an object in it, says it has. Empty when it has none.
+priv fn type_of(object: std.json.DocNode) -> str { str_at(object, "type") ?? "" }
+
+/// Writes `node` with every object's keys in order, so that a value has one text however its harness wrote it.
+priv fn push_sorted(mut out: std.bytes.Bytes, node: std.json.DocNode) {
+    match node.kind() {
+        .Object => {
+            let fields: Vec<std.json.DocField> = []
+            let each = node.fields()
+            while each.next(node) is .Some(field) { fields.push(field) }
+            fields.sort_by { a, b => std.bytes.cmp(a.key(), b.key()) }
+            out.push_byte('{')
+            let is_first = true
+            for i in 0..fields.len() {
+                // The last of two with one name counts.
+                let is_replaced = i + 1 < fields.len() && fields[i].key() == fields[i + 1].key()
+                if is_replaced { continue }
+                if !is_first { out.push_byte(',') }
+                is_first = false
+                std.json.push_str_bytes(mut out, fields[i].key())
+                out.push_byte(':')
+                push_sorted(mut out, fields[i].value)
+            }
+            out.push_byte('}')
+        }
+        .Array => {
+            out.push_byte('[')
+            for i in 0..node.len() {
+                if i > 0 { out.push_byte(',') }
+                if node.at(i) is .Some(element) { push_sorted(mut out, element) }
+            }
+            out.push_byte(']')
+        }
+        .Number => push_number(mut out, node),
+        .Str => std.json.push_str_bytes(mut out, node.as_str_bytes() ?? []),
+        .Bool | .Null => out.push_bytes(node.raw_bytes()),
+    }
+}
+
+/// A whole number that fits 64 bits stays as it is, and any other is written as the `f64` it stands for.
+priv fn push_number(mut out: std.bytes.Bytes, node: std.json.DocNode) {
+    let text = node.raw_bytes()
+    let is_whole = text != b"-0" && text.find_index { b => b == '.' || b == 'e' || b == 'E' } is .None
+    if is_whole && (node.as_u64() is .Some(_) || node.as_i64() is .Some(_)) {
+        out.push_bytes(text)
+    } else {
+        out.push_str(std.json.encode(node.as_f64() ?? 0.0))
+    }
+}

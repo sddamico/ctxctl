@@ -1,0 +1,30 @@
+/// The tokens that a session's replies took.
+namespace domain
+
+/// Starts every meter line. The parsers know the meter by it when a transcript records one.
+pub const METER_PREFIX: str = "[ctx] "
+
+/// Harness-normalized token accounting snapshot.
+@derive(Copy, Eq, Show, Default, std.Json)
+pub struct UsageSnapshot {
+    pub context_tokens: u64,
+    pub input_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub output_tokens: u64,
+}
+
+/// Claude Code: `input_tokens` excludes cache creation and cache reads (additive).
+pub fn UsageSnapshot.from_claude(input: u64, cache_creation: u64, cache_read: u64, output: u64) -> UsageSnapshot {
+    UsageSnapshot {
+        context_tokens: input.saturating_add(cache_creation).saturating_add(cache_read),
+        input_tokens: input,
+        cache_read_tokens: cache_read,
+        cache_write_tokens: cache_creation,
+        output_tokens: output,
+    }
+}
+
+/// Usage that a transcript row reports for one model reply. Several rows can report the same reply.
+@derive(Eq, Show)
+pub struct ReplyUsage { pub reply_id: str, pub usage: UsageSnapshot }

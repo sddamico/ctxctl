@@ -1,0 +1,7 @@
+/// Pure per-harness transcript parsers, which give normalized events and tool effects. No I/O.
+Package {
+    name: "transcript"
+    caps: []
+    test_caps: [.Env, .Fs]
+    deps: [Dep { name: "domain" }]
+}

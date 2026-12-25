@@ -1,0 +1,47 @@
+/// Reads a text from start to end, for the parsers of shell commands and of Python.
+namespace transcript
+
+/// A place in a text.
+@derive(Copy)
+pub struct Cursor { priv source: view str, priv at: u64 }
+
+@derive(Copy)
+pub struct Span { pub start: u64, pub end: u64 }
+
+pub fn Cursor.new(source: str) -> Cursor from { source } { Cursor { source, at: 0 } }
+
+pub fn Cursor.slice(c: Cursor, span: Span) -> view str { c.source[span.start..span.end] }
+
+/// Everything from `start` up to here.
+pub fn Cursor.since(c: Cursor, start: u64) -> Span { Span { start, end: c.at } }
+
+pub fn Cursor.is_at_end(c: Cursor) -> bool { c.at >= c.source.len() }
+
+pub fn Cursor.peek(c: Cursor) -> Option<u8> {
+    if c.is_at_end() { .None } else { .Some(c.source.byte(c.at)) }
+}
+
+pub fn Cursor.peek_char(c: Cursor) -> Option<std.text.Char> {
+    if c.is_at_end() { .None } else { .Some(std.text.Char(c.source.scalar_at(c.at))) }
+}
+
+pub fn Cursor.next_is(c: Cursor, text: str) -> bool { c.source.matches_at(c.at, text) }
+
+pub fn Cursor.eat(mut c: Cursor, text: str) -> bool {
+    let found = c.next_is(text)
+    if found { c.at += text.len() }
+    found
+}
+
+pub fn Cursor.eat_while(mut c: Cursor, matches: u8 -> bool) -> Span {
+    let start = c.at
+    c.at = c.source.skip_bytes(start, matches)
+    c.since(start)
+}
+
+/// Empty at the end of the text.
+pub fn Cursor.eat_char(mut c: Cursor) -> Span {
+    let start = c.at
+    if !c.is_at_end() { c.at += c.source.decode_char(start).len }
+    c.since(start)
+}

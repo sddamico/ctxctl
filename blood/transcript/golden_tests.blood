@@ -1,0 +1,67 @@
+namespace transcript
+
+/// What an archive takes from a row, as the tests of the Rust build describe it.
+priv fn describe(outcome: ParseOutcome) -> str {
+    match outcome {
+        .Event { event, facts } => "{${describe_facts(facts)},${describe_event(event)}}",
+        .Facts { facts } => "{${describe_facts(facts)}}",
+        .Bookkeeping => "null",
+        .Unrecognized { kind } => "{\"unrecognized\":${std.json.encode(kind)}}",
+        .Invalid => "\"invalid\"",
+    }
+}
+
+priv fn describe_facts(facts: Facts) -> str {
+    let confirmations: Vec<str> = []
+    for call in facts.confirmations {
+        let failed = match call.outcome {
+            .Succeeded => "false",
+            .Failed => "true",
+            .Unknown => "null",
+        }
+        confirmations.push("[${std.json.encode(call.call_id)},$failed]")
+    }
+    let usage: str = if facts.usage is .Some(reply) {
+        "{\"reply\":${std.json.encode(reply.reply_id)},\"tokens\":${std.json.encode(reply.usage)}}"
+    } else { "null" }
+    let model = std.json.encode(facts.model)
+    let window = std.json.encode(facts.context_window)
+    "\"confirmations\":[${std.text.join(confirmations, ",")}],\"model\":$model,\"usage\":$usage,\"context_window\":$window"
+}
+
+priv fn describe_event(event: ParsedEvent) -> str {
+    let text = std.json.encode(event.text)
+    let payload = match event.payload {
+        .Text => "{\"text\":$text}",
+        .Image { media_type } => "{\"image\":${std.json.encode(media_type)}}",
+        .Truncated { original_bytes } => "{\"truncated\":$text,\"original_bytes\":${std.json.encode(original_bytes)}}",
+    }
+    let effects = ["[${std.json.encode(e.call_id)},${std.json.encode(e.effect)}]" for e in event.tool_effects]
+    let provenance = std.json.encode(event.provenance)
+    let tool_name = std.json.encode(event.tool_name)
+    "\"payload\":$payload,\"provenance\":$provenance,\"indexed\":$text,\"tool_name\":$tool_name,\"effects\":[${std.text.join(effects, ",")}],\"is_compaction_boundary\":${event.is_compaction_boundary}"
+}
+
+priv fn sorted(node: std.json.DocNode) -> str {
+    let out = std.bytes.Bytes.new()
+    push_sorted(mut out, node)
+    out.to_str() ?? ""
+}
+
+test "a row of Claude Code is read as the Rust build does" {
+    provide { std.sys.Host } {
+        let golden = std.json.Doc.parse(std.sys.Fs.read_text("../tests/golden/claude.json")?)?
+        let .Some(cases) = golden.root().get("cases") else { fail std.NotFound {} }
+        assert cases.len() > 0
+        let parser = Parser.new(.Claude)
+        for i in 0..cases.len() {
+            let .Some(case) = cases.at(i) else { fail std.NotFound {} }
+            let .Some(output) = case.get("output") else { fail std.NotFound {} }
+            let input = str_at(case, "input") ?? ""
+            // The Rust build says what is wrong with a row, and nothing reads that.
+            let expected = if output.get("error") is .Some(_) { "\"invalid\"" } else { sorted(output) }
+            let described = std.json.Doc.parse(describe(parser.read(input)))?
+            assert "$input\n${sorted(described.root())}" == "$input\n$expected"
+        }
+    }
+}

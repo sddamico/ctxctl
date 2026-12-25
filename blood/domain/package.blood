@@ -1,0 +1,6 @@
+/// The words of the domain and its rules: provenance, the trail, redaction, limits and the model catalog. No I/O.
+Package {
+    name: "domain"
+    caps: []
+    test_caps: [.Env, .Fs]
+}

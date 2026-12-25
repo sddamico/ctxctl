@@ -1,0 +1,923 @@
+/// Finds the files a shell command writes, from its text alone.
+///
+/// A file wrongly listed as changed is worse than a missed one. Whatever the text doesn't settle is
+/// left out: a target with an unknown variable or a glob, a write in a branch that may not run, or a
+/// command this parser can't follow to its end.
+namespace transcript
+
+/// Longer commands are left out, so that one row can only cost so much time.
+priv const MAX_COMMAND_BYTES: u64 = 131_072
+
+/// Blocks and substitutions to follow inside each other before giving up, so that the stack can't
+/// overflow.
+priv const MAX_DEPTH: u64 = 64
+
+/// Variables to keep the value of.
+priv const MAX_VARIABLES: u64 = 256
+
+/// The longest path Linux takes. Longer values aren't followed, or `p = p + p` could fill the memory.
+priv const MAX_PATH_BYTES: u64 = 4096
+
+/// A command always contains one of these if it writes in a way this module reads.
+priv const WRITE_HINTS: [str; 7] = [">", "tee", "sed", "perl", "cp", "mv", "python"]
+
+priv const HOME: str = "HOME"
+
+/// The command itself, then an `Edit` for each file it writes. `>` replaces a file as readily as it
+/// makes one, so a command never claims a `Create`.
+priv fn command_effects(command: str, cwd: Option<str>) -> Vec<domain.ToolEffect> {
+    let status = domain.EffectStatus.Attempted
+    let effects: Vec<domain.ToolEffect> = [.Exec { summary: command.clone(), status }]
+    for path in move written_files(command, cwd) { effects.push(.Edit { path, status }) }
+    effects
+}
+
+/// In order, each once.
+priv fn written_files(command: str, cwd: Option<str>) -> Vec<str> {
+    if command.len() > MAX_COMMAND_BYTES || !may_write(command) { return [] }
+    // Following a variable can take a secret away from the name that gives it away, so hide it first.
+    follow(domain.redact(command).into_str(), cwd)
+}
+
+priv fn follow(command: str, cwd: Option<str>) -> Vec<str> {
+    let shell = Shell.new(command, cwd)
+    let ends = try { shell.block()? == .End } catch { Unclear {} => false }
+    if ends && shell.heredocs.is_empty() { shell.written.to_vec_cloned() } else { [] }
+}
+
+priv fn may_write(command: str) -> bool {
+    for hint in WRITE_HINTS {
+        if command.contains(hint) { return true }
+    }
+    false
+}
+
+/// Resolves a path the way the kernel would, except that it can't follow symlinks.
+priv fn absolute(path: str, cwd: Option<str>) -> Option<str> {
+    if path.is_empty() || path.starts_with("~") || has_control(path) { return .None }
+    let resolved = if path.starts_with("/") {
+        std.path.normalize_in(.Posix, path)
+    } else if cwd is .Some(dir) {
+        std.path.normalize_in(.Posix, "$dir/$path")
+    } else {
+        return .None
+    }
+    if resolved.len() <= MAX_PATH_BYTES { .Some(resolved) } else { .None }
+}
+
+priv fn has_control(text: str) -> bool {
+    for c in text.chars() {
+        if domain.is_control(c) { return true }
+    }
+    false
+}
+
+/// The home directory that `cwd` is in, going by where Linux and macOS put them.
+priv fn home_around(cwd: str) -> Option<str> {
+    if cwd == "/root" || cwd.starts_with("/root/") { return .Some("/root") }
+    for homes in ["/home/", "/Users/"] {
+        if cwd.starts_with(homes) {
+            return .Some(cwd[..cwd.skip_bytes(homes.len(), { b => b != '/' })].clone())
+        }
+    }
+    .None
+}
+
+/// The text isn't a command that this parser understands.
+@derive(Copy, Eq, Show)
+priv struct Unclear {}
+
+/// What a word stands for once the shell expands it, as far as the text tells.
+priv enum Value {
+    Known { text: str },
+    /// One argument whose value isn't known, such as `"$file"`.
+    Opaque,
+    /// Any number of arguments, such as `$files` or `*.rs`.
+    Several,
+}
+
+priv struct Word {
+    value: Value,
+    /// The word without its quotes, and with its expansions as they were written.
+    text: str,
+    has_expansion: bool,
+}
+
+/// `x=` or `x+=`, and what comes after it.
+priv struct Assignment { variable: str, appends: bool, value: Value }
+
+priv struct Heredoc {
+    delimiter: str,
+    strips_tabs: bool,
+    expands: bool,
+    reader: HeredocReader,
+}
+
+priv enum HeredocReader {
+    /// A command that doesn't run it.
+    Other,
+    /// Python, started in `cwd`.
+    Python { cwd: Option<str> },
+}
+
+/// How the commands before this one in `a && b || c` bear on whether it runs.
+@derive(Copy)
+priv struct Chain { after_check: bool = false, after_or: bool = false }
+
+/// What the rest of the line needs to know about a command that was read.
+@derive(Copy)
+priv struct Outcome {
+    /// Failing is an answer here rather than an error, as with `[ -f x ] && ...`.
+    is_check: bool = false,
+    /// Errors go along with the output, as people send them to keep a log.
+    prints_errors: bool = false,
+}
+
+/// What closes a block, and isn't part of it.
+@derive(Copy, Eq)
+priv enum Closer { End, Paren, Break, FallThrough, Then, Elif, Else, Fi, Do, Done, Esac, Brace }
+
+/// Those that stand where a command would.
+priv const CLOSING_WORDS: [Closer; 8] = [.Then, .Elif, .Else, .Fi, .Do, .Done, .Esac, .Brace]
+
+priv fn Closer.text(c: Closer) -> str {
+    match c {
+        .End => "",
+        .Paren => ")",
+        .Break => ";;",
+        .FallThrough => ";&",
+        .Then => "then",
+        .Elif => "elif",
+        .Else => "else",
+        .Fi => "fi",
+        .Do => "do",
+        .Done => "done",
+        .Esac => "esac",
+        .Brace => "}",
+    }
+}
+
+/// What to put back when a subshell ends.
+priv enum Change {
+    Directory { before: Option<str> },
+    Variable { name: str, before: Option<str> },
+}
+
+/// Reads a command from start to end, and follows what running it would do.
+priv struct Shell {
+    source: Cursor,
+    depth: u64 = 0,
+    cwd: Option<str>,
+    vars: std.BTreeMap<str, str>,
+    /// What subshells changed, the latest last.
+    changes: Vec<Change>,
+    /// Subshells that aren't over, and commands that may turn out to be one.
+    subshells: u64 = 0,
+    /// Enclosing code whose writes don't count: it may not run, or it keeps a log. Logs would crowd
+    /// the files a session worked on out of the trail.
+    ignored: u64 = 0,
+    /// Enclosing loops. A value assigned there can differ on each pass.
+    loops: u64 = 0,
+    /// Heredocs whose text starts on the next line.
+    heredocs: Vec<Heredoc>,
+    written: std.BTreeSet<str>,
+}
+
+priv fn Shell.new(source: str, cwd: Option<str>) -> Shell from { source } {
+    let vars: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let start: Option<str> = .None
+    if cwd is .Some(dir) {
+        if dir.starts_with("/") {
+            start = .Some(dir.clone())
+            if home_around(dir) is .Some(home) { vars.insert(HOME.clone(), home.clone()) }
+        }
+    }
+    Shell { source: Cursor.new(source), cwd: start, vars, changes: [], heredocs: [], written: std.BTreeSet.new() }
+}
+
+/// The plain word that comes next, if any: no quotes, no expansions.
+priv fn Shell.plain_word(s: Shell) -> view str {
+    let source = s.source.source
+    let start = s.source.at
+    let end = source.skip_bytes(start, { b => !ends_word(b) && !quotes_or_expands(b) })
+    if end < source.len() && quotes_or_expands(source.byte(end)) { source[start..start] } else { source[start..end] }
+}
+
+priv fn Shell.eat_word(mut s: Shell, word: str) -> bool {
+    s.plain_word() == word && s.source.eat(word)
+}
+
+/// Blanks and line continuations, which separate words.
+priv fn Shell.skip_blanks(mut s: Shell) {
+    loop {
+        let blanks = s.source.eat_while { b => b == ' ' || b == '\t' || b == '\r' }
+        if !s.source.eat("\\\n") && blanks.start == blanks.end { break }
+    }
+    if s.source.next_is("#") { let _ = s.source.eat_while { b => b != '\n' } }
+}
+
+/// Everything that may stand between two commands, along with the text of heredocs.
+priv fn Shell.skip_lines(mut s: Shell) fails { Unclear } {
+    s.skip_blanks()
+    while s.source.eat("\n") {
+        for heredoc in move std.mem.take(mut s.heredocs) { s.heredoc_body(move heredoc)? }
+        s.skip_blanks()
+    }
+}
+
+priv fn Shell.heredoc_body(mut s: Shell, move heredoc: Heredoc) fails { Unclear } {
+    let body: str = ""
+    loop {
+        if s.source.is_at_end() { fail Unclear {} }
+        if heredoc.strips_tabs { let _ = s.source.eat_while { b => b == '\t' } }
+        let line = s.source.eat_while { b => b != '\n' }
+        let _ = s.source.eat("\n")
+        if s.source.slice(line) == heredoc.delimiter { break }
+        if heredoc.reader is .Python { .. } {
+            body.push(s.source.slice(line))
+            body.push("\n")
+        }
+    }
+    let Heredoc { reader, expands, .. } = move heredoc
+    match move reader {
+        .Other => {}
+        .Python { cwd } => {
+            let here = std.mem.replace(mut s.cwd, move cwd)
+            s.python(body, expands)
+            s.cwd = here
+        }
+    }
+}
+
+/// Reads commands up to whatever closes the block they're in, and returns that without consuming it.
+priv fn Shell.block(mut s: Shell) -> Closer fails { Unclear } {
+    s.go_deeper()?
+    let chain = Chain {}
+    loop {
+        s.skip_lines()?
+        if s.closer() is .Some(closer) {
+            s.depth -= 1
+            return closer
+        }
+        s.pipeline(mut chain)?
+        s.skip_blanks()
+        if s.source.eat("&&") {
+            chain.after_or = false
+        } else if s.source.eat("||") {
+            chain = Chain { after_or: true }
+        } else {
+            let next = s.source.peek()
+            let ends_here = next is .None || next == .Some('\n') || next == .Some(')') || s.source.next_is(";;") || s.source.next_is(";&")
+            if !ends_here && !s.source.eat(";") && !s.source.eat("&") { fail Unclear {} }
+            chain = Chain {}
+        }
+    }
+}
+
+priv fn Shell.go_deeper(mut s: Shell) fails { Unclear } {
+    if s.depth >= MAX_DEPTH { fail Unclear {} }
+    s.depth += 1
+}
+
+priv fn Shell.closer(s: Shell) -> Option<Closer> {
+    let .Some(next) = s.source.peek() else { return .Some(.End) }
+    if next == ')' { return .Some(.Paren) }
+    if s.source.next_is(";;") { return .Some(.Break) }
+    if s.source.next_is(";&") { return .Some(.FallThrough) }
+    let word = s.plain_word()
+    for closer in CLOSING_WORDS {
+        if word == closer.text() { return .Some(closer) }
+    }
+    .None
+}
+
+/// Reads a block and what has to close it.
+priv fn Shell.block_until(mut s: Shell, closer: Closer) fails { Unclear } {
+    if s.block()? != closer { fail Unclear {} }
+    let _ = s.source.eat(closer.text())
+}
+
+/// Reads the rest of `(...)`, whose changes end with it.
+priv fn Shell.subshell(mut s: Shell) fails { Unclear } {
+    let start = s.start_subshell()
+    s.block_until(.Paren)?
+    s.end_subshell(start, keeps_changes: false)
+}
+
+/// Returns what `end_subshell` takes to undo everything from here on.
+priv fn Shell.start_subshell(mut s: Shell) -> u64 {
+    s.subshells += 1
+    s.changes.len()
+}
+
+@derive(Copy)
+priv struct Ending { keeps_changes: bool }
+
+priv fn Shell.end_subshell(mut s: Shell, start: u64, ending: Ending) {
+    s.subshells -= 1
+    if ending.keeps_changes {
+        if s.subshells == 0 { s.changes.clear() }
+        return
+    }
+    while s.changes.len() > start {
+        let .Ok(change) = try s.changes.pop() else { return }
+        match move change {
+            .Directory { before } => { s.cwd = before }
+            .Variable { name, before: .Some(value) } => s.vars.insert(move name, move value),
+            .Variable { name, before: .None } => { let _ = s.vars.remove(name) }
+        }
+    }
+}
+
+priv fn Shell.change_directory(mut s: Shell, move dir: Option<str>) {
+    let before = std.mem.replace(mut s.cwd, move dir)
+    s.changes.push(.Directory { before })
+}
+
+/// `None` when the value isn't known.
+priv fn Shell.assign(mut s: Shell, variable: str, move value: Option<str>) {
+    let is_kept = s.ignored == 0 && s.loops == 0 && s.vars.len() < MAX_VARIABLES
+    let before: Option<str> = match move value {
+        .Some(text) if is_kept && text.len() <= MAX_PATH_BYTES => s.vars.replace(variable.clone(), move text),
+        _ => s.vars.remove(variable),
+    }
+    s.changes.push(.Variable { name: variable.clone(), before })
+}
+
+priv fn Shell.pipeline(mut s: Shell, mut chain: Chain) fails { Unclear } {
+    let may_be_skipped = chain.after_check || chain.after_or
+    let is_negated = s.eat_word("!")
+    let is_log = false
+    let is_piped = false
+    loop {
+        s.skip_blanks()
+        while s.eat_word("time") { s.skip_blanks() }
+        let start = s.start_subshell()
+        let ignores: u64 = if may_be_skipped || is_log { 1 } else { 0 }
+        s.ignored += ignores
+        let outcome = s.command()?
+        s.ignored -= ignores
+        s.skip_blanks()
+        let is_last = s.source.next_is("||") || !s.source.next_is("|")
+        // Each part of a pipeline runs in its own subshell.
+        s.end_subshell(start, keeps_changes: is_last && !is_piped)
+        if is_last {
+            chain.after_check = chain.after_check || is_negated || outcome.is_check
+            return
+        }
+        is_log = is_log || outcome.prints_errors || s.source.next_is("|&")
+        is_piped = true
+        let _ = s.source.eat("|")
+        let _ = s.source.eat("&")
+        s.skip_lines()?
+    }
+}
+
+priv fn Shell.command(mut s: Shell) -> Outcome fails { Unclear } {
+    let is_check = false
+    if s.source.next_is("((") && s.arithmetic("((") {
+        is_check = true
+    } else if s.source.eat("(") {
+        s.subshell()?
+    } else if s.eat_word("{") {
+        s.block_until(.Brace)?
+    } else if s.eat_word("[[") {
+        s.condition()?
+        is_check = true
+    } else if s.eat_word("if") {
+        s.ignored += 1
+        s.branches()?
+        s.ignored -= 1
+    } else if s.eat_word("while") || s.eat_word("until") {
+        s.ignored += 1
+        s.block_until(.Do)?
+        s.block_until(.Done)?
+        s.ignored -= 1
+    } else if s.eat_word("for") || s.eat_word("select") {
+        s.for_loop()?
+    } else if s.eat_word("case") {
+        s.ignored += 1
+        s.cases()?
+        s.ignored -= 1
+    } else if s.eat_word("function") {
+        s.skip_blanks()
+        let _ = s.word()?
+        let _ = s.source.eat("()")
+        s.function_body()?
+    } else if s.plain_word() == "coproc" {
+        fail Unclear {}
+    } else {
+        return s.simple_command()?
+    }
+    let output = Output {}
+    s.skip_blanks()
+    while s.redirect(mut output)? { s.skip_blanks() }
+    let prints_errors = output.prints_errors
+    s.write_output(move output)
+    Outcome { is_check, prints_errors }
+}
+
+priv fn Shell.branches(mut s: Shell) fails { Unclear } {
+    s.block_until(.Then)?
+    loop {
+        let closer = s.block()?
+        let _ = s.source.eat(closer.text())
+        match closer {
+            .Fi => return,
+            .Else => return s.block_until(.Fi)?,
+            .Elif => s.block_until(.Then)?,
+            .End | .Paren | .Break | .FallThrough | .Then | .Do | .Done | .Esac | .Brace => fail Unclear {},
+        }
+    }
+}
+
+priv fn Shell.for_loop(mut s: Shell) fails { Unclear } {
+    s.skip_blanks()
+    if s.source.next_is("((") {
+        if !s.arithmetic("((") { fail Unclear {} }
+    } else {
+        let variable = s.source.eat_while { b => is_name_byte(b) }
+        let name = s.source.slice(variable).to_owned()
+        s.assign(name, .None)
+        s.skip_lines()?
+        if s.eat_word("in") {
+            s.skip_blanks()
+            while !s.source.is_at_end() && !s.source.next_is(";") && !s.source.next_is("\n") {
+                let _ = s.word()?
+                s.skip_blanks()
+            }
+        }
+    }
+    s.skip_blanks()
+    let _ = s.source.eat(";")
+    s.skip_lines()?
+    if !s.eat_word("do") { fail Unclear {} }
+    s.loops += 1
+    s.block_until(.Done)?
+    s.loops -= 1
+}
+
+priv fn Shell.cases(mut s: Shell) fails { Unclear } {
+    s.skip_blanks()
+    let _ = s.word()?
+    s.skip_lines()?
+    if !s.eat_word("in") { fail Unclear {} }
+    loop {
+        s.skip_lines()?
+        if s.eat_word("esac") { return }
+        let _ = s.source.eat("(")
+        s.skip_blanks()
+        while !s.source.eat(")") {
+            if !s.source.eat("|") { let _ = s.word()? }
+            s.skip_blanks()
+        }
+        let closer = s.block()?
+        let _ = s.source.eat(closer.text())
+        match closer {
+            .Esac => return,
+            // `;;&` too.
+            .Break | .FallThrough => { let _ = s.source.eat("&") }
+            .End | .Paren | .Then | .Elif | .Else | .Fi | .Do | .Done | .Brace => fail Unclear {},
+        }
+    }
+}
+
+priv fn Shell.function_body(mut s: Shell) fails { Unclear } {
+    s.go_deeper()?
+    s.skip_lines()?
+    s.ignored += 1
+    let _ = s.command()?
+    s.ignored -= 1
+    s.depth -= 1
+}
+
+/// The rest of `[[ ... ]]`, where `>` compares.
+priv fn Shell.condition(mut s: Shell) fails { Unclear } {
+    loop {
+        s.skip_lines()?
+        if s.eat_word("]]") { return }
+        let .Some(next) = s.source.peek() else { fail Unclear {} }
+        if next == '<' || next == '>' || next == '(' || next == ')' || next == '&' || next == '|' || next == ';' {
+            s.source.at += 1
+        } else {
+            let _ = s.word()?
+        }
+    }
+}
+
+/// Skips `((...))` or `$((...))`, where `>` compares and `<<` shifts. Puts nothing past it when the
+/// parentheses turn out to be nested subshells.
+priv fn Shell.arithmetic(mut s: Shell, opening: str) -> bool {
+    let start = s.source.at
+    let _ = s.source.eat(opening)
+    let open: u64 = 2
+    let before: u8 = ' '
+    while s.source.peek() is .Some(b) {
+        s.source.at += 1
+        if b == '(' { open += 1 }
+        if b == ')' { open -= 1 }
+        if open == 0 {
+            if before == ')' { return true }
+            break
+        }
+        before = b
+    }
+    s.source.at = start
+    false
+}
+
+priv fn Shell.simple_command(mut s: Shell) -> Outcome fails { Unclear } {
+    let name: Option<str> = .None
+    let args: Vec<Word> = []
+    let assigned: Vec<Assignment> = []
+    let output = Output {}
+    let start = s.source.at
+    let heredocs_before = s.heredocs.len()
+    loop {
+        s.skip_blanks()
+        if s.redirect(mut output)? { continue }
+        let .Some(next) = s.source.peek() else { break }
+        if next == '\n' || next == ';' || next == '&' || next == '|' || next == ')' { break }
+        if next == '(' {
+            if !s.source.eat("()") { fail Unclear {} }
+            s.function_body()?
+            if !args.is_empty() || name is .None { fail Unclear {} }
+            return Outcome {}
+        }
+        if takes_assignments(name) {
+            if s.assignment()? is .Some(assignment) {
+                assigned.push(move assignment)
+                continue
+            }
+        }
+        let word = s.word()?
+        if name is .None { name = .Some(word.text) } else { args.push(move word) }
+    }
+    if s.source.at == start { fail Unclear {} }
+
+    // `X=1 cmd` sets `X` for that command only.
+    if takes_assignments(name) { s.assign_all(move assigned) }
+    let path = name ?? ""
+    let command: str = path[path.rskip_bytes(path.len(), { b => b != '/' })..].clone()
+    let is_check = command == "[" || command == "test"
+    let prints_errors = output.prints_errors
+    if !is_check { s.write_output(move output) }
+    let reads_heredoc = s.heredocs.len() > heredocs_before
+    s.run(command, args.view_of(), reads_heredoc)
+    Outcome { is_check, prints_errors }
+}
+
+/// Takes the effect of a command that isn't a redirect.
+priv fn Shell.run(mut s: Shell, name: str, args: [Word], reads_heredoc: bool) {
+    if is_python(name) {
+        match python_code(args) {
+            .Some(.Stdin) if reads_heredoc => {
+                let last = s.heredocs.len() - 1
+                if s.ignored == 0 { s.heredocs[last].reader = .Python { cwd: s.cwd.clone() } }
+            }
+            .Some(.Argument { index }) if index < args.len => s.python(args[index].text, args[index].has_expansion),
+            .Some(.Stdin) | .Some(.Argument { .. }) | .None => {}
+        }
+    } else if name == "cd" || name == "pushd" {
+        let dir = s.directory(args)
+        s.change_directory(move dir)
+    } else if name == "popd" {
+        s.change_directory(.None)
+    } else {
+        for path in move written_by(name, args) { s.write(move path) }
+    }
+}
+
+/// Where `cd` goes, if the text tells.
+priv fn Shell.directory(s: Shell, args: [Word]) -> Option<str> {
+    if s.ignored > 0 || s.loops > 0 { return .None }
+    for arg in args {
+        match arg.value {
+            .Known { text: "-" } => return .None,
+            .Known { text } => {
+                if !text.starts_with("-") { return absolute(text, s.cwd) }
+            }
+            .Opaque | .Several => return .None,
+        }
+    }
+    .None
+}
+
+priv fn Shell.assign_all(mut s: Shell, move assigned: Vec<Assignment>) {
+    for assignment in move assigned {
+        let Assignment { variable, appends, value } = move assignment
+        let known: Option<str> = match move value {
+            .Known { text } if !appends => .Some(text),
+            .Known { .. } | .Opaque | .Several => .None,
+        }
+        s.assign(variable, move known)
+    }
+}
+
+priv fn Shell.assignment(mut s: Shell) -> Option<Assignment> fails { Unclear } {
+    let start = s.source.at
+    let name = s.source.eat_while { b => is_name_byte(b) }
+    let appends = s.source.eat("+")
+    let is_name = name.end > name.start && !std.text.is_ascii_digit(s.source.source.byte(name.start))
+    if !is_name || !s.source.eat("=") {
+        s.source.at = start
+        return .None
+    }
+    let variable = s.source.slice(name).to_owned()
+    .Some(Assignment { variable, appends, value: s.assigned_value()? })
+}
+
+priv fn Shell.assigned_value(mut s: Shell) -> Value fails { Unclear } {
+    if !s.source.eat("(") {
+        let is_empty = s.at_word_end()
+        return if is_empty { .Known { text: "" } } else { s.word()?.value }
+    }
+    loop {
+        s.skip_lines()?
+        if s.source.eat(")") { return .Several }
+        let _ = s.word()?
+    }
+}
+
+/// The files that a command's output goes to, as far as the text tells.
+priv struct Output { files: Vec<str> = [], prints_errors: bool = false }
+
+/// Longest first.
+priv const REDIRECTS: [str; 10] = ["<<<", "<<-", "<<", "<&", "<>", "<", ">>", ">|", ">&", ">"]
+
+/// Reads a redirect, if one comes next.
+priv fn Shell.redirect(mut s: Shell, mut output: Output) -> bool fails { Unclear } {
+    let start = s.source.at
+    let digits = s.source.eat_while { b => std.text.is_ascii_digit(b) }
+    if s.source.eat("&>") {
+        let _ = s.source.eat(">")
+        output.prints_errors = true
+        s.skip_blanks()
+        let _ = s.word()?
+        return true
+    }
+    // `<(...)` and `>(...)` are words.
+    let is_word = s.source.next_is("<(") || s.source.next_is(">(")
+    let .Some(operator) = s.redirect_operator() else {
+        s.source.at = start
+        return false
+    }
+    if is_word {
+        s.source.at = start
+        return false
+    }
+    let _ = s.source.eat(operator)
+    s.skip_blanks()
+    let word_start = s.source.at
+    let Word { value, text, .. } = s.word()?
+    let descriptor = s.source.slice(digits)
+    if operator == "<<" || operator == "<<-" {
+        let written = s.source.slice(s.source.since(word_start))
+        let expands = written.find_byte_from(0, { b => b == '"' || b == '\'' || b == '\\' }) is .None
+        s.heredocs.push(Heredoc { delimiter: text, strips_tabs: operator == "<<-", expands, reader: .Other })
+    } else if operator == ">" || operator == ">>" || operator == ">|" {
+        if descriptor.is_empty() || descriptor == "1" {
+            if move value is .Known { text: file } { output.files.push(file) }
+        }
+    } else if operator == ">&" {
+        output.prints_errors = output.prints_errors || (descriptor == "2" && text == "1")
+    }
+    true
+}
+
+priv fn Shell.redirect_operator(s: Shell) -> Option<str> {
+    for operator in REDIRECTS {
+        if s.source.next_is(operator) { return .Some(operator.clone()) }
+    }
+    .None
+}
+
+priv fn Shell.write_output(mut s: Shell, move output: Output) {
+    if output.prints_errors { return }
+    for file in move output.files { s.write(move file) }
+}
+
+/// `expands` is whether the shell substitutes `$x` in the code before Python sees it.
+priv fn Shell.python(mut s: Shell, code: str, expands: bool) {
+    for path in move paths_written_by_python(code) {
+        if !expands || !(path.contains("$$") || path.contains("`")) { s.write(move path) }
+    }
+}
+
+priv fn Shell.write(mut s: Shell, move path: str) {
+    if s.ignored > 0 || path.ends_with("/") || path.contains(domain.REDACTED_MARKER) { return }
+    let .Some(file) = absolute(path, s.cwd) else { return }
+    for dir in ["/dev", "/proc", "/sys"] {
+        if std.path.is_under_in(.Posix, file, dir) { return }
+    }
+    let _ = s.written.insert(move file)
+}
+
+priv struct WordReader {
+    value: str = "",
+    text: str = "",
+    has_expansion: bool = false,
+    is_unknown: bool = false,
+    splits: bool = false,
+}
+
+priv fn WordReader.push(mut w: WordReader, text: str) {
+    w.value.push(text)
+    w.text.push(text)
+}
+
+priv fn WordReader.finish(move w: WordReader) -> Word {
+    let WordReader { value, text, has_expansion, is_unknown, splits } = move w
+    let known: Value = if splits { .Several } else if is_unknown { .Opaque } else { .Known { text: value } }
+    Word { value: known, text, has_expansion }
+}
+
+priv fn Shell.at_word_end(s: Shell) -> bool {
+    if s.source.peek() is .Some(b) { ends_word(b) } else { true }
+}
+
+priv fn Shell.word(mut s: Shell) -> Word fails { Unclear } {
+    let start = s.source.at
+    let word = WordReader {}
+    if s.source.eat("~") {
+        word.text.push("~")
+        let is_home = s.source.next_is("/") || s.at_word_end()
+        match s.vars.get_view(HOME) {
+            .Some(home) if is_home => word.value.push(home),
+            _ => { word.splits = true }
+        }
+    }
+    while s.source.peek() is .Some(b) {
+        if (b == '<' || b == '>') && s.source.at == start {
+            // `<(...)`, because `redirect` has taken everything else.
+            s.source.at += 1
+            if !s.source.eat("(") { fail Unclear {} }
+            s.subshell()?
+            word.splits = true
+        } else if ends_word(b) {
+            break
+        } else if b == '\'' {
+            s.source.at += 1
+            let quoted = s.source.eat_while { b => b != '\'' }
+            word.push(s.source.slice(quoted))
+            if !s.source.eat("'") { fail Unclear {} }
+        } else if b == '"' {
+            s.source.at += 1
+            s.double_quoted(mut word)?
+        } else if b == '$' || b == '`' {
+            s.expansion(mut word, quoted: false)?
+        } else if b == '\\' {
+            let escaped = s.escaped_char()?
+            if s.source.slice(escaped) != "\n" { word.push(s.source.slice(escaped)) }
+        } else {
+            let plain = s.source.eat_while { b => !ends_word(b) && !quotes_or_expands(b) }
+            let text = s.source.slice(plain)
+            word.splits = word.splits || text.find_byte_from(0, { b => is_glob_or_brace(b) }) is .Some(_)
+            word.push(text)
+        }
+    }
+    if s.source.at == start { fail Unclear {} }
+    word.finish()
+}
+
+/// The character after a backslash.
+priv fn Shell.escaped_char(mut s: Shell) -> Span fails { Unclear } {
+    s.source.at += 1
+    if s.source.is_at_end() { fail Unclear {} }
+    s.source.eat_char()
+}
+
+priv fn Shell.double_quoted(mut s: Shell, mut word: WordReader) fails { Unclear } {
+    loop {
+        let .Some(b) = s.source.peek() else { fail Unclear {} }
+        if b == '"' {
+            s.source.at += 1
+            return
+        }
+        if b == '\\' {
+            let escaped = s.escaped_char()?
+            match s.source.slice(escaped) {
+                "\n" => {}
+                "\"" | "\\" | "$$" | "`" => word.push(s.source.slice(escaped)),
+                other => {
+                    word.push("\\")
+                    word.push(other)
+                }
+            }
+        } else if b == '$' || b == '`' {
+            s.expansion(mut word, quoted: true)?
+        } else {
+            let plain = s.source.eat_while { b => b != '"' && b != '\\' && b != '$' && b != '`' }
+            word.push(s.source.slice(plain))
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Quoting { quoted: bool }
+
+/// Reads what `$` or a backtick starts.
+priv fn Shell.expansion(mut s: Shell, mut word: WordReader, quoting: Quoting) fails { Unclear } {
+    let quoted = quoting.quoted
+    let start = s.source.at
+    // Empty when there's more to it than a variable.
+    let name = Span { start, end: start }
+    if s.source.eat("`") {
+        s.skip_to_unescaped('`')?
+    } else if s.source.next_is("$$((") && s.arithmetic("$$((") {
+    } else if s.source.eat("$$(") {
+        s.subshell()?
+    } else if s.source.eat("$${") {
+        name = s.source.eat_while { b => is_name_byte(b) }
+        if !s.source.eat("}") {
+            name = Span { start, end: start }
+            s.parameter(quoting)?
+        }
+    } else if !quoted && s.source.eat("$$'") {
+        s.skip_to_unescaped('\'')?
+    } else if !quoted && s.source.next_is("$$\"") {
+        // The quotes come next.
+        s.source.at += 1
+        return
+    } else {
+        s.source.at += 1
+        name = s.source.eat_while { b => is_name_byte(b) }
+        if name.start == name.end && !s.eat_special_parameter() {
+            word.push("$$")
+            return
+        }
+    }
+    let written = s.source.slice(s.source.since(start))
+    word.text.push(written)
+    word.has_expansion = true
+    if s.vars.get_view(s.source.slice(name)) is .Some(value) {
+        // Unquoted, the shell would split or expand a value with one of these.
+        let is_one_word = quoted || value.find_byte_from(0, { b => b == ' ' || b == '\t' || b == '\n' || b == '*' || b == '?' || b == '[' }) is .None
+        if is_one_word && word.value.len() <= MAX_PATH_BYTES {
+            word.value.push(value)
+            return
+        }
+    }
+    word.is_unknown = true
+    // `"$@"` is several words, and `"$(...)"` or `"$x"` is one.
+    word.splits = word.splits || !quoted || written == "$$@"
+}
+
+/// Skips up to `closing` and past it.
+priv fn Shell.skip_to_unescaped(mut s: Shell, closing: u8) fails { Unclear } {
+    loop {
+        let .Some(b) = s.source.peek() else { fail Unclear {} }
+        if b == '\\' { let _ = s.escaped_char()? } else { s.source.at += 1 }
+        if b == closing { return }
+    }
+}
+
+priv fn Shell.eat_special_parameter(mut s: Shell) -> bool {
+    let .Some(b) = s.source.peek() else { return false }
+    let is_special = b == '@' || b == '*' || b == '#' || b == '?' || b == '-' || b == '$' || b == '!'
+    if is_special { s.source.at += 1 }
+    is_special
+}
+
+/// The rest of `${x...}` after its name.
+priv fn Shell.parameter(mut s: Shell, quoting: Quoting) fails { Unclear } {
+    s.go_deeper()?
+    let ignored = WordReader {}
+    loop {
+        let .Some(b) = s.source.peek() else { fail Unclear {} }
+        if b == '\\' {
+            let _ = s.escaped_char()?
+        } else if b == '$' || b == '`' {
+            s.expansion(mut ignored, quoting)?
+        } else {
+            s.source.at += 1
+            if b == '}' {
+                s.depth -= 1
+                return
+            }
+            if b == '"' { s.double_quoted(mut ignored)? }
+            if b == '\'' && !quoting.quoted {
+                let _ = s.source.eat_while { b => b != '\'' }
+                if !s.source.eat("'") { fail Unclear {} }
+            }
+        }
+    }
+}
+
+priv fn ends_word(b: u8) -> bool {
+    std.text.is_ascii_space(b) || b == ';' || b == '&' || b == '|' || b == '<' || b == '>' || b == '(' || b == ')'
+}
+
+priv fn quotes_or_expands(b: u8) -> bool { b == '"' || b == '\'' || b == '\\' || b == '$' || b == '`' }
+
+priv fn is_glob_or_brace(b: u8) -> bool { b == '*' || b == '?' || b == '[' || b == '{' }
+
+priv fn is_name_byte(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' }
+
+/// Before a command's name, and after one that declares variables, `x=1` assigns.
+priv fn takes_assignments(name: Option<str>) -> bool {
+    match name {
+        .None | .Some("export" | "local" | "declare" | "readonly" | "typeset") => true,
+        .Some(_) => false,
+    }
+}

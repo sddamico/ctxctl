@@ -1,0 +1,53 @@
+namespace compare
+
+/// What two builds disagree on for one transcript.
+priv struct Comparison {
+    events: u64,
+    changes: Vec<Change>,
+    /// The archive would hold something else, but its versions are the same, so nobody's gets rebuilt.
+    is_stale: bool,
+}
+
+/// One difference. `detail` is masked: it shows the shape of private text, never its words.
+@derive(Eq, Show)
+priv struct Change { kind: str, detail: str, offset: Option<u64> }
+
+priv fn compare(
+    old: Session,
+    new: Session,
+) -> Comparison needs { std.sys.Fs, std.sys.Process, sqlite.Native } fails { Stopped } {
+    // The first call indexes the transcript.
+    let answers = changed_answers(old, new, "summary")?
+    // Its other fields are those of the summary, and the state of a checkout that can change in between.
+    answers.append_move([change.clone() for change in changed_answers(old, new, "trail")? if change.kind == "inspect artifact_trail"])
+    let (old_archive, new_archive) = (archive(old)?, archive(new)?)
+    let stored = stored_difference(old_archive.path, new_archive.path) catch {
+        e => fail Stopped { why: "the archives can't be compared: ${e}" }
+    }
+    let StoredDifference { events, changes, reindexed } = move stored
+    for event in reindexed {
+        let (before, after) = (text_of(old, event.old_seq)?, text_of(new, event.new_seq)?)
+        changes.push(Change {
+            kind: text_change(before, after),
+            detail: mask_change(before, after),
+            offset: .Some(event.offset),
+        })
+    }
+    let is_stale = !changes.is_empty() && old_archive.versions == new_archive.versions
+    changes.append_move(answers)
+    Comparison { events, changes, is_stale }
+}
+
+/// What `context_inspect` says differently.
+priv fn changed_answers(old: Session, new: Session, detail: str) -> Vec<Change> needs { std.sys.Process } fails { Stopped } {
+    let arguments = "{\"detail\":\"$detail\",\"limit\":200}"
+    let changed = changed_fields(ask(old, "context_inspect", arguments)?, ask(new, "context_inspect", arguments)?)
+    [Change { kind: "inspect $field", detail: change.clone(), offset: .None } for (field, change) in changed]
+}
+
+priv const REDACTED: str = "[REDACTED]"
+
+priv fn text_change(old: str, new: str) -> str {
+    let (before, after) = (old.split(REDACTED).len(), new.split(REDACTED).len())
+    if after > before { "text redacted more" } else if after < before { "text redacted less" } else { "text changed" }
+}

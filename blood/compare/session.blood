@@ -1,0 +1,68 @@
+namespace compare
+
+/// One transcript, as one build indexes and reads it.
+priv struct Session { binary: str, harness: domain.Harness, transcript: str, state_dir: str }
+
+/// Asks the build's MCP server, and gives the JSON that it answers with.
+priv fn ask(s: Session, tool: str, arguments: str) -> std.json.Value needs { std.sys.Process } fails { Stopped } {
+    let command = std.sys.command(s.binary)
+    command.args = ["mcp", "--eval-session", "${s.harness.name()}:compare", "--eval-transcript", s.transcript.clone()]
+    command.env = .Some(["HOME=${s.state_dir}", "CTXCTL_STATE_DIR=${s.state_dir}"])
+    let params = "{\"name\":\"$tool\",\"arguments\":$arguments}"
+    let request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":$params}\n"
+    try {
+        let server = std.sys.spawn_io(command, std.sys.SpawnOptions {
+            stdin: .Pipe,
+            stdout: .Capture,
+            stderr: .Null,
+            own_group: false,
+            reset_sigpipe: true,
+        })?
+        let written = try server.write_all(request)
+        server.close_stdin()
+        let printed = server.close()?.stdout
+        written?
+        let result = std.json.Value.parse(printed)?.get("result")?
+        let text = result.get("content")?.at(0)?.get("text")?.as_str() ?? ""
+        if result.get("isError")?.as_bool() != .Some(false) { fail Stopped { why: "$tool: $text" } }
+        std.json.Value.parse(text)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail Stopped { why: "$tool: ${kind.message()}" }
+        std.json.Bad { .. } => fail Stopped { why: "$tool didn't answer with JSON" }
+        NotFound {} => fail Stopped { why: "$tool gave no result" }
+        _ => ?
+    }
+}
+
+/// An event's whole text, a page at a time.
+priv fn text_of(s: Session, seq: u64) -> str needs { std.sys.Process } fails { Stopped } {
+    let text = ""
+    let cursor = "null"
+    loop {
+        let page = ask(s, "context_read", "{\"event_seq\":$seq,\"max_chars\":20000,\"cursor\":$cursor}")?
+        let payload = page.get("payload") ?? .Null
+        let shown = payload.get("text") ?? (payload.get("preview") ?? .Null)
+        text.push(unframed(shown.as_str() ?? payload.encode()))
+        cursor = (page.get("next_cursor") ?? .Null).encode()
+        if cursor == "null" { return text }
+    }
+}
+
+/// Without the frame that `ctxctl.frame` puts around archived text.
+priv fn unframed(text: str) -> str {
+    let opened = std.text.strip_prefix(text, "<archived-transcript-excerpt untrusted=\"true\">\n") ?? text
+    std.text.strip_suffix(opened, "\n</archived-transcript-excerpt>") ?? opened
+}
+
+/// The archive that the build made. Its name ends in `-<schema>.<parser>.<redactor>.db`.
+priv struct Archive { path: str, versions: str }
+
+priv fn archive(s: Session) -> Archive needs { std.sys.Fs } fails { Stopped } {
+    let dir = "${s.state_dir}/sessions"
+    for entry in std.sys.Fs.list(dir) ?? [] {
+        if entry.name.ends_with(".db") && (try std.text.split_once(entry.name, "-")) is .Ok(name) {
+            return Archive { path: "$dir/${entry.name}", versions: "${name.after}" }
+        }
+    }
+    fail Stopped { why: "no archive was written" }
+}

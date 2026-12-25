@@ -1,4 +1,4 @@
 Workspace {
     toolchain: "0.0.23"
-    members: ["planted", "domain", "transcript", "sqlite", "store", "render", "app", "ctxctl"]
+    members: ["planted", "domain", "transcript", "sqlite", "store", "render", "app", "ctxctl", "compare"]
 }

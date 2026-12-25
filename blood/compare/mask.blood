@@ -1,0 +1,132 @@
+/// Says what changed without the words of a transcript.
+namespace compare
+
+priv const SHOWN: u64 = 3
+priv const MAX_CHARS: u64 = 90
+/// How much of the text around a change is shown.
+priv const AROUND: u64 = 24
+
+/// The fields that both have and that differ, so a new one isn't a difference in every row.
+priv fn changed_fields(old: std.json.Value, new: std.json.Value) -> Vec<(str, str)> {
+    let changes: Vec<(str, str)> = []
+    if old is .Object { keys, values } {
+        for at in 0..keys.len() {
+            let .Some(after) = new.get_view(keys[at]) else { continue }
+            if values[at] == after { continue }
+            let detail = if is_own_word(keys[at]) {
+                "${values[at].encode()} -> ${after.encode()}"
+            } else {
+                value_change(values[at], after)
+            }
+            changes.push((keys[at].clone(), detail))
+        }
+    }
+    changes
+}
+
+/// Fields that hold ctxctl's own words or the name of a tool or model, and nothing the user wrote.
+priv fn is_own_word(field: str) -> bool {
+    match field {
+        "kind" | "status" | "provenance" | "payload_kind" | "tool_name" | "model" => true,
+        _ => false,
+    }
+}
+
+/// Goes down to the part that changed. For lists, that is the entries that one side lacks.
+priv fn value_change(old: std.json.Value, new: std.json.Value) -> str {
+    match (old, new) {
+        (.Str { value: before }, .Str { value: after }) => mask_change(before, after),
+        (.List { items: before }, .List { items: after }) => {
+            let (before, after) = (before.view_of(), after.view_of())
+            list_change(lacking(before, after), lacking(after, before))
+        },
+        (.Object { .. }, .Object { .. }) => {
+            std.text.join([("$field: $detail") for (field, detail) in changed_fields(old, new)], ", ")
+        }
+        _ => "${mask_value(old)} -> ${mask_value(new)}",
+    }
+}
+
+/// The entries of one list that the other doesn't have.
+priv fn lacking(entries: [std.json.Value], others: [std.json.Value]) -> Vec<std.json.Value> {
+    [entry.clone() for entry in entries if !others.any({ other => other == entry })]
+}
+
+priv fn list_change(gone: Vec<std.json.Value>, added: Vec<std.json.Value>) -> str {
+    let changes: Vec<str> = if gone.len() == added.len() {
+        [value_change(gone[at], added[at]) for at in 0..gone.len()]
+    } else {
+        let signed = ["-${mask_value(entry)}" for entry in gone]
+        signed.append_move(["+${mask_value(entry)}" for entry in added])
+        signed
+    }
+    if changes.is_empty() { return "same entries in another order or number" }
+    changes.truncate(SHOWN)
+    std.text.join(changes, "; ")
+}
+
+priv fn mask_value(value: std.json.Value) -> str {
+    match value {
+        .Str { value: text } => std.json.encode(shorten(mask(text))),
+        .List { items } => "[${std.text.join([mask_value(items[at]) for at in 0..items.len()], ",")}]",
+        .Object { keys, values } => {
+            let fields = [
+                "\"${keys[at]}\":${if is_own_word(keys[at]) { values[at].encode() } else { mask_value(values[at]) }}"
+                for at in 0..keys.len()
+            ]
+            "{${std.text.join(fields, ",")}}"
+        }
+        other => other.encode(),
+    }
+}
+
+/// The part that changed, with a little of the text around it.
+priv fn mask_change(old: str, new: str) -> str {
+    let (before, after) = ([c for c in old.chars()], [c for c in new.chars()])
+    let shorter = std.num.min(before.len(), after.len())
+    let start: u64 = 0
+    while start < shorter && before[start] == after[start] { start += 1 }
+    let same_end: u64 = 0
+    while same_end < shorter - start && before[before.len() - 1 - same_end] == after[after.len() - 1 - same_end] {
+        same_end += 1
+    }
+    "${changed_part(before, start, same_end)} -> ${changed_part(after, start, same_end)}"
+}
+
+priv fn changed_part(text: Vec<std.text.Char>, start: u64, same_end: u64) -> str {
+    let end = std.num.min(text.len() - same_end + AROUND, text.len())
+    let part = ""
+    for c in text[start.saturating_sub(AROUND)..end] { part.push_char(c) }
+    shorten(mask(part))
+}
+
+priv fn shorten(text: str) -> str {
+    let shown = ""
+    let count: u64 = 0
+    for c in text.chars() {
+        if count == MAX_CHARS { return "$shown…" }
+        shown.push_char(c)
+        count += 1
+    }
+    shown
+}
+
+/// Letters become `a` or `A` and digits become `9`, which leaves enough to see why a rule matched.
+priv fn mask(text: str) -> str {
+    let parts = text.split(REDACTED).map { part =>
+        let hidden = ""
+        for c in part.chars() { hidden.push(masked(c)) }
+        hidden
+    }
+    std.text.join(parts, REDACTED)
+}
+
+priv fn masked(c: std.text.Char) -> str {
+    if c == '\n' { return "⏎" }
+    if std.text.is_alphabetic(c) { return if std.text.lower_char(c) == c { "a" } else { "A" } }
+    if std.text.is_alphanumeric(c) { return "9" }
+    if c >= 128 { return "?" }
+    let shown = ""
+    shown.push_char(c)
+    shown
+}

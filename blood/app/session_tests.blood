@@ -160,3 +160,52 @@ test "an agy hook and call read the same transcript" {
         }
     }
 }
+
+test "each local transcript is listed with the session that a hook binds it to" {
+    provide { std.sys.Host } {
+        let dir = test_dir()?
+        defer dir.close_quiet()
+        let config = test_config(dir.path())
+        let project = "${config.claude_config_dir}/projects/project"
+        let day = "${config.codex_home}/sessions/2026/12/16"
+        let brain = "${config.agy_data_dir}/brain"
+        let remote = "$project/s1/remote-control/s2.jsonl"
+        let rollout = "$day/rollout-2026-12-16T10-00-00-00000000-0000-7000-8000-000000000001.jsonl"
+        for path in [
+            "$project/s1.jsonl",
+            "$project/s1/subagents/agent-a1.jsonl",
+            remote.clone(),
+            "$project/s1/remote-control/s2/subagents/agent-a2.jsonl",
+            rollout.clone(),
+            "$brain/c1/.system_generated/logs/transcript_full.jsonl",
+            "$brain/c1/.system_generated/logs/transcript.jsonl",
+            "$brain/c2/.system_generated/logs/transcript.jsonl",
+            // Files that are nobody's transcript.
+            "$project/s1/tool-results/output.txt",
+            "$rollout.zst",
+            "$day/notes.jsonl",
+            "$brain/c1/.system_generated/logs/chunks/transcript_full/00000000.jsonl",
+            "$brain/c3/.system_generated/logs/chunks/transcript/00000000.jsonl",
+        ] {
+            write(path, "")?
+        }
+
+        let bound: Vec<str> = []
+        for hook in [
+            claude_hook("s1", .None, "$project/s1.jsonl"),
+            claude_hook("s1", .Some("a1"), "$project/s1.jsonl"),
+            claude_hook("s2", .None, remote),
+            claude_hook("s2", .Some("a2"), remote),
+            HookIdentity.Codex { rollout },
+            HookIdentity.Agy { conversation_id: "c1", artifacts_dir: "$brain/c1" },
+            HookIdentity.Agy { conversation_id: "c2", artifacts_dir: "$brain/c2" },
+        ] {
+            let BoundSession { key, transcript_path, .. } = hook.clone().bind()?
+            bound.push("${key.canonical_id()} $transcript_path")
+        }
+        let listed = local_transcripts(config).map { found => "${found.key.canonical_id()} ${found.path}" }
+        bound.sort()
+        listed.sort()
+        assert listed == bound
+    }
+}

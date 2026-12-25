@@ -1,0 +1,126 @@
+namespace compare
+
+/// Reports what two builds of ctxctl index or answer differently, over every local transcript.
+@derive(cli.Command)
+@cli.Command(name: "compare")
+priv struct Builds {
+    @cli.Command(positional: true, help: "The ctxctl binary to compare against, such as the last release")
+    old: str,
+    @cli.Command(positional: true, help: "The one that is about to be released")
+    new: str,
+}
+
+priv struct Transcript {
+    harness: domain.Harness,
+    path: str,
+    /// Enough to find the file without printing the project it belongs to.
+    label: str,
+}
+
+/// What two builds disagree on for one transcript, or why it couldn't be compared.
+priv struct Compared { harness: domain.Harness, label: str, found: Result<Comparison, Stopped> }
+
+/// Why something can't be compared.
+@derive(Eq, Show)
+priv struct Stopped { why: str }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, sqlite.Native, std.tasks.PoolTasks } {
+        let builds = cli.parse<Builds>(std.os.args()) catch { usage => return cli.report(usage) }
+        try {
+            let dir = std.r#test.TempDir.with_prefix("compare")?
+            defer dir.close_quiet()
+            let transcripts = recorded_inputs(dir.path())?
+            transcripts.append_move(local_transcripts())
+            std.sys.Stdio.eprintln("comparing ${transcripts.len()} transcripts")
+            let compared = std.tasks.par_map_dynamic(transcripts, 1, { transcript => Compared {
+                harness: transcript.harness,
+                label: transcript.label.clone(),
+                found: try compare_builds(builds, transcript, dir.path()),
+            } })
+            let tally = Tally {}
+            for one in move compared { add(mut tally, one) }
+            std.sys.Stdio.write_out(report(tally))?
+            if verdict(tally) is .Some(problem) { fail Stopped { why: problem } }
+            0
+        } catch {
+            Stopped { why } => failed(why)
+            std.sys.IoError { path, kind } => failed("$path: ${kind.message()}")
+            std.Malformed { .. } => failed("a file in tests/golden isn't text")
+            std.json.Bad { .. } => failed("a file in tests/golden isn't JSON")
+            NotFound {} => failed("a file in tests/golden has no list of inputs")
+        }
+    }
+}
+
+priv fn failed(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("compare: $why")
+    1
+}
+
+/// The longest take minutes, so they come first.
+priv fn local_transcripts() -> Vec<Transcript> needs { std.sys.Env, std.sys.Fs } {
+    let sized = app.local_transcripts(app.Config.from_env()).map { local =>
+        let size = if (try std.sys.Fs.stat(local.path)) is .Ok(file) { file.len } else { 0 }
+        (size, Transcript { harness: local.key.harness(), label: local.key.canonical_id(), path: local.path.clone() })
+    }
+    sized.sort_by { a, b => b.0.cmp(a.0) }
+    [transcript.clone() for (_, transcript) in sized]
+}
+
+/// The inputs in `tests/golden/`, as a transcript for each file. A new one can be recorded there with a
+/// result that no release gives, because the tests have no other build to ask.
+priv fn recorded_inputs(
+    dir: str,
+) -> Vec<Transcript> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let transcripts: Vec<Transcript> = []
+    // Any harness will do for the redactor: each redacts what it indexes.
+    for (harness, name, is_row) in [
+        (domain.Harness.Claude, "claude", true),
+        (.Codex, "codex", true),
+        (.Agy, "agy", true),
+        (.Agy, "redactor", false),
+    ] {
+        let label = "tests/golden/$name.json"
+        let cases = std.json.Value.parse(std.sys.Fs.read_text("../$label")?)?.get("cases")?
+        let rows = ""
+        for at in 0..cases.len() {
+            let input = cases.at(at)?.get("input")?
+            if is_row {
+                rows.push(input.as_str() ?? "")
+            } else {
+                rows.push("{\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"content\":${input.encode()}}")
+            }
+            rows.push("\n")
+        }
+        let path = std.path.join(dir, "$name.jsonl")
+        std.sys.write_text(path, rows)?
+        transcripts.push(Transcript { harness, path, label })
+    }
+    transcripts
+}
+
+priv fn compare_builds(
+    builds: Builds,
+    transcript: Transcript,
+    scratch: str,
+) -> Comparison needs { std.sys.Fs, std.sys.Process, sqlite.Native } fails { Stopped } {
+    let dir = std.r#test.TempDir.new_in(scratch, "session") catch { e => fail Stopped { why: e.kind.message() } }
+    defer dir.close_quiet()
+    // A live session keeps writing, so both builds read the same copy.
+    let copy = "${dir.path()}/transcript.jsonl"
+    std.sys.Fs.copy_file(transcript.path, copy) catch { e => fail Stopped { why: e.kind.message() } }
+    let old = Session {
+        binary: builds.old.clone(),
+        harness: transcript.harness,
+        transcript: copy.clone(),
+        state_dir: "${dir.path()}/old",
+    }
+    let new = Session {
+        binary: builds.new.clone(),
+        harness: transcript.harness,
+        transcript: copy,
+        state_dir: "${dir.path()}/new",
+    }
+    compare(old, new)?
+}

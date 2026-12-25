@@ -175,3 +175,45 @@ priv fn agy_transcript(artifacts_dir: str) -> str needs { std.sys.Fs } {
 
 /// Whether there is a file or directory that ctxctl can see at `path`.
 priv fn is_there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// A transcript that a harness keeps on this machine, whether or not ctxctl has indexed it.
+pub struct LocalTranscript { pub key: domain.SessionKey, pub path: str }
+
+/// Every transcript on this machine whose session can be told from where it is.
+pub fn local_transcripts(config: Config) -> Vec<LocalTranscript> needs { std.sys.Fs } {
+    let found: Vec<LocalTranscript> = []
+    for path in transcripts_under(std.path.join(config.claude_config_dir, "projects")) {
+        if claude_key(path) is .Some(key) { found.push(LocalTranscript { key, path: "${path}" }) }
+    }
+    for path in transcripts_under(std.path.join(config.codex_home, "sessions")) {
+        if transcript.codex_thread_id(path) is .Some(thread_id) {
+            found.push(LocalTranscript { key: .Codex { thread_id }, path: "${path}" })
+        }
+    }
+    let conversations = std.path.join(config.agy_data_dir, "brain")
+    for entry in std.sys.Fs.list(conversations) ?? [] {
+        let path = agy_transcript(std.path.join(conversations, entry.name))
+        if is_there(path) { found.push(LocalTranscript { key: .Agy { conversation_id: "${entry.name}" }, path }) }
+    }
+    found
+}
+
+priv fn transcripts_under(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    for entry in std.sys.Fs.list(dir) ?? [] {
+        let path = std.path.join(dir, entry.name)
+        if entry.kind == .Dir { found.append_move(transcripts_under(path)) } else if path.ends_with(".jsonl") { found.push(path) }
+    }
+    found
+}
+
+/// The session that `HookIdentity.Claude` binds to this transcript.
+priv fn claude_key(path: str) -> Option<domain.SessionKey> {
+    let name = (try std.text.strip_suffix(std.path.file_name_view(path)?, ".jsonl")).ok()?
+    let dir = std.path.parent_view(path)?
+    if std.path.file_name_view(dir) == .Some("subagents") && (try std.text.strip_prefix(name, "agent-")) is .Ok(agent) {
+        let session_id = std.path.file_name_view(std.path.parent_view(dir)?)?
+        return .Some(.Claude { session_id: "${session_id}", agent_id: .Some("${agent}") })
+    }
+    .Some(.Claude { session_id: "${name}", agent_id: .None })
+}

@@ -1,0 +1,172 @@
+namespace compare
+
+/// What two archives of one transcript hold that isn't the same. Events are matched by where they start in
+/// the transcript, which doesn't move when a build skips other events.
+priv struct StoredDifference {
+    events: u64,
+    changes: Vec<Change>,
+    /// Events whose words in the search index differ. Only the builds can say what their text is.
+    reindexed: Vec<Reindexed>,
+}
+
+@derive(Copy)
+priv struct Reindexed { offset: u64, old_seq: u64, new_seq: u64 }
+
+/// Where an archive is, what the ingest left off with, and what is in every row.
+priv const NOT_COMPARED: str = "'id', 'source_offset', 'transcript_path', 'file_dev', 'file_ino', 'last_seq'"
+
+priv fn stored_difference(
+    old_path: str,
+    new_path: str,
+) -> StoredDifference needs { sqlite.Native } fails { sqlite.Error } {
+    let conn = sqlite.Connection.open(new_path)?
+    defer conn.close()
+    conn.run_script("ATTACH '${old_path.replace("'", "''")}' AS old")?
+    let difference = StoredDifference {
+        events: count(conn, "SELECT count(*) FROM (SELECT source_offset FROM main.events UNION SELECT source_offset FROM old.events)")?,
+        changes: [],
+        reindexed: reindexed(conn)?,
+    }
+    difference.add_missing_events(conn, "old", "main")?
+    difference.add_missing_events(conn, "main", "old")?
+    difference.add_changed_events(conn)?
+    for table in texts(conn, "SELECT name FROM main.sqlite_schema WHERE type = 'table' INTERSECT SELECT name FROM old.sqlite_schema WHERE name <> 'events' AND name NOT LIKE 'events\\_%' ESCAPE '\\'")? {
+        difference.add_changed_rows(conn, table)?
+    }
+    difference
+}
+
+priv fn StoredDifference.add_missing_events(
+    mut d: StoredDifference,
+    conn: sqlite.Connection,
+    here: str,
+    there: str,
+) needs { sqlite.Native } fails { sqlite.Error } {
+    let name = if here == "main" { "new" } else { here }
+    let query = conn.prepare(
+        """
+        SELECT source_offset, provenance || ' ' || payload_kind FROM $here.events
+        WHERE source_offset NOT IN (SELECT source_offset FROM $there.events)
+        """
+    )?
+    defer query.finalize()
+    while query.step()? {
+        d.changes.push(Change { kind: "event only in $name", detail: query.text(1)?, offset: .Some(query.u64(0)?) })
+    }
+}
+
+/// Compares only the columns that both have, so a new one isn't a difference in every event.
+priv fn StoredDifference.add_changed_events(
+    mut d: StoredDifference,
+    conn: sqlite.Connection,
+) needs { sqlite.Native } fails { sqlite.Error } {
+    for column in shared_columns(conn, "events")? {
+        if column == "seq" { continue }
+        let query = conn.prepare(
+            """
+            SELECT source_offset, json_object(${json_member(column, "o")}), json_object(${json_member(column, "n")})
+            FROM old.events o JOIN main.events n USING (source_offset) WHERE o.$column IS NOT n.$column
+            """
+        )?
+        defer query.finalize()
+        while query.step()? {
+            let offset = query.u64(0)?
+            // Both follow from the text.
+            let follows = column == "est_tokens" || column == "redacted_char_len"
+            if follows && d.reindexed.any({ event => event.offset == offset }) { continue }
+            for (_, detail) in move changed_fields(row(query.text(1)?), row(query.text(2)?)) {
+                d.changes.push(Change { kind: "event $column", detail, offset: .Some(offset) })
+            }
+        }
+    }
+}
+
+/// Rows of the other tables name an event by its number, so this compares where the event starts instead.
+priv fn StoredDifference.add_changed_rows(
+    mut d: StoredDifference,
+    conn: sqlite.Connection,
+    table: str,
+) needs { sqlite.Native } fails { sqlite.Error } {
+    let columns = shared_columns(conn, table)?
+    let (in_old, in_new) = (rows_of("old", table, columns), rows_of("main", table, columns))
+    let gone = [row(text) for text in texts(conn, "$in_old EXCEPT $in_new")?]
+    let added = [row(text) for text in texts(conn, "$in_new EXCEPT $in_old")?]
+    if !gone.is_empty() || !added.is_empty() {
+        d.changes.push(Change { kind: "table $table", detail: list_change(gone, added), offset: .None })
+    }
+}
+
+/// Each row as JSON, and how many there are of it.
+priv fn rows_of(schema: str, table: str, columns: Vec<str>) -> str {
+    let fields = columns.map { column =>
+        if column == "seq" || column == "event_seq" || column == "confirmed_seq" {
+            "'$column', (SELECT source_offset FROM $schema.events e WHERE e.seq = t.$column)"
+        } else {
+            json_member(column, "t")
+        }
+    }
+    "SELECT json_object(${std.text.join(fields, ", ")}) AS row, count(*) FROM $schema.$table t GROUP BY row"
+}
+
+/// A column as a member of a JSON object. A text that holds a list or an object goes in as one.
+priv fn json_member(column: str, source: str) -> str {
+    let value = "$source.$column"
+    "'$column', CASE WHEN json_valid($value) AND $value GLOB '[[{]*' THEN json($value) ELSE $value END"
+}
+
+priv fn row(text: str) -> std.json.Value { std.json.Value.parse(text) ?? .Null }
+
+priv fn shared_columns(conn: sqlite.Connection, table: str) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error } {
+    texts(
+        conn,
+        """
+        SELECT name FROM pragma_table_info('$table', 'main') WHERE name NOT IN ($NOT_COMPARED)
+        INTERSECT SELECT name FROM pragma_table_info('$table', 'old')
+        """,
+    )?
+}
+
+priv fn reindexed(conn: sqlite.Connection) -> Vec<Reindexed> needs { sqlite.Native } fails { sqlite.Error } {
+    let (old_words, new_words) = (indexed_words(conn, "old")?, indexed_words(conn, "main")?)
+    let query = conn.prepare("SELECT source_offset, o.seq, n.seq FROM old.events o JOIN main.events n USING (source_offset)")?
+    defer query.finalize()
+    let found: Vec<Reindexed> = []
+    while query.step()? {
+        let event = Reindexed { offset: query.u64(0)?, old_seq: query.u64(1)?, new_seq: query.u64(2)? }
+        if old_words.get_cloned(event.old_seq) != new_words.get_cloned(event.new_seq) { found.push(event) }
+    }
+    found
+}
+
+/// A hash of each event's words and where they are, read back from the search index, which keeps no text.
+priv fn indexed_words(
+    conn: sqlite.Connection,
+    schema: str,
+) -> Map<u64, u64> needs { sqlite.Native } fails { sqlite.Error } {
+    conn.run_script("CREATE VIRTUAL TABLE temp.${schema}_words USING fts5vocab($schema, events_fts, instance)")?
+    let query = conn.prepare("SELECT doc, term, offset FROM temp.${schema}_words")?
+    defer query.finalize()
+    let words: Map<u64, u64> = Map.new()
+    while query.step()? {
+        let seq = query.u64(0)?
+        let hash = std.hash.wyhash(query.text(1)?, query.u64(2)?)
+        // The index gives the words in its own order, so the order can't count.
+        words.insert(seq, (words.get_cloned(seq) ?? 0).wrapping_add(hash))
+    }
+    words
+}
+
+priv fn count(conn: sqlite.Connection, sql: str) -> u64 needs { sqlite.Native } fails { sqlite.Error } {
+    let query = conn.prepare(sql)?
+    defer query.finalize()
+    if query.step()? { query.u64(0)? } else { 0 }
+}
+
+/// The first column of each row.
+priv fn texts(conn: sqlite.Connection, sql: str) -> Vec<str> needs { sqlite.Native } fails { sqlite.Error } {
+    let query = conn.prepare(sql)?
+    defer query.finalize()
+    let found: Vec<str> = []
+    while query.step()? { found.push(query.text(0)?) }
+    found
+}

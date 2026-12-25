@@ -1,0 +1,85 @@
+namespace compare
+
+test "a masked change shows what kind of text it is and none of its words" {
+    let shown = mask_change("Ünïcode secret token=hunter2 for Alice", "Ünïcode secret token=[REDACTED] for Alice")
+    assert shown == "Aaaaaaa aaaaaa aaaaa=aaaaaa9 aaa Aaaaa -> Aaaaaaa aaaaaa aaaaa=[REDACTED] aaa Aaaaa"
+
+    let old = std.json.Value.parse("[{\"kind\":\"exec\",\"summary\":\"deploy --key hunter2\",\"status\":\"confirmed\"}]")?
+    let new = std.json.Value.parse("[{\"kind\":\"exec\",\"summary\":\"deploy --key [REDACTED]\",\"status\":\"attempted\"}]")?
+    assert value_change(old, new)
+        == "summary: aaaaaa --aaa aaaaaa9 -> aaaaaa --aaa [REDACTED], status: \"confirmed\" -> \"attempted\""
+}
+
+test "a report counts the same change once for each place" {
+    let change = Change { kind: "event only in new", detail: "human text", offset: .Some(40) }
+    let tally = Tally {}
+    for label in ["claude:a", "claude:b"] {
+        let found = Comparison { events: 2, changes: [change.clone()], is_stale: false }
+        add(mut tally, Compared { harness: .Claude, label: label.clone(), found: .Ok(found) })
+    }
+    assert report(tally)
+        == "claude: 2 transcripts, 4 events\n  event only in new: 2 in 2 transcripts\n    2x human text\n       claude:a at byte 40\n"
+    assert verdict(tally) == .None
+
+    let stale = Comparison { events: 2, changes: [change], is_stale: true }
+    add(mut tally, Compared { harness: .Claude, label: "claude:c", found: .Ok(stale) })
+    assert (verdict(tally) ?? "").starts_with("1 archives would change")
+    add(mut tally, Compared { harness: .Agy, label: "agy:d", found: .Err(Stopped { why: "no archive was written" }) })
+    assert verdict(tally) == .Some("1 transcripts couldn't be compared")
+}
+
+/// Two archives, with these statements run in the second.
+priv fn difference(changed: str) -> StoredDifference needs { std.sys.Env, std.sys.Fs, sqlite.Native } fails {
+    std.sys.IoError, sqlite.Error
+} {
+    let dir = std.r#test.TempDir.with_prefix("compare")?
+    defer dir.close_quiet()
+    for (name, more) in [("old", ""), ("new", changed.clone())] {
+        let conn = sqlite.Connection.open("${dir.path()}/$name.db")?
+        defer conn.close()
+        conn.run_script(
+            """
+            CREATE TABLE events (seq INTEGER PRIMARY KEY, source_offset, provenance, payload_kind, est_tokens, effect_json);
+            CREATE TABLE replies (id INTEGER PRIMARY KEY, seq, reply_id);
+            CREATE VIRTUAL TABLE events_fts USING fts5(content, content='');
+            INSERT INTO events VALUES (1, 0, 'human', 'text', 3, '[]'), (2, 90, 'assistant', 'text', 4, '[{"kind":"exec"}]');
+            INSERT INTO events_fts (rowid, content) VALUES (1, 'the port'), (2, 'noted');
+            INSERT INTO replies VALUES (1, 2, 'msg_1');
+            """
+        )?
+        conn.run_script(more)?
+    }
+    stored_difference("${dir.path()}/old.db", "${dir.path()}/new.db")?
+}
+
+test "two archives are compared by where their events start" {
+    provide { std.sys.Host, sqlite.Native } {
+        let same = difference("")?
+        assert same.events == 2 && same.changes.is_empty() && same.reindexed.is_empty()
+
+        // An event before the others moves their numbers, and nothing else.
+        let added = difference(
+            """
+            UPDATE replies SET seq = 3; UPDATE events SET seq = 3 WHERE seq = 2; UPDATE events SET seq = 2 WHERE seq = 1;
+            INSERT INTO events VALUES (1, 40, 'system', 'text', 1, '[]');
+            DROP TABLE events_fts; CREATE VIRTUAL TABLE events_fts USING fts5(content, content='');
+            INSERT INTO events_fts (rowid, content) VALUES (1, 'new'), (2, 'the port'), (3, 'noted');
+            """
+        )?
+        assert added.changes == [Change { kind: "event only in new", detail: "system text", offset: .Some(40) }]
+        assert added.reindexed.is_empty()
+
+        let changed = difference(
+            """
+            UPDATE events SET est_tokens = 9, effect_json = '[{"kind":"edit"}]' WHERE seq = 2; DELETE FROM replies;
+            UPDATE events SET est_tokens = 9 WHERE seq = 1;
+            INSERT INTO events_fts (rowid, content) VALUES (1, 'again');
+            """
+        )?
+        assert [event.offset for event in changed.reindexed] == [0]
+        assert [change.kind.clone() for change in changed.changes]
+            == ["event effect_json", "event est_tokens", "table replies"]
+        assert changed.changes[0].detail == "kind: \"exec\" -> \"edit\""
+        assert changed.changes[2].detail == "-{\"reply_id\":\"aaa_9\",\"seq\":90}"
+    }
+}

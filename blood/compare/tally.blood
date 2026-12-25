@@ -1,0 +1,84 @@
+namespace compare
+
+priv const EXAMPLES: u64 = 8
+
+/// Every difference found, by harness and kind.
+priv struct Tally { harnesses: Map<str, HarnessTally> = Map.new() }
+
+priv struct HarnessTally {
+    transcripts: u64 = 0,
+    events: u64 = 0,
+    kinds: Map<str, KindTally> = Map.new(),
+    stale: Vec<str> = [],
+    failed: Map<str, Vec<str>> = Map.new(),
+}
+
+priv struct KindTally {
+    changes: u64 = 0,
+    transcripts: Set<str> = Set.new(),
+    details: Map<str, Example> = Map.new(),
+}
+
+/// How often a masked change occurs, and one place to find it.
+priv struct Example { times: u64, place: str }
+
+priv fn add(mut t: Tally, move one: Compared) {
+    let Compared { harness, label, found } = move one
+    let at = t.harnesses.ensure(harness.name(), HarnessTally {})
+    t.harnesses.with_value_mut(at) { mut tally => add_transcript(mut tally, label, found) }
+}
+
+priv fn add_transcript(mut tally: HarnessTally, label: str, found: Result<Comparison, Stopped>) {
+    tally.transcripts += 1
+    match found {
+        .Err(Stopped { why }) => tally.failed.push_entry(why.clone(), label.clone()),
+        .Ok(Comparison { events, changes, is_stale }) => {
+            tally.events += events
+            for change in changes {
+                let at = tally.kinds.ensure(change.kind.clone(), KindTally {})
+                tally.kinds.with_value_mut(at) { mut kind => add_change(mut kind, label, change) }
+            }
+            if is_stale { tally.stale.push(label.clone()) }
+        }
+    }
+}
+
+priv fn add_change(mut kind: KindTally, label: str, change: Change) {
+    kind.changes += 1
+    let _ = kind.transcripts.insert(label.clone())
+    let place = if change.offset is .Some(offset) { "$label at byte $offset" } else { label.clone() }
+    let at = kind.details.ensure(change.detail.clone(), Example { times: 0, place })
+    kind.details.with_value_mut(at) { mut example => example.times += 1 }
+}
+
+/// What makes the comparison fail, if anything does.
+priv fn verdict(t: Tally) -> Option<str> {
+    let (failed, stale) = (0u64, 0u64)
+    for tally in t.harnesses.values_view() {
+        for labels in tally.failed.values_view() { failed += labels.len() }
+        stale += tally.stale.len()
+    }
+    if failed > 0 { return .Some("$failed transcripts couldn't be compared") }
+    if stale == 0 { return .None }
+    .Some("$stale archives would change, but none of the schema, parser and redactor versions was raised, so existing ones won't be rebuilt")
+}
+
+priv fn report(t: Tally) -> str {
+    let out = ""
+    t.harnesses.for_each { harness, tally =>
+        out.push("$harness: ${tally.transcripts} transcripts, ${tally.events} events\n")
+        tally.failed.for_each { why, labels => out.push("  failed: ${labels.len()} ($why), such as ${labels[0]}\n") }
+        if !tally.stale.is_empty() {
+            out.push("  changed without a new version: ${tally.stale.len()}, such as ${tally.stale[0]}\n")
+        }
+        tally.kinds.for_each { name, kind =>
+            out.push("  $name: ${kind.changes} in ${kind.transcripts.len()} transcripts\n")
+            let details = kind.details.entries()
+            details.sort_by { a, b => b.1.times.cmp(a.1.times) }
+            details.truncate(EXAMPLES)
+            for (detail, example) in details { out.push("    ${example.times}x $detail\n       ${example.place}\n") }
+        }
+        if tally.kinds.is_empty() && tally.failed.is_empty() { out.push("  no differences\n") }
+    }
+    out
+}

@@ -25,8 +25,11 @@ priv const HOME: str = "HOME"
 
 /// The command itself, then an `Edit` for each file it writes. `>` replaces a file as readily as it
 /// makes one, so a command never claims a `Create`.
-priv fn command_effects(command: str, cwd: Option<str>) -> Vec<domain.ToolEffect> {
-    let status = domain.EffectStatus.Attempted
+priv fn command_effects(
+    command: str,
+    cwd: Option<str>,
+    status: domain.EffectStatus,
+) -> Vec<domain.ToolEffect> {
     let effects: Vec<domain.ToolEffect> = [.Exec { summary: command.clone(), status }]
     for path in move written_files(command, cwd) { effects.push(.Edit { path, status }) }
     effects
@@ -57,7 +60,7 @@ priv fn absolute(path: str, cwd: Option<str>) -> Option<str> {
     if path.is_empty() || path.starts_with("~") || has_control(path) { return .None }
     let resolved = if path.starts_with("/") {
         std.path.normalize_in(.Posix, path)
-    } else if cwd is .Some(dir) {
+    } else if cwd is .Some(dir) && dir.starts_with("/") {
         std.path.normalize_in(.Posix, "$dir/$path")
     } else {
         return .None

@@ -1,0 +1,232 @@
+/// Reads the rollouts of Codex.
+namespace transcript
+
+/// Types of row that are left out. One that is in none of these lists is `Unrecognized`.
+priv const CODEX_BOOKKEEPING: [str; 4] = [
+    "inter_agent_communication_metadata",
+    "session_meta",
+    "token_usage_record",
+    "world_state",
+]
+
+priv const BOOKKEEPING_EVENTS: [str; 14] = [
+    "agent_message",
+    "agent_reasoning",
+    "context_compacted",
+    "entered_review_mode",
+    "exited_review_mode",
+    "patch_apply_end",
+    "task_complete",
+    "task_started",
+    "thread_goal_updated",
+    "thread_rolled_back",
+    "thread_settings_applied",
+    "turn_aborted",
+    "user_message",
+    "web_search_end",
+]
+
+priv const BOOKKEEPING_COMPLETED_ITEMS: [str; 9] = [
+    "AgentMessage",
+    "CollabAgentToolCall",
+    "ContextCompaction",
+    "Extension",
+    "ImageView",
+    "McpToolCall",
+    "Reasoning",
+    "SubAgentActivity",
+    "UserMessage",
+]
+
+priv const BOOKKEEPING_RESPONSE_ITEMS: [str; 3] = ["additional_tools", "configuration_update", "reasoning"]
+
+/// The thread ID that ends a rollout's name, `rollout-<timestamp>-<uuid>.jsonl`.
+pub fn codex_thread_id(rollout: str) -> Option<str> {
+    let name = (try std.path.file_name_in(.Posix, rollout)).ok()?
+    let segments = name.replace(".jsonl", "").split("-")
+    if segments.len() < 5 { return .None }
+    let uuid = std.text.join(segments.slice(segments.len() - 5, segments.len()), "-")
+    let is_uuid = uuid.len() == 36 && uuid.skip_bytes(0, { b => std.text.is_ascii_hexdigit(b) || b == '-' }) == 36
+    if is_uuid { .Some(uuid) } else { .None }
+}
+
+/// The directory in a rollout's first row, which describes its session. It isn't redacted.
+pub fn codex_session_cwd(first_row: str) -> Option<str> {
+    let row = (try std.json.Doc.parse(first_row)).ok()?
+    str_at(row.root().get("payload")?, "cwd")
+}
+
+priv fn parse_codex_row(row: std.json.DocNode) -> ParseOutcome {
+    let payload = object_at(row, "payload")
+    let kind = type_of(row)
+    match kind {
+        "compacted" => {
+            let message = payload.and_then { move p => str_at(p, "message") }
+            // Empty when Codex keeps the summary encrypted.
+            let text = message.filter { m => !trim_start(m).is_empty() } ?? domain.NO_READABLE_SUMMARY
+            outcome(ParsedEvent { provenance: .CompactSummary, text, is_compaction_boundary: true }, Facts {})
+        }
+        "turn_context" => facts_only(Facts { model: payload.and_then { move p => str_at(p, "model") } }),
+        "event_msg" => parse_event_msg(payload),
+        "response_item" => parse_response_item(payload),
+        _ => if is_listed(CODEX_BOOKKEEPING, kind) { .Bookkeeping } else { unrecognized([kind]) },
+    }
+}
+
+priv fn parse_event_msg(payload: Option<std.json.DocNode>) -> ParseOutcome {
+    let .Some(event) = payload else { return unrecognized(["event_msg"]) }
+    let kind = type_of(event)
+    match kind {
+        "token_count" => parse_token_count(event),
+        "item_completed" => parse_completed_item(event.get("item")),
+        _ => if is_listed(BOOKKEEPING_EVENTS, kind) { .Bookkeeping } else { unrecognized(["event_msg", kind]) },
+    }
+}
+
+priv fn parse_token_count(count: std.json.DocNode) -> ParseOutcome {
+    let .Some(info) = count.get("info") else { return .Bookkeeping }
+    facts_only(Facts {
+        usage: codex_usage(info),
+        context_window: info.get("model_context_window").and_then { move window => window.as_u64() },
+    })
+}
+
+/// Codex sometimes repeats a count. The session total only moves when the model replies.
+priv fn codex_usage(info: std.json.DocNode) -> Option<domain.ReplyUsage> {
+    let last = info.get("last_token_usage")?
+    .Some(domain.ReplyUsage {
+        reply_id: json_text(info.get("total_token_usage")?),
+        usage: domain.UsageSnapshot.from_codex(
+            tokens_at(last, "input_tokens"),
+            tokens_at(last, "cached_input_tokens"),
+            tokens_at(last, "output_tokens"),
+        ),
+    })
+}
+
+/// Codex runs its tools from inside a script, so the call itself doesn't say what ran.
+/// These records do: one per command and per patch, written when it finishes.
+priv fn parse_completed_item(completed: Option<std.json.DocNode>) -> ParseOutcome {
+    let .Some(item) = completed else { return unrecognized(["event_msg", "item_completed"]) }
+    let status: domain.EffectStatus = if str_at(item, "status") == .Some("completed") { .Confirmed } else { .Attempted }
+    let kind = type_of(item)
+    let effects = match kind {
+        "FileChange" => file_change_effects(item, status),
+        "CommandExecution" => executed_effects(item, status),
+        _ => {
+            if is_listed(BOOKKEEPING_COMPLETED_ITEMS, kind) { return .Bookkeeping }
+            return unrecognized(["event_msg", "item_completed", kind])
+        }
+    }
+    let changed = Lines {}
+    let tool_effects: Vec<ParsedEffect> = []
+    for effect in move effects {
+        match effect {
+            .Create { path, .. } | .Edit { path, .. } => changed.push(path),
+            .Read { .. } | .Exec { .. } => {}
+        }
+        tool_effects.push(ParsedEffect { call_id: .None, effect })
+    }
+    outcome(ParsedEvent { provenance: .ToolResult, text: changed.text, tool_effects }, Facts {})
+}
+
+priv fn file_change_effects(item: std.json.DocNode, status: domain.EffectStatus) -> Vec<domain.ToolEffect> {
+    let effects: Vec<domain.ToolEffect> = []
+    let .Some(changes) = item.get("changes") else { return effects }
+    for change in sorted_fields(changes) {
+        let path = str_at(change.value, "move_path") ?? change.key_str()
+        effects.push(if type_of(change.value) == "add" { .Create { path, status } } else { .Edit { path, status } })
+    }
+    effects
+}
+
+priv fn executed_effects(item: std.json.DocNode, status: domain.EffectStatus) -> Vec<domain.ToolEffect> {
+    let given = str_at(item, "cwd") ?? ""
+    let cwd = if given.starts_with("file://") { given[7..].clone() } else { given }
+    if files_read(item, cwd) is .Some(paths) { return [.Read { path: path.clone(), status } for path in paths] }
+    // `[shell, "-lc", script]`
+    let script = item.get("command").and_then { move command => command.at(2) }.and_then { move part => part.as_str() }
+    if script is .Some(text) { command_effects(text, .Some(cwd), status) } else { [] }
+}
+
+/// The files that a command reads, when Codex says that it does nothing else.
+priv fn files_read(item: std.json.DocNode, cwd: str) -> Option<Vec<str>> {
+    let commands = item.get("parsed_cmd")?
+    if !commands.is_array() || commands.len() == 0 { return .None }
+    let paths: Vec<str> = []
+    let each = commands.elems()
+    while each.next(commands) is .Some(command) {
+        if type_of(command) != "read" { return .None }
+        paths.push(std.path.join_in(.Posix, cwd, str_at(command, "path")?))
+    }
+    .Some(paths)
+}
+
+priv fn parse_response_item(payload: Option<std.json.DocNode>) -> ParseOutcome {
+    let .Some(item) = payload else { return unrecognized(["response_item"]) }
+    let kind = type_of(item)
+    let event = match kind {
+        "message" => ParsedEvent { provenance: message_provenance(item), text: content_text(item) },
+        // What another agent sent to this one. The part that it encrypts can't be archived.
+        "agent_message" => ParsedEvent { provenance: .Peer, text: content_text(item) },
+        "function_call" | "custom_tool_call" => {
+            let name = str_at(item, "name") ?? ""
+            let args = if item.get("arguments") is .Some(_) { item.get("arguments") } else { item.get("input") }
+            ParsedEvent {
+                provenance: .Assistant,
+                text: "[tool_call:$name] ${own_text(args)}",
+                tool_name: if name.is_empty() { .None } else { .Some(name) },
+            }
+        }
+        "function_call_output" | "custom_tool_call_output" => {
+            ParsedEvent { provenance: .ToolResult, text: own_text(item.get("output")) }
+        }
+        _ => {
+            if is_listed(BOOKKEEPING_RESPONSE_ITEMS, kind) { return .Bookkeeping }
+            return unrecognized(["response_item", kind])
+        }
+    }
+    outcome(event, Facts {})
+}
+
+priv fn content_text(item: std.json.DocNode) -> str {
+    let texts = Lines {}
+    let .Some(content) = item.get("content") else { return "" }
+    if content.as_str() is .Some(text) { return text }
+    let parts = content.elems()
+    while parts.next(content) is .Some(part) {
+        if str_at(part, "text") is .Some(text) { texts.push(text) }
+    }
+    texts.text
+}
+
+/// Codex gives its own instructions the `user` role too, so only what it says each part of a message is,
+/// such as `user.text` or `agents_md.instructions`, tells a prompt from them.
+priv fn message_provenance(message: std.json.DocNode) -> domain.Provenance {
+    // Empty in rows from versions that didn't record it.
+    let kinds = content_kinds(message)
+    match str_at(message, "role") ?? "" {
+        "user" => {
+            if kinds.is_empty() { return .Unattributed }
+            // Not all of `user.*`: `user.goal` is a reminder that Codex writes.
+            for kind in kinds {
+                if kind != "user.text" && kind != "user.image" { return .Reminder }
+            }
+            .Human
+        }
+        "assistant" => .Assistant,
+        "system" | "developer" => if is_listed(kinds, "hooks.additional_context") { .HookInjected } else { .System },
+        _ => .Unattributed,
+    }
+}
+
+priv fn content_kinds(message: std.json.DocNode) -> Vec<str> {
+    let kinds: Vec<str> = []
+    let metadata = message.get("internal_chat_message_metadata_passthrough")
+    let .Some(listed) = metadata.and_then { move m => m.get("content_item_kinds") } else { return kinds }
+    let each = listed.elems()
+    while each.next(listed) is .Some(kind) {
+        if kind.as_str() is .Some(name) { kinds.push(name) }
+    }
+    kinds
+}

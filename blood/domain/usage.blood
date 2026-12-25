@@ -25,6 +25,28 @@ pub fn UsageSnapshot.from_claude(input: u64, cache_creation: u64, cache_read: u6
     }
 }
 
+/// Codex: `input_tokens` already includes `cached_input_tokens`.
+pub fn UsageSnapshot.from_codex(input_total: u64, cached_input: u64, output: u64) -> UsageSnapshot {
+    UsageSnapshot {
+        context_tokens: input_total,
+        input_tokens: input_total.saturating_sub(cached_input),
+        cache_read_tokens: cached_input,
+        cache_write_tokens: 0,
+        output_tokens: output,
+    }
+}
+
+/// Antigravity (`agy`): `input_tokens` leaves out what came from the cache.
+pub fn UsageSnapshot.from_agy(input_uncached: u64, cache_read: u64, output: u64) -> UsageSnapshot {
+    UsageSnapshot {
+        context_tokens: input_uncached.saturating_add(cache_read),
+        input_tokens: input_uncached,
+        cache_read_tokens: cache_read,
+        cache_write_tokens: 0,
+        output_tokens: output,
+    }
+}
+
 /// Usage that a transcript row reports for one model reply. Several rows can report the same reply.
 @derive(Eq, Show)
 pub struct ReplyUsage { pub reply_id: str, pub usage: UsageSnapshot }

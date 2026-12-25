@@ -41,6 +41,9 @@ pub fn Provenance.from_name(name: str) -> Option<Provenance> {
     (try std.json.decode<Provenance>(std.json.encode(name))).ok()
 }
 
+/// Stands in for a compaction summary that the harness keeps encrypted.
+pub const NO_READABLE_SUMMARY: str = "Conversation compacted"
+
 @derive(Copy, Eq, Show, std.Json)
 @std.Json(rename_all: "snake_case")
 pub enum EffectStatus { Attempted, Confirmed }

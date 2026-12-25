@@ -6,7 +6,7 @@ namespace transcript
 priv const SYNTHETIC_MODEL: str = "<synthetic>"
 
 /// Types of row that are left out. One that is in neither of these lists is `Unrecognized`.
-priv const BOOKKEEPING: [str; 29] = [
+priv const CLAUDE_BOOKKEEPING: [str; 29] = [
     "agent-name",
     "ai-title",
     "api-request",
@@ -89,13 +89,6 @@ priv const BOOKKEEPING_ATTACHMENTS: [str; 48] = [
     "total_tokens_reminder",
 ]
 
-priv fn is_listed(names: [str], name: str) -> bool {
-    for listed in names {
-        if listed == name { return true }
-    }
-    false
-}
-
 priv fn parse_claude_row(row: std.json.DocNode) -> ParseOutcome {
     let kind = type_of(row)
     let parsed: Option<ParseOutcome> = match kind {
@@ -103,7 +96,7 @@ priv fn parse_claude_row(row: std.json.DocNode) -> ParseOutcome {
         "user" => parse_message(row, row.get("message").and_then { move message => message.get("content") }),
         "attachment" => .Some(parse_attachment(row)),
         "assistant" => parse_assistant(row),
-        _ => if is_listed(BOOKKEEPING, kind) { .Some(.Bookkeeping) } else { .None },
+        _ => if is_listed(CLAUDE_BOOKKEEPING, kind) { .Some(.Bookkeeping) } else { .None },
     }
     parsed ?? unrecognized([kind])
 }
@@ -150,15 +143,6 @@ priv fn parse_poll_events(attachment: std.json.DocNode) -> Option<ParseOutcome> 
         }
     }
     .Some(outcome(ParsedEvent { provenance: .ToolResult, text: results.text, tool_name: .Some("REPL") }, Facts {}))
-}
-
-/// Texts put together with a line break between them.
-priv struct Lines { text: str = "", is_empty: bool = true }
-
-priv fn Lines.push(mut lines: Lines, text: str) {
-    if !lines.is_empty { lines.text.push("\n") }
-    lines.is_empty = false
-    lines.text.push(text)
 }
 
 /// What the blocks of a message hold.
@@ -248,16 +232,6 @@ priv fn sender_of(envelope: std.json.DocNode, text: str) -> domain.Provenance {
     }
 }
 
-priv fn trim_start(text: str) -> view str {
-    let at: u64 = 0
-    while at < text.len() {
-        let c = text.decode_char(at)
-        if !std.text.is_whitespace(c.c) { break }
-        at += c.len
-    }
-    text[at..]
-}
-
 /// `.None` for a row without a message.
 priv fn parse_assistant(row: std.json.DocNode) -> Option<ParseOutcome> {
     let message = row.get("message")?
@@ -282,9 +256,7 @@ priv fn parse_assistant(row: std.json.DocNode) -> Option<ParseOutcome> {
                     for effect in move claude_tool_effects(name, input, cwd) {
                         tool_effects.push(ParsedEffect { call_id: str_at(block, "id"), effect })
                     }
-                    let json = std.bytes.Bytes.new()
-                    push_sorted(mut json, input)
-                    said.push("[tool_use:$name] ${json.to_str() ?? ""}")
+                    said.push("[tool_use:$name] ${json_text(input)}")
                 }
                 _ => {}
             }
@@ -311,13 +283,9 @@ priv fn reply_usage(row: std.json.DocNode, message: std.json.DocNode) -> Option<
     })
 }
 
-priv fn tokens_at(usage: std.json.DocNode, field: str) -> u64 {
-    usage.get(field).and_then { move tokens => tokens.as_u64() } ?? 0
-}
-
 priv fn claude_tool_effects(name: str, input: std.json.DocNode, cwd: Option<str>) -> Vec<domain.ToolEffect> {
     if name == "Bash" {
-        return if str_at(input, "command") is .Some(command) { command_effects(command, cwd) } else { [] }
+        return if str_at(input, "command") is .Some(command) { command_effects(command, cwd, .Attempted) } else { [] }
     }
     let path = str_at(input, "file_path") ?? str_at(input, "path") ?? ""
     if path.is_empty() { return [] }

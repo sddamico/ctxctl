@@ -1,4 +1,4 @@
-/// What the parsers read from a row's JSON.
+/// What the parsers share: reading a row's JSON, and putting texts together.
 namespace transcript
 
 /// The string at `key`, or `.None` for a value of another type.
@@ -7,25 +7,77 @@ priv fn str_at(object: std.json.DocNode, key: str) -> Option<str> { object.get(k
 /// The type that a row, or an object in it, says it has. Empty when it has none.
 priv fn type_of(object: std.json.DocNode) -> str { str_at(object, "type") ?? "" }
 
+priv fn object_at(object: std.json.DocNode, key: str) -> Option<std.json.DocNode> from { object } {
+    let value = object.get(key)?
+    if value.is_object() { .Some(value) } else { .None }
+}
+
+/// Zero when the row doesn't say.
+priv fn tokens_at(usage: std.json.DocNode, field: str) -> u64 {
+    usage.get(field).and_then { move tokens => tokens.as_u64() } ?? 0
+}
+
+priv fn is_listed(names: [str], name: str) -> bool {
+    for listed in names {
+        if listed == name { return true }
+    }
+    false
+}
+
+/// Texts put together with a line break between them.
+pub struct Lines { pub text: str = "", priv is_empty: bool = true }
+
+pub fn Lines.push(mut lines: Lines, text: str) {
+    if !lines.is_empty { lines.text.push("\n") }
+    lines.is_empty = false
+    lines.text.push(text)
+}
+
+priv fn trim_start(text: str) -> view str {
+    let at: u64 = 0
+    while at < text.len() {
+        let c = text.decode_char(at)
+        if !std.text.is_whitespace(c.c) { break }
+        at += c.len
+    }
+    text[at..]
+}
+
+/// A string's own text, any other value as JSON, and nothing for no value.
+priv fn own_text(node: Option<std.json.DocNode>) -> str {
+    let .Some(value) = node else { return "" }
+    value.as_str() ?? json_text(value)
+}
+
+priv fn json_text(node: std.json.DocNode) -> str {
+    let out = std.bytes.Bytes.new()
+    push_sorted(mut out, node)
+    out.to_str() ?? ""
+}
+
+/// An object's fields in the order of their keys. The last of two with one name counts.
+priv fn sorted_fields(object: std.json.DocNode) -> Vec<std.json.DocField> from { object } {
+    let fields: Vec<std.json.DocField> = []
+    let each = object.fields()
+    while each.next(object) is .Some(field) { fields.push(field) }
+    fields.reverse()
+    fields.sort_by { a, b => std.bytes.cmp(a.key(), b.key()) }
+    fields.dedup_by { a, b => a.key() == b.key() }
+    fields
+}
+
 /// Writes `node` with every object's keys in order, so that a value has one text however its harness wrote it.
 pub fn push_sorted(mut out: std.bytes.Bytes, node: std.json.DocNode) {
     match node.kind() {
         .Object => {
-            let fields: Vec<std.json.DocField> = []
-            let each = node.fields()
-            while each.next(node) is .Some(field) { fields.push(field) }
-            fields.sort_by { a, b => std.bytes.cmp(a.key(), b.key()) }
             out.push_byte('{')
             let is_first = true
-            for i in 0..fields.len() {
-                // The last of two with one name counts.
-                let is_replaced = i + 1 < fields.len() && fields[i].key() == fields[i + 1].key()
-                if is_replaced { continue }
+            for field in sorted_fields(node) {
                 if !is_first { out.push_byte(',') }
                 is_first = false
-                std.json.push_str_bytes(mut out, fields[i].key())
+                std.json.push_str_bytes(mut out, field.key())
                 out.push_byte(':')
-                push_sorted(mut out, fields[i].value)
+                push_sorted(mut out, field.value)
             }
             out.push_byte('}')
         }

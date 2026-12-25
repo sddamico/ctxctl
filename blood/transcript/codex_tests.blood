@@ -1,0 +1,15 @@
+namespace transcript
+
+test "a rollout's name ends with its thread" {
+    let thread = "0199c2f1-1e4a-7d02-9b11-2f60a7c4e5d8"
+    assert codex_thread_id("/s/2026/12/rollout-2026-12-01T10-11-12-$thread.jsonl") == .Some(thread)
+    for other in ["notes.jsonl", "rollout-2026-12-01T10-11-12.jsonl", "rollout-0199c2f1-1e4a-7d02-9b11-2f60a7c4e5dz.jsonl", ""] {
+        assert codex_thread_id(other) == .None
+    }
+}
+
+test "a rollout's first row names the directory of its session" {
+    assert codex_session_cwd("{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/work/app\"}}") == .Some("/work/app")
+    assert codex_session_cwd("{\"type\":\"session_meta\"}") == .None
+    assert codex_session_cwd("{") == .None
+}

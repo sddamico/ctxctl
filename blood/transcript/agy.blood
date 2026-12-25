@@ -1,0 +1,101 @@
+/// Reads the transcripts of Antigravity (`agy`).
+namespace transcript
+
+priv fn parse_agy_row(row: std.json.DocNode) -> ParseOutcome {
+    let text = str_at(row, "content") ?? ""
+    let is_cut_short = row.get("truncated_fields").map { move fields => fields.is_array() && fields.len() > 0 } ?? false
+    let payload: EventPayload = if is_cut_short { .Truncated { original_bytes: .None } } else { .Text }
+    let kind = type_of(row)
+    match kind {
+        "USER_INPUT" => {
+            let provenance: domain.Provenance = if str_at(row, "source") == .Some("USER_EXPLICIT") { .Human } else { .Unattributed }
+            outcome(ParsedEvent { provenance, payload, text }, Facts {})
+        }
+        "PLANNER_RESPONSE" => parse_reply(row, payload, text),
+        "GENERIC" => {
+            let confirmations: Vec<ToolConfirmation> = if step_of(row) is .Some(step) {
+                [ToolConfirmation { call_id: "$step", outcome: tool_outcome(row) }]
+            } else { [] }
+            outcome(ParsedEvent { provenance: .ToolResult, payload, text }, Facts { confirmations })
+        }
+        "SYSTEM_MESSAGE" | "ERROR_MESSAGE" | "CHECKPOINT" if text.is_empty() => .Bookkeeping,
+        // The `error` field of an `ERROR_MESSAGE` only repeats its content.
+        "SYSTEM_MESSAGE" | "ERROR_MESSAGE" => {
+            let is_meter = trim_start(text).starts_with(domain.METER_PREFIX)
+            let provenance: domain.Provenance = if is_meter { .HookInjected } else { .System }
+            outcome(ParsedEvent { provenance, payload, text }, Facts {})
+        }
+        "CHECKPOINT" => {
+            outcome(ParsedEvent { provenance: .CompactSummary, payload, text, is_compaction_boundary: true }, Facts {})
+        }
+        _ => unrecognized([kind]),
+    }
+}
+
+priv fn step_of(row: std.json.DocNode) -> Option<u64> { row.get("step_index")?.as_u64() }
+
+/// Results carry no call ID. They take the steps right after the reply, in call order.
+priv fn step_after(reply: Option<u64>, calls: u64) -> Option<str> {
+    let step = (try reply?.checked_add(calls)).ok()?
+    .Some("$step")
+}
+
+priv fn tool_outcome(step: std.json.DocNode) -> ToolOutcome {
+    let exit_code = step.get("exit_code").and_then { move code => code.as_i64() } ?? 0
+    match str_at(step, "status") ?? "" {
+        "DONE" => if exit_code == 0 { .Succeeded } else { .Failed },
+        "ERROR" | "INVALID" | "CANCELED" => .Failed,
+        // `RUNNING` is a command that `agy` moved to the background. It never gets a second row.
+        _ => .Unknown,
+    }
+}
+
+priv fn parse_reply(row: std.json.DocNode, move payload: EventPayload, content: str) -> ParseOutcome {
+    let step = step_of(row)
+    let said = Lines {}
+    if !content.is_empty() { said.push(content) }
+    let tool_effects: Vec<ParsedEffect> = []
+    let tool_name: Option<str> = .None
+    if row.get("tool_calls") is .Some(calls) && calls.is_array() {
+        for i in 0..calls.len() {
+            let .Some(call) = calls.at(i) else { break }
+            let name = str_at(call, "name") ?? ""
+            if tool_name is .None && !name.is_empty() { tool_name = .Some(name.clone()) }
+            let .Some(args) = call.get("args") else { continue }
+            let result_step = step_after(step, i + 1)
+            for effect in move agy_tool_effects(name, args) {
+                tool_effects.push(ParsedEffect { call_id: result_step.clone(), effect })
+            }
+            said.push("[tool_call:$name] ${json_text(args)}")
+        }
+    }
+    let facts = Facts { model: str_at(row, "model"), usage: agy_usage(row, step) }
+    outcome(ParsedEvent { provenance: .Assistant, payload, text: said.text, tool_name, tool_effects }, facts)
+}
+
+priv fn agy_usage(row: std.json.DocNode, step: Option<u64>) -> Option<domain.ReplyUsage> {
+    if row.get("input_tokens") is .None && row.get("cache_read_tokens") is .None { return .None }
+    .Some(domain.ReplyUsage {
+        reply_id: "${step?}",
+        usage: domain.UsageSnapshot.from_agy(
+            tokens_at(row, "input_tokens"),
+            tokens_at(row, "cache_read_tokens"),
+            tokens_at(row, "output_tokens"),
+        ),
+    })
+}
+
+priv fn agy_tool_effects(name: str, args: std.json.DocNode) -> Vec<domain.ToolEffect> {
+    let status = domain.EffectStatus.Attempted
+    if name == "run_command" {
+        // `agy` doesn't record the directory it ran in.
+        return if str_at(args, "CommandLine") is .Some(command) { command_effects(command, .None, status) } else { [] }
+    }
+    let path = str_at(args, "Path") ?? str_at(args, "TargetFile") ?? str_at(args, "AbsolutePath") ?? return []
+    match name {
+        "read_file" | "view_file" => [.Read { path, status }],
+        "edit_file" | "replace_file_content" | "multi_replace_file_content" => [.Edit { path, status }],
+        "write_file" | "write_to_file" => [.Create { path, status }],
+        _ => [],
+    }
+}

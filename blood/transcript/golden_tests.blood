@@ -42,26 +42,27 @@ priv fn describe_event(event: ParsedEvent) -> str {
     "\"payload\":$payload,\"provenance\":$provenance,\"indexed\":$text,\"tool_name\":$tool_name,\"effects\":[${std.text.join(effects, ",")}],\"is_compaction_boundary\":${event.is_compaction_boundary}"
 }
 
-priv fn sorted(node: std.json.DocNode) -> str {
-    let out = std.bytes.Bytes.new()
-    push_sorted(mut out, node)
-    out.to_str() ?? ""
-}
-
-test "a row of Claude Code is read as the Rust build does" {
+test "every row is read as the Rust build reads it" {
     provide { std.sys.Host } {
-        let golden = std.json.Doc.parse(std.sys.Fs.read_text("../tests/golden/claude.json")?)?
-        let .Some(cases) = golden.root().get("cases") else { fail std.NotFound {} }
-        assert cases.len() > 0
-        let parser = Parser.new(.Claude)
-        for i in 0..cases.len() {
-            let .Some(case) = cases.at(i) else { fail std.NotFound {} }
-            let .Some(output) = case.get("output") else { fail std.NotFound {} }
-            let input = str_at(case, "input") ?? ""
-            // The Rust build says what is wrong with a row, and nothing reads that.
-            let expected = if output.get("error") is .Some(_) { "\"invalid\"" } else { sorted(output) }
-            let described = std.json.Doc.parse(describe(parser.read(input)))?
-            assert "$input\n${sorted(described.root())}" == "$input\n$expected"
+        for harness in [domain.Harness.Claude, .Codex, .Agy] {
+            let golden = std.json.Doc.parse(std.sys.Fs.read_text("../tests/golden/${harness.as_str()}.json")?)?
+            let .Some(cases) = golden.root().get("cases") else { fail std.NotFound {} }
+            assert cases.len() > 0
+            let parser = Parser.new(harness)
+            for i in 0..cases.len() {
+                let .Some(case) = cases.at(i) else { fail std.NotFound {} }
+                let .Some(output) = case.get("output") else { fail std.NotFound {} }
+                let input = str_at(case, "input") ?? ""
+                // The Rust build says what is wrong with a row, and nothing reads that.
+                let expected = if output.get("error") is .Some(_) { "\"invalid\"" } else { json_text(output) }
+                let described = std.json.Doc.parse(describe(parser.read(input)))?
+                assert "$input\n${json_text(described.root())}" == "$input\n$expected"
+            }
         }
     }
+}
+
+test "the last of two fields with one name counts" {
+    let row = std.json.Doc.parse("{\"b\":1,\"a\":{\"y\":1,\"x\":2,\"y\":3},\"b\":4,\"b\":5}")?
+    assert json_text(row.root()) == "{\"a\":{\"x\":2,\"y\":3},\"b\":5}"
 }

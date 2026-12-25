@@ -30,7 +30,10 @@ pub enum ParseOutcome {
 /// An event without content isn't archived, and leaves only its facts.
 priv fn outcome(move event: ParsedEvent, move facts: Facts) -> ParseOutcome {
     let is_empty = event.payload is .Text && event.text.is_empty() && event.tool_effects.is_empty() && !event.is_compaction_boundary
-    if !is_empty { return .Event { event, facts } }
+    if is_empty { facts_only(facts) } else { .Event { event, facts } }
+}
+
+priv fn facts_only(move facts: Facts) -> ParseOutcome {
     if facts.is_empty() { .Bookkeeping } else { .Facts { facts } }
 }
 
@@ -101,6 +104,7 @@ pub fn Parser.read(mut p: Parser, line: str) -> ParseOutcome {
     if parsed is .Err(_) || !p.row.root().is_object() { return .Invalid }
     match p.harness {
         .Claude => parse_claude_row(p.row.root()),
-        .Codex | .Agy => .Invalid,
+        .Codex => parse_codex_row(p.row.root()),
+        .Agy => parse_agy_row(p.row.root()),
     }
 }

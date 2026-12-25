@@ -110,26 +110,36 @@ priv fn transcript_of_rows(rows: std.json.DocNode) -> Vec<u8> {
     bytes.into_vec()
 }
 
-test "a session of Claude Code is archived as the Rust build does" {
+priv fn session_of(harness: domain.Harness) -> domain.SessionKey {
+    match harness {
+        .Claude => .Claude { session_id: "session", agent_id: .None },
+        .Codex => .Codex { thread_id: "session" },
+        .Agy => .Agy { conversation_id: "session" },
+    }
+}
+
+test "a session is archived as the Rust build archives it" {
     provide { std.sys.Host, sqlite.Native } {
-        let golden = std.json.Doc.parse(std.sys.Fs.read_text("../tests/golden/claude_archive.json")?)?
-        let .Some(cases) = golden.root().get("cases") else { fail std.NotFound {} }
-        assert cases.len() > 0
-        for i in 0..cases.len() {
-            let .Some(case) = cases.at(i) else { fail std.NotFound {} }
-            let .Some(input) = case.get("input") else { fail std.NotFound {} }
-            let .Some(output) = case.get("output") else { fail std.NotFound {} }
-            let dir = std.r#test.TempDir.with_prefix("store-golden")?
-            defer dir.close()?
-            let path = dir.join("transcript.jsonl")?
-            std.sys.Fs.write(path, transcript_of_rows(input))?
-            let store = ArchiveStore.open(dir.join("state")?)?
-            let key: domain.SessionKey = .Claude { session_id: "session", agent_id: .None }
-            store.ingest_session(key, path)?
-            let conn = open_connection(archive_path(store, key))?
-            defer conn.close()
-            let archived = std.json.Doc.parse(all_of(conn)?)?
-            assert sorted(archived.root()) == sorted(output)
+        for harness in [domain.Harness.Claude, .Codex, .Agy] {
+            let golden = std.json.Doc.parse(std.sys.Fs.read_text("../tests/golden/${harness.as_str()}_archive.json")?)?
+            let .Some(cases) = golden.root().get("cases") else { fail std.NotFound {} }
+            assert cases.len() > 0
+            for i in 0..cases.len() {
+                let .Some(case) = cases.at(i) else { fail std.NotFound {} }
+                let .Some(input) = case.get("input") else { fail std.NotFound {} }
+                let .Some(output) = case.get("output") else { fail std.NotFound {} }
+                let dir = std.r#test.TempDir.with_prefix("store-golden")?
+                defer dir.close()?
+                let path = dir.join("transcript.jsonl")?
+                std.sys.Fs.write(path, transcript_of_rows(input))?
+                let store = ArchiveStore.open(dir.join("state")?)?
+                let key = session_of(harness)
+                store.ingest_session(key, path)?
+                let conn = open_connection(archive_path(store, key))?
+                defer conn.close()
+                let archived = std.json.Doc.parse(all_of(conn)?)?
+                assert sorted(archived.root()) == sorted(output)
+            }
         }
     }
 }

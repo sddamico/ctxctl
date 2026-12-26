@@ -42,23 +42,36 @@ priv fn describe_event(event: ParsedEvent) -> str {
     "\"payload\":$payload,\"provenance\":$provenance,\"indexed\":$text,\"tool_name\":$tool_name,\"effects\":[${std.text.join(effects, ",")}],\"is_compaction_boundary\":${event.is_compaction_boundary}"
 }
 
-test "every row is read as the Rust build reads it" {
+/// A harness's record of a shell command.
+priv fn shell_row(harness: domain.Harness, command: str) -> str {
+    let quoted = std.json.encode(if harness is .Agy { "cd /home/me/repo; $command" } else { command.clone() })
+    match harness {
+        .Claude => "{\"cwd\":\"/home/me/repo\",\"message\":{\"content\":[{\"id\":\"t1\",\"input\":{\"command\":$quoted},\"name\":\"Bash\",\"type\":\"tool_use\"}]},\"type\":\"assistant\"}",
+        .Codex => "{\"payload\":{\"item\":{\"command\":[\"/bin/zsh\",\"-lc\",$quoted],\"cwd\":\"file:///home/me/repo\",\"status\":\"completed\",\"type\":\"CommandExecution\"},\"type\":\"item_completed\"},\"type\":\"event_msg\"}",
+        .Agy => "{\"step_index\":4,\"tool_calls\":[{\"args\":{\"CommandLine\":$quoted},\"name\":\"run_command\"}],\"type\":\"PLANNER_RESPONSE\"}",
+    }
+}
+
+test "a parser reads a row the same way until its version goes up" {
     provide { std.sys.Host } {
-        for harness in [domain.Harness.Claude, .Codex, .Agy] {
-            let golden = std.json.Doc.parse(std.sys.Fs.read_text("../tests/golden/${harness.name()}.json")?)?
-            let .Some(cases) = golden.root().get("cases") else { fail std.NotFound {} }
-            assert cases.len() > 0
-            let parser = Parser.new(harness)
-            for i in 0..cases.len() {
-                let .Some(case) = cases.at(i) else { fail std.NotFound {} }
-                let .Some(output) = case.get("output") else { fail std.NotFound {} }
-                let input = str_at(case, "input") ?? ""
-                // The Rust build says what is wrong with a row, and nothing reads that.
-                let expected = if output.get("error") is .Some(_) { "\"invalid\"" } else { json_text(output) }
-                let described = std.json.Doc.parse(describe(parser.read(input)))?
-                assert "$input\n${json_text(described.root())}" == "$input\n$expected"
+        let unread = golden.transcripts("")?.len()
+        for harness in domain.Harness.values() {
+            let rows: Vec<str> = []
+            for transcript in golden.transcripts("${harness.name()}_")? {
+                rows.append_move(transcript.lines())
+                unread -= 1
             }
+            for row in golden.UNREADABLE_ROWS { rows.push(row.clone()) }
+            for command in shell_commands() { rows.push(shell_row(harness, command)) }
+
+            let version = golden.Version { name: "parser_version(${harness.name()})", value: parser_version(harness) }
+            let parser = Parser.new(harness)
+            golden.check(harness.name(), [version], rows) { row =>
+                json_text(std.json.Doc.parse(describe(parser.read(row)))?.root())
+            }?
         }
+        // Each is named after its harness.
+        assert unread == 0
     }
 }
 

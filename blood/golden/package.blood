@@ -1,0 +1,5 @@
+/// For the tests: compares what this build makes of its inputs with what `tests/golden/` recorded.
+Package {
+    name: "golden"
+    caps: [.Env, .Fs]
+}

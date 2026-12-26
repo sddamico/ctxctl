@@ -1,0 +1,65 @@
+/// An archive is rebuilt only when a version it was made with goes up. So the same input must give the
+/// same result until that version does, and `tests/golden/` holds the results of the versions in use.
+///
+/// This can't tell that a new input gives another result than it did before, because the code from before
+/// isn't here. `compare` runs every input recorded here through the last release too.
+namespace golden
+
+/// A constant that forces a rebuild when it goes up, and its value.
+pub struct Version { pub name: str, pub value: u32 }
+
+@derive(std.Json)
+priv struct Recorded { versions: std.json.Value, cases: Vec<Case> }
+
+@derive(std.Json)
+priv struct Case { input: std.json.Value, output: std.json.Value }
+
+priv const UPDATE: str = "UPDATE_GOLDEN=1 blood test -k 'goes up'"
+
+/// Rows that no parser takes anything from.
+pub const UNREADABLE_ROWS: [str; 4] = ["", "{", "[1]", "null"]
+
+/// The transcripts in `tests/fixtures/transcripts/` whose names start with `prefix`, which is their harness's.
+pub fn transcripts(prefix: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let dir = "../tests/fixtures/transcripts"
+    let names = [file.name.clone() for file in std.sys.Fs.list(dir)? if file.name.starts_with(prefix)]
+    names.sort()
+    let transcripts: Vec<str> = []
+    for name in names { transcripts.push(std.sys.Fs.read_text("$dir/$name")?) }
+    transcripts
+}
+
+/// Runs every recorded input again, even one that has since left `inputs`, and refuses to record another
+/// result for it until one of `versions` goes up. `run` returns JSON with its keys in order.
+pub fn check<I: std.Json>(
+    name: str,
+    versions: [Version],
+    inputs: [I],
+    run: |I| -> str fails E,
+) needs { std.sys.Env, std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.json.Bad, E } {
+    let path = "../tests/golden/$name.json"
+    let recorded = std.sys.Fs.read_text(path)?
+    let constants = ["${std.json.encode(version.name)}:${version.value}" for version in versions]
+    let cases = ["{\"input\":${std.json.encode(input)},\"output\":${run(input)?}}" for input in inputs]
+    let current = std.json.format_pretty(
+        "{\"versions\":{${std.text.join(constants, ",")}},\"cases\":[${std.text.join(cases, ",")}]}"
+    )?
+    if "$current\n" == recorded { return }
+
+    let before = std.json.decode<Recorded>(recorded)?
+    let is_raised = false
+    for version in versions {
+        let value = (before.versions.get(version.name) ?? .Null).as_u64() ?? 0
+        std.test.assert_msg(version.value.to_u64() >= value, "${version.name} went down from $value in $path")
+        if version.value.to_u64() > value { is_raised = true }
+    }
+    for case in before.cases {
+        let output = run(std.json.decode<I>(case.input.encode())?)?
+        std.test.assert_msg(
+            is_raised || std.json.Value.parse(output)? == case.output,
+            "This input gives another result, and no version is higher. Raise one of ${std.text.join(constants, ", ")}, then run `$UPDATE`.\ninput: ${case.input.encode()}\nwas: ${case.output.encode()}\nnow: $output",
+        )
+    }
+    std.test.assert_msg(std.sys.Env.var("UPDATE_GOLDEN") is .Some(_), "$path is out of date. Run `$UPDATE`")
+    std.sys.write_text(path, "$current\n")?
+}

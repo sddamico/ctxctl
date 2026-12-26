@@ -1171,21 +1171,15 @@
     },
     {
       "input": "{",
-      "output": {
-        "error": "invalid JSONL record: EOF while parsing an object at line 1 column 1"
-      }
+      "output": "invalid"
     },
     {
       "input": "[1]",
-      "output": {
-        "error": "invalid JSONL record: invalid type: sequence, expected a map at line 1 column 0"
-      }
+      "output": "invalid"
     },
     {
       "input": "null",
-      "output": {
-        "error": "invalid JSONL record: invalid type: null, expected a map at line 1 column 4"
-      }
+      "output": "invalid"
     },
     {
       "input": "{\"step_index\":4,\"tool_calls\":[{\"args\":{\"CommandLine\":\"cd /home/me/repo; cat > src/a.rs <<'EOF'\\nfn a() {}\\nEOF\"},\"name\":\"run_command\"}],\"type\":\"PLANNER_RESPONSE\"}",

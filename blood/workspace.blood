@@ -1,6 +1,6 @@
 Workspace {
     toolchain: "0.0.23"
-    members: ["planted", "domain", "transcript", "sqlite", "store", "render", "app", "ctxctl", "compare", "harness"]
+    members: ["planted", "domain", "transcript", "golden", "sqlite", "store", "render", "app", "ctxctl", "compare", "harness"]
     // What the HTTP server in the harness tests brings along.
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }

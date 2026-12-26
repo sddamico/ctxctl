@@ -202,7 +202,7 @@ fn a_parser_reads_a_row_the_same_way_until_its_version_goes_up() {
             rows.chain(commands).collect(),
             |row: &String| match parse_line(harness, row) {
                 Ok(outcome) => describe(outcome),
-                Err(e) => json!({ "error": e.to_string() }),
+                Err(_) => json!("invalid"),
             },
         );
     }

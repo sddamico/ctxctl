@@ -3,5 +3,5 @@ Package {
     name: "domain"
     caps: []
     test_caps: [.Env, .Fs]
-    test_deps: [Dep { name: "planted" }, Dep { name: "verify", source: .Blood }]
+    test_deps: [Dep { name: "golden", caps: [.Env, .Fs] }, Dep { name: "planted" }, Dep { name: "verify", source: .Blood }]
 }

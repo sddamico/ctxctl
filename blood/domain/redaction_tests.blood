@@ -1,18 +1,9 @@
 namespace domain
 
-@derive(std.Json)
-priv struct GoldenText { input: str, output: str }
-
-@derive(std.Json)
-priv struct GoldenTexts { cases: Vec<GoldenText> }
-
-test "a text is redacted as the Rust build does" {
+test "a text is redacted the same way until the version goes up" {
     provide { std.sys.Host } {
-        let golden = std.json.decode<GoldenTexts>(std.sys.Fs.read_text("../tests/golden/redactor.json")?)?
-        assert golden.cases.len() > 0
-        for text in golden.cases {
-            assert redact(text.input).as_str() == text.output
-        }
+        let version = golden.Version { name: "REDACTOR_VERSION", value: REDACTOR_VERSION }
+        golden.check("redactor", [version], texts_with_secrets()) { text => std.json.encode(redact(text).as_str()) }?
     }
 }
 

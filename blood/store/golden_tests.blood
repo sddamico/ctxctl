@@ -96,13 +96,9 @@ priv fn sorted(node: std.json.DocNode) -> str {
 }
 
 /// A transcript of these rows. JSON can't record a byte that isn't UTF-8, so U+FFFD stands for one.
-priv fn transcript_of_rows(rows: std.json.DocNode) -> Vec<u8> {
-    let text = ""
-    for i in 0..rows.len() {
-        if rows.at(i) is .Some(row) && row.as_str() is .Some(line) { text.push(line) }
-    }
+priv fn transcript_of_rows(rows: Vec<str>) -> Vec<u8> {
     let bytes = std.bytes.Bytes.new()
-    let parts = text.split("\u{FFFD}")
+    let parts = std.text.join(rows, "").split("\u{FFFD}")
     for i in 0..parts.len() {
         if i > 0 { bytes.push_byte(255) }
         bytes.push_str(parts[i])
@@ -110,28 +106,38 @@ priv fn transcript_of_rows(rows: std.json.DocNode) -> Vec<u8> {
     bytes.into_vec()
 }
 
-test "a session is archived as the Rust build archives it" {
+/// All that an archive holds once it has ingested a transcript of these rows.
+priv fn archived(
+    harness: domain.Harness,
+    rows: Vec<str>,
+) -> str needs { Storage, std.sys.Env } fails { domain.TranscriptNotFound, std.sys.IoError, sqlite.Error, std.json.Bad } {
+    let dir = std.r#test.TempDir.with_prefix("store-golden")?
+    defer dir.close_quiet()
+    let path = "${dir.path()}/transcript.jsonl"
+    std.sys.Fs.write(path, transcript_of_rows(rows))?
+    let store = ArchiveStore.open("${dir.path()}/state")?
+    let key = session_of(harness)
+    store.ingest_session(key, path)?
+    let conn = open_connection(archive_path(store, key))?
+    defer conn.close()
+    sorted(std.json.Doc.parse(all_of(conn)?)?.root())
+}
+
+/// Raising any of the versions rebuilds the archive, so any may explain a change.
+test "a session is archived the same way until a version goes up" {
     provide { std.sys.Host, sqlite.Native } {
-        for harness in [domain.Harness.Claude, .Codex, .Agy] {
-            let golden = std.json.Doc.parse(std.sys.Fs.read_text("../tests/golden/${harness.name()}_archive.json")?)?
-            let .Some(cases) = golden.root().get("cases") else { fail std.NotFound {} }
-            assert cases.len() > 0
-            for i in 0..cases.len() {
-                let .Some(case) = cases.at(i) else { fail std.NotFound {} }
-                let .Some(input) = case.get("input") else { fail std.NotFound {} }
-                let .Some(output) = case.get("output") else { fail std.NotFound {} }
-                let dir = std.r#test.TempDir.with_prefix("store-golden")?
-                defer dir.close()?
-                let path = dir.join("transcript.jsonl")?
-                std.sys.Fs.write(path, transcript_of_rows(input))?
-                let store = ArchiveStore.open(dir.join("state")?)?
-                let key = session_of(harness)
-                store.ingest_session(key, path)?
-                let conn = open_connection(archive_path(store, key))?
-                defer conn.close()
-                let archived = std.json.Doc.parse(all_of(conn)?)?
-                assert sorted(archived.root()) == sorted(output)
-            }
+        for harness in domain.Harness.values() {
+            let sessions = [["$row\n" for row in transcript.lines()] for transcript in golden.transcripts("${harness.name()}_")?]
+            // A row that the harness is still writing has no newline.
+            let unreadable = ["$row\n" for row in golden.UNREADABLE_ROWS]
+            unreadable.push("{\"type\":")
+            sessions.push(unreadable)
+            let versions = [
+                golden.Version { name: "REDACTOR_VERSION", value: domain.REDACTOR_VERSION },
+                golden.Version { name: "SCHEMA_VERSION", value: SCHEMA_VERSION },
+                golden.Version { name: "parser_version(${harness.name()})", value: transcript.parser_version(harness) },
+            ]
+            golden.check("${harness.name()}_archive", versions, sessions) { rows => archived(harness, rows)? }?
         }
     }
 }

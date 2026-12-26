@@ -96,24 +96,52 @@ test "every session is listed with the rows it left out, even if an archive is b
     }
 }
 
+/// A machine where every program answers `--version`, or where there is none.
+priv layer EveryProgram(is_there: bool): std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        if !is_there { fail std.sys.IoError { path: cmd.program.clone(), kind: .NotFound } }
+        std.sys.Output { status: .Code { code: 0 }, stdout: "1.0.0\n", stderr: "" }
+    }
+    fn self_path() -> str { "" }
+    fn pid() -> u32 { 1 }
+    fn kill(_pid: u64, _sig: i32) {}
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+test "doctor fails without the harness, and leaves no archive behind" {
+    provide { std.sys.Host, sqlite.Native } {
+        let dir = std.r#test.TempDir.with_prefix("ctxctl")?
+        defer dir.close_quiet()
+        provide { EveryProgram(false) } {
+            let done = ran(dir.path(), "doctor codex", "")?
+            assert done.code == 1 && done.out.contains("[fail] `codex`")
+        }
+        assert !std.sys.Fs.exists(config_in(dir.path()).state_dir)?
+    }
+}
+
 test "doctor fails while another user can read the archive, and repairs nothing" {
     provide { std.sys.Host, sqlite.Native } {
         let dir = std.r#test.TempDir.with_prefix("ctxctl")?
         defer dir.close_quiet()
         let state = config_in(dir.path()).state_dir
         let private = "[ok] only you can read the archive in $state"
-        ran(dir.path(), "doctor codex", "")?
-        assert !std.sys.Fs.exists(state)?
-
         assert ran(dir.path(), "inspect", "")?.code == 0
-        assert ran(dir.path(), "doctor codex", "")?.out.contains(private)
+        provide { EveryProgram(true) } {
+            let done = ran(dir.path(), "doctor codex", "")?
+            assert done.code == 0 && done.out.contains(private)
+        }
         let open = std.sys.command("chmod")
         open.args = ["777", state.clone()]
         let _ = std.sys.Process.run(open)?
-        for _ in 0..2 {
-            let done = ran(dir.path(), "doctor codex", "")?
-            assert done.code == 1 && !done.out.contains(private)
-            assert done.out.contains("[fail] $state is open to other users (mode 0777)")
+        // Twice, because a check that repairs what it reports finds nothing the second time.
+        provide { EveryProgram(true) } {
+            for _ in 0..2 {
+                let done = ran(dir.path(), "doctor codex", "")?
+                assert done.code == 1 && !done.out.contains(private)
+                assert done.out.contains("[fail] $state is open to other users (mode 0777)")
+            }
         }
     }
 }

@@ -89,6 +89,32 @@ test "a call without a session of its own is refused" {
     }
 }
 
+test "a search leaves out an event it can't read back and says so" {
+    provide { std.sys.Host, sqlite.Native } {
+        let t = test_app()?
+        defer close_app(move t)
+        // Ingest checks only the start and the end of what it has indexed, so the change must be between them.
+        let prompts = ["the port is $word ${"x".repeat(600)}" for word in ["first", "second", "third"]]
+        let binding = pinned(t, prompts, .Claude)?
+        let search = "{\"query\":\"the port is\"}"
+        let whole = std.json.Value.parse(told(t.ctx, binding, "context_search", search, "")?.text)?
+        assert member(whole, "hits").len() == 3 && member(whole, "unreadable_events") == .Null
+
+        let rows = prompts.map { text => prompt_row(.Claude, text) }
+        rows[1] = "${"#".repeat(rows[1].len() - 1)}\n"
+        // Into the same file, because another one would be indexed from the start.
+        let file = std.sys.Fs.open("${t.dir.path()}/transcript.jsonl", .Truncate)?
+        defer std.sys.close_quiet(move file)
+        std.sys.Fs.write_all(file, std.text.join(rows, ""))?
+        let found = std.json.Value.parse(told(t.ctx, binding, "context_search", search, "")?.text)?
+        assert member(found, "hits").len() == 2 && member(found, "unreadable_events").as_u64() == .Some(1)
+
+        let read = told(t.ctx, binding, "context_read", "{\"event_seq\":2}", "")?
+        assert read.is_error
+        assert read.text == "event 2 can't be read back: the transcript changed after it was indexed"
+    }
+}
+
 test "archived text can't close the frame around it" {
     provide { std.sys.Host, sqlite.Native } {
         let t = test_app()?

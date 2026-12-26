@@ -82,7 +82,7 @@ test "a turn has one meter" {
     }
 }
 
-test "agy's meter can be turned off" {
+test "agy's meter can be turned off, and no other harness's" {
     provide { std.sys.Host, sqlite.Native } {
         let dir = test_dir()?
         defer dir.close_quiet()
@@ -93,5 +93,10 @@ test "agy's meter can be turned off" {
             let hook = HookIdentity.Agy { conversation_id: "c1", artifacts_dir: dir.join("c1")? }
             assert CtxApp.open(config)?.turn_started(hook.bind()?)? is .Some(_) == is_on
         }
+        let path = dir.join("s1.jsonl")?
+        write(path, sample("claude_sample")?)?
+        let config = test_config(dir.path())
+        config.agy_meter = false
+        assert CtxApp.open(config)?.turn_started(claude_session("s1", path)?)? is .Some(_)
     }
 }

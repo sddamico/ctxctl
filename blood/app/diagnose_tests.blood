@@ -64,8 +64,14 @@ test "a Claude plugin is on only if the deciding file turns it on and it is inst
         assert check_claude(config) == [.NoBaseUrl, .NoPlugin { harness: .Claude }]
         write(user, "{\"enabledPlugins\":{\"other@ctxctl\":true,\"ctxctl@ctxctl\":true}}")?
         assert check_claude(config) == [.NoBaseUrl, .PluginNotInstalled { plugin: plugin.clone(), path: user.clone() }]
-        write(dir.join("claude/plugins/installed_plugins.json")?, "{\"version\":2,\"plugins\":{\"ctxctl@ctxctl\":[]}}")?
+        let record = dir.join("claude/plugins/installed_plugins.json")?
+        write(record, "{\"version\":2,\"plugins\":{\"ctxctl@ctxctl\":[]}}")?
         assert check_claude(config) == [.NoBaseUrl, .PluginOn { plugin: plugin.clone(), path: user }]
+        write(record, "oops")?
+        assert check_claude(config) == [
+            .NoBaseUrl,
+            .ConfigUnreadable { path: record, why: .Malformed { line: 1, column: 1 } },
+        ]
         write(project, "{\"enabledPlugins\":{\"ctxctl@ctxctl\":false}}")?
         assert check_claude(config) == [.NoBaseUrl, .PluginOff { plugin, path: project }]
     }
@@ -95,6 +101,19 @@ test "a base URL is reported where it is set and without its value" {
         let findings = check_claude(config)
         assert findings.contains(.BaseUrl { set_in: .File { path: user } })
         assert !std.text.show(findings).contains("gateway")
+    }
+}
+
+test "a tool search setting is reported from the file that decides" {
+    provide { std.sys.Host } {
+        let dir = test_dir()?
+        defer dir.close_quiet()
+        let config = claude_config(dir.path())
+        config.enable_tool_search = .Some("auto")
+        assert check_claude(config).contains(.ToolSearch { value: "auto", set_in: .Environment })
+        let user = dir.join("user.json")?
+        write(user, "{\"env\":{\"ENABLE_TOOL_SEARCH\":\"false\"}}")?
+        assert check_claude(config).contains(.ToolSearch { value: "false", set_in: .File { path: user } })
     }
 }
 

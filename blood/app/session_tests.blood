@@ -137,6 +137,11 @@ test "a Codex call goes to the rollout that its last hook named" {
         write(rollout, sample("codex_sample")?)?
         let _ = t.app.turn_started(HookIdentity.Codex { rollout: rollout.clone() }.bind()?)?
         assert bound(t.app.bind_call(codex_call(THREADS[0]))?) == "codex:${THREADS[0]} $rollout"
+        // Codex can move it later, such as into its archive.
+        let moved = t.dir.join("codex/sessions/2026/12/16/${std.path.file_name(rollout)?}")?
+        write(moved, "")?
+        std.sys.Fs.remove(rollout)?
+        assert bound(t.app.bind_call(codex_call(THREADS[0]))?) == "codex:${THREADS[0]} $moved"
     }
 }
 

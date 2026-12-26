@@ -73,10 +73,40 @@ test "an archive made by older code is replaced" {
             assert ingest(s)?.rebuilt == .Some(.OlderArchive)
             assert !std.sys.Fs.exists("$prefix$older.db")?
         }
-        let newer = "$prefix-${schema + 1}.$parser.$redactor.db"
-        std.sys.Fs.rename(archive, newer)?
-        assert ingest(s)?.rebuilt == .None
-        assert std.sys.Fs.exists(newer)?
+    }
+}
+
+test "two versions of ctxctl keep an archive each" {
+    provide { std.sys.Host, sqlite.Native } {
+        let s = test_session(prompt_row("one"))?
+        defer close_session(move s)
+        ingest(s)?
+        let prefix = std.path.join(s.store.sessions_dir, session_prefix(s.key.canonical_id()))
+        let older = "$prefix.db"
+        // A later ctxctl may name its files in another way.
+        let newer: Vec<str> = ["$prefix-${SCHEMA_VERSION + 1}.1.1.db", "$prefix-1.1.1.1.db", "$prefix-later.db"]
+        let theirs = newer.clone()
+        theirs.push(older.clone())
+        for file in theirs { std.sys.write_text(file, "theirs")? }
+
+        append_rows(s, prompt_row("two"))?
+        assert ingest(s)?.new_events == 1
+        for file in theirs { assert std.sys.Fs.read_text(file)? == "theirs" }
+
+        // An older ctxctl that indexes a session again must not make the newer one do so too.
+        std.sys.Fs.remove(archive_path(s.store, s.key))?
+        // Looking for this version's archive doesn't make an empty one.
+        if s.store.archive_of(s.key)? is .Some(found) {
+            found.close()
+            assert false
+        }
+        assert !std.sys.Fs.exists(archive_path(s.store, s.key))?
+        ingest(s)?
+        assert !std.sys.Fs.exists(older)?
+        for file in newer { assert std.sys.Fs.read_text(file)? == "theirs" }
+
+        assert s.store.purge_session(s.key.canonical_id())?
+        assert std.sys.Fs.list(s.store.sessions_dir)?.is_empty()
     }
 }
 

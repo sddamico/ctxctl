@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  # A harness release can change its tools or transcripts without any change here.
+  schedule:
+    - cron: "47 9 * * *"
+  workflow_dispatch:
 jobs:
   test:
     strategy:

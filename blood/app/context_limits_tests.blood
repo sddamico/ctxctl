@@ -5,6 +5,7 @@ test "token counts read as the harnesses read them" {
         ("200000", Option<u64>.Some(200_000)),
         (" 200k ", .Some(200_000)),
         ("0.5M", .Some(500_000)),
+        ("1m", .Some(1_000_000)),
         ("0", .None),
         ("-5k", .None),
         ("k", .None),
@@ -16,7 +17,7 @@ test "token counts read as the harnesses read them" {
     }
     assert parse_compact_at("80%") == .Some(.PercentOfWindow { percent: 80.0 })
     assert parse_compact_at("800K") == .Some(.Tokens { tokens: 800_000 })
-    assert parse_compact_at("120%") == .None
+    assert parse_compact_at("0%") == .None && parse_compact_at("120%") == .None
 }
 
 /// Claude Code's settings files, highest precedence first, holding `contents`.
@@ -116,7 +117,7 @@ test "the closest trusted Codex config decides" {
     provide { std.sys.Host } {
         let dir = test_dir()?
         defer dir.close_quiet()
-        let repo = dir.join("repo")?
+        let repo = dir.join("work/repo")?
         std.sys.Fs.make_dir_all("$repo/.git")?
         std.sys.Fs.make_dir_all("$repo/app/src")?
         let limits = ContextLimits { codex_home: dir.join(".codex")?, cwd: .Some("$repo/app/src") }
@@ -126,6 +127,8 @@ test "the closest trusted Codex config decides" {
         let trusting = "model_auto_compact_token_limit = 200000\n[projects.\"$repo\"]\ntrust_level = \"trusted\"\n$old_profile"
 
         write(user, trusting)?
+        // Above the repository, where Codex doesn't look.
+        write(dir.join("work/.codex/config.toml")?, "model_auto_compact_token_limit = 100000")?
         assert limit_of(limits, .Codex) == "user config.toml 200000"
         write("$repo/.codex/config.toml", "model_auto_compact_token_limit = 300000")?
         assert limit_of(limits, .Codex) == "project config.toml 300000"
@@ -135,6 +138,17 @@ test "the closest trusted Codex config decides" {
         assert limit_of(limits, .Codex) == "user config.toml 200000"
         write(user, "model_auto_compact_token_limit = 200000\nmodel_auto_compact_token_limit_scope = \"body_after_prefix\"")?
         assert limit_of(limits, .Codex) == "none"
+    }
+}
+
+test "a session in the home directory has one Codex config" {
+    provide { std.sys.Host } {
+        let dir = test_dir()?
+        defer dir.close_quiet()
+        let home = dir.path().clone()
+        write("$home/.codex/config.toml", "model_auto_compact_token_limit = 200000\n[projects.\"$home\"]\ntrust_level = \"trusted\"\n")?
+        let limits = ContextLimits { codex_home: "$home/.codex", cwd: .Some(home) }
+        assert limit_of(limits, .Codex) == "user config.toml 200000"
     }
 }
 

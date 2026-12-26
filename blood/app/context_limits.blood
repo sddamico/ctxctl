@@ -240,7 +240,6 @@ priv fn is_trusted(projects: toml.Value, dirs: [str]) -> bool {
 priv fn ancestors(dir: str) -> Vec<str> {
     let dirs: Vec<str> = [dir.clone()]
     while std.path.parent_view(dirs[dirs.len() - 1]) is .Some(parent) {
-        if parent.is_empty() || parent == dirs[dirs.len() - 1] { break }
         dirs.push(parent.to_owned())
     }
     dirs

@@ -75,13 +75,15 @@ test "a session adds up the final usage of each reply" (seed: u64) {
         let session = SessionUsage {}
         let expected = UsageSnapshot {}
         let expected_cost = 0.0
+        let has_prices = true
         let replies = 1 + t.pick(19)
         for n in 0..replies {
-            let model = [OPUS, HAIKU][t.pick(2)]
+            let model: Option<str> = match t.pick(3) { 0 => .Some(OPUS), 1 => .Some(HAIKU), _ => .None }
+            let reported: Option<RedactedName> = if model is .Some(name) { .Some(redact_name(name)) } else { .None }
             let final_usage = UsageSnapshot {}
             for _ in 0..1 + t.pick(4) {
                 final_usage = UsageSnapshot.from_claude(t.pick(2_000_000), t.pick(2_000_000), t.pick(2_000_000), t.pick(2_000_000))
-                session.record(.Some(redact_name(model)), ReplyUsage { reply_id: "reply-$n", usage: final_usage })
+                session.record(reported.clone(), ReplyUsage { reply_id: "reply-$n", usage: final_usage })
             }
             expected = UsageSnapshot {
                 context_tokens: final_usage.context_tokens,
@@ -90,9 +92,14 @@ test "a session adds up the final usage of each reply" (seed: u64) {
                 cache_write_tokens: expected.cache_write_tokens + final_usage.cache_write_tokens,
                 output_tokens: expected.output_tokens + final_usage.output_tokens,
             }
-            expected_cost += (lookup_model(model).map { move spec => spec.estimate_cost_usd(final_usage) }) ?? 0.0
+            if model is .Some(name) {
+                expected_cost += (lookup_model(name).map { move spec => spec.estimate_cost_usd(final_usage) }) ?? 0.0
+            } else { has_prices = false }
         }
-        let difference = (session.estimate_cost_usd() ?? 0.0) - expected_cost
-        session.turns == replies && session.cumulative() == expected && difference < 1e-6 && difference > -1e-6
+        // One reply without a price leaves the session without one.
+        let has_right_cost = if session.estimate_cost_usd() is .Some(cost) {
+            has_prices && cost - expected_cost < 1e-6 && expected_cost - cost < 1e-6
+        } else { !has_prices }
+        session.turns == replies && session.cumulative() == expected && has_right_cost
     }
 }

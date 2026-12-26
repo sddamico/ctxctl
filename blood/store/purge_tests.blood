@@ -108,6 +108,8 @@ test "purging by age keeps the sessions seen since" {
         assert left == ["agy:day-25", "agy:day-20"]
         assert s.store.latest_workspace_snapshot(agy("day-10"))? == .None
         assert s.store.purge_older_than(10)? == 1
+        assert !std.sys.Fs.exists(archive_path(s.store, agy("day-20")))?
+        assert std.sys.Fs.exists(archive_path(s.store, agy("day-25")))?
         assert s.store.purge_all()? == 1
         assert s.store.sessions()?.is_empty()
     }

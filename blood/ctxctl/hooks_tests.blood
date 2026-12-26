@@ -144,6 +144,21 @@ test "a hook that runs before the transcript exists has nothing to report" {
     }
 }
 
+test "a hook says on stderr which of its steps failed" {
+    provide { std.sys.Host, sqlite.Native } {
+        let dir = std.r#test.TempDir.with_prefix("ctxctl")?
+        defer dir.close_quiet()
+        // A directory can't be read as a transcript.
+        let transcript = "${dir.path()}/s1.jsonl"
+        std.sys.Fs.make_dir_all(transcript)?
+        for hook in ["claude pre-compact", "claude session-start"] {
+            let input = "{\"session_id\":\"s1\",\"source\":\"compact\",\"transcript_path\":\"$transcript\"}"
+            let done = ran(dir.path(), "hook $hook", input)?
+            assert done.code == 0 && done.err.starts_with("ctxctl: could not index the session: ")
+        }
+    }
+}
+
 test "an archive that won't open fails a command but not a hook" {
     provide { std.sys.Host, sqlite.Native } {
         let dir = std.r#test.TempDir.with_prefix("ctxctl")?

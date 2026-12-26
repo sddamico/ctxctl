@@ -10,7 +10,7 @@ test "a cursor from another redactor is stale, and any other text is no cursor" 
     }
 }
 
-test "the pages of a read fit and join up to the whole text" (seed: u64) {
+test "the pages of a read are as long as fits and join up to the whole text" (seed: u64) {
     verify.property(seed: seed, trials: 60) { mut t =>
         let text = redact(t.utf8(300))
         let most = 1 + t.pick(40)
@@ -33,6 +33,9 @@ test "the pages of a read fit and join up to the whole text" (seed: u64) {
             fits = fits && (shown.as_str().len() <= most || shown.char_len() == 1)
             joined.push(shown.as_str())
             let .Some(next) = page.next_cursor else { break }
+            // It could not have held one more character.
+            let (longer, _) = text.slice_chars(offset, shown.char_len() + 1)
+            fits = fits && longer.as_str().len() > most
             offset = next.char_offset
         }
         fits && joined == text.as_str()

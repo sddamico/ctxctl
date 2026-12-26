@@ -109,6 +109,8 @@ test "a hook says on stderr what it can't use and lets the harness carry on" {
         ] {
             assert complaint(dir.path(), hook, input)? == "${could_not_read}missing field `$field`\n"
         }
+        let mistyped = complaint(dir.path(), "claude post-tool-batch", "{\"session_id\":1,\"transcript_path\":\"/none/s1.jsonl\"}")?
+        assert mistyped.starts_with(could_not_read) && !mistyped.contains("missing")
         let unnamed = complaint(dir.path(), "codex user-prompt-submit", "{\"transcript_path\":\"/none/rollout.jsonl\"}")?
         assert unnamed.starts_with("ctxctl: could not tell which session this is: ")
     }
@@ -167,7 +169,8 @@ test "an archive that won't open fails a command but not a hook" {
         for hook in HOOKS {
             assert complaint(dir.path(), hook, "{}")?.starts_with("ctxctl: could not open the archive: ")
         }
-        assert ran(dir.path(), "inspect", "")?.code == 1
+        let done = ran(dir.path(), "inspect", "")?
+        assert done.code == 1 && done.err.starts_with("ctxctl: could not open the archive: ")
     }
 }
 

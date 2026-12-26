@@ -73,6 +73,13 @@ test "a broken archive is explained on stderr and not to the agent" {
     }
 }
 
+test "the agent is told to try again when the archive is only busy" {
+    provide { std.sys.Host } {
+        assert no_archive(.Busy).message.contains("try again")
+        assert !no_archive(.File { path: "/a", kind: .Denied }).message.contains("try again")
+    }
+}
+
 test "every session is listed with the rows it left out, even if an archive is broken" {
     provide { std.sys.Host, sqlite.Native } {
         let dir = std.r#test.TempDir.with_prefix("ctxctl")?

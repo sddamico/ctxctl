@@ -339,3 +339,48 @@ test "a message is answered as JSON-RPC says" {
         assert broken.starts_with("{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"parse error: ")
     }
 }
+
+/// Values that a schema allows, and some just outside of it.
+priv fn samples(schema: std.json.Value) -> (Vec<str>, Vec<str>) {
+    let names = member(schema, "enum")
+    match member(schema, "type").as_str() ?? "" {
+        "integer" => {
+            let (min, max) = (member(schema, "minimum").as_u64() ?? 0, member(schema, "maximum").as_u64() ?? std.u64.MAX)
+            (["$min", "$max"], ["${min - 1}", "${max}0"])
+        }
+        "array" => ([member(member(schema, "items"), "enum").encode()], ["[]", "[\"other\"]"]),
+        "string" if names.len() > 0 => ([member_at(names, at).encode() for at in 0..names.len()], ["\"other\""]),
+        "string" if member(schema, "minLength").as_u64() == .Some(1) => (["\"x\""], ["\"\""]),
+        "string" => (["\"\""], ["1"]),
+        _ => ([], []),
+    }
+}
+
+priv fn is_taken(tool: str, arguments: str) -> bool fails { std.json.Bad } {
+    (try tool_call(tool, std.json.Value.parse(arguments)?)) is .Ok(_)
+}
+
+test "a tool takes what its schema allows and nothing else" {
+    for tool in tools() {
+        let schema = std.json.Value.parse(std.json.encode(definition(tool).input_schema))?
+        let properties = member(schema, "properties")
+        assert member(schema, "additionalProperties").as_bool() == .Some(false)
+        assert properties.len() == tool.arguments.len()
+        for argument in tool.arguments {
+            let needed: Vec<str> = []
+            for other in tool.arguments {
+                if other.name == argument.name || !(other.without is .Refusal) { continue }
+                needed.push("\"${other.name}\":${samples(member(properties, other.name)).0[0]},")
+            }
+            let start = "{${std.text.join(needed, "")}\"${argument.name}\":"
+            let property = member(properties, argument.name)
+            let (allowed, refused) = samples(property)
+            assert !allowed.is_empty()
+            for value in allowed { assert is_taken(tool.name, "$start$value}")? }
+            for value in refused { assert !is_taken(tool.name, "$start$value}")? }
+            // `null` when it has no default, which a call may send for what it leaves out.
+            let default = member(property, "default").encode()
+            assert is_taken(tool.name, "$start$default}")? == !(argument.without is .Refusal)
+        }
+    }
+}

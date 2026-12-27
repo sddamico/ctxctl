@@ -1,7 +1,7 @@
 #[path = "../../../tests/support/planted_secret.rs"]
 mod planted_secret;
 
-use ctxctl_domain::{ModelCatalog, Redactor, ReplyUsage, SessionUsage, UsageSnapshot};
+use ctxctl_domain::{ModelCatalog, Redactor, ReplyUsage, SessionUsage, Turn, UsageSnapshot};
 use planted_secret::{PlantedSecret, planted_secret};
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -45,7 +45,10 @@ fn a_session_adds_up_the_final_usage_of_each_reply(
                 reply_id: format!("reply-{n}"),
                 usage,
             };
-            session.record(MODELS[*model].map(|model| Redactor.redact_name(model)), reply);
+            session.record(Turn {
+                model: MODELS[*model].map(|model| Redactor.redact_name(model)),
+                reply,
+            });
         }
     }
 

@@ -216,7 +216,7 @@ priv fn Writer.open(conn: sqlite.Connection, last_seq: u64) -> Writer needs { sq
     errdefer confirm_tool_call.finalize()
     let insert_model_change = conn.prepare("INSERT INTO model_changes (seq, model, context_window) VALUES (?1, ?2, ?3)")?
     errdefer insert_model_change.finalize()
-    let insert_reply = conn.prepare("INSERT INTO replies (seq, reply_id, model, usage_json) VALUES (?1, ?2, ?3, ?4)")?
+    let insert_reply = conn.prepare("INSERT INTO replies (seq, reply_id, model, usage_json, turn, earlier_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?
     errdefer insert_reply.finalize()
     let count_skipped = conn.prepare(
         """
@@ -356,29 +356,20 @@ priv fn bind_optional_text(
 /// What the rows so far say about the model and its replies, to tell what a new row changes.
 priv struct LatestFacts {
     model: Option<str> = .None,
+    /// The model's, kept because redacting it again for each reply is slow.
+    name: Option<domain.RedactedName> = .None,
     context_window: Option<u64> = .None,
-    reply: Option<ModelReply> = .None,
+    usage: domain.SessionUsage,
 }
 
-/// A reply, with the model it came from.
-@derive(Eq)
-priv struct ModelReply { model: Option<str>, reply: domain.ReplyUsage }
-
 priv fn LatestFacts.load(conn: sqlite.Connection) -> LatestFacts needs { sqlite.Native } fails { sqlite.Error } {
-    let latest = LatestFacts {}
+    let latest = LatestFacts { usage: usage_in(conn)? }
     let change = conn.prepare("SELECT model, context_window FROM model_changes ORDER BY id DESC LIMIT 1")?
     defer change.finalize()
     if change.step()? {
         latest.model = optional_text(change, 0)?
+        latest.name = redacted_name(latest.model)
         latest.context_window = optional_u64(change, 1)?
-    }
-    let reply = conn.prepare("SELECT model, reply_id, usage_json FROM replies ORDER BY id DESC LIMIT 1")?
-    defer reply.finalize()
-    if reply.step()? {
-        latest.reply = .Some(ModelReply {
-            model: optional_text(reply, 0)?,
-            reply: domain.ReplyUsage { reply_id: reply.text(1)?, usage: json_in(reply, 2)? },
-        })
     }
     latest
 }
@@ -413,7 +404,10 @@ priv fn Writer.record(mut w: Writer, move facts: transcript.Facts) needs { sqlit
 
     let changes_model = model is .Some(_) && model != w.latest.model
     let changes_window = context_window is .Some(_) && context_window != w.latest.context_window
-    if changes_model { w.latest.model = model }
+    if changes_model {
+        w.latest.name = redacted_name(model)
+        w.latest.model = model
+    }
     if changes_window { w.latest.context_window = context_window }
     if changes_model || changes_window {
         w.insert_model_change.bind_u64(1, w.last_seq)?
@@ -426,13 +420,14 @@ priv fn Writer.record(mut w: Writer, move facts: transcript.Facts) needs { sqlit
     }
 
     let .Some(reply) = usage else { return }
-    let reply: Option<ModelReply> = .Some(ModelReply { model: w.latest.model.clone(), reply })
-    if reply == w.latest.reply { return }
-    w.latest.reply = reply
-    let .Some(latest) = w.latest.reply else { return }
+    let turn = domain.Turn { model: w.latest.name.clone(), reply }
+    if w.latest.usage.last is .Some(last) && last == turn { return }
     w.insert_reply.bind_u64(1, w.last_seq)?
-    w.insert_reply.bind_text(2, latest.reply.reply_id)?
-    bind_optional_text(mut w.insert_reply, 3, latest.model)?
-    w.insert_reply.bind_text(4, std.json.encode(latest.reply.usage))?
+    w.insert_reply.bind_text(2, turn.reply.reply_id)?
+    bind_optional_text(mut w.insert_reply, 3, w.latest.model)?
+    w.insert_reply.bind_text(4, std.json.encode(turn.reply.usage))?
+    w.latest.usage.record(turn)
+    w.insert_reply.bind_u64(5, w.latest.usage.turns)?
+    w.insert_reply.bind_text(6, std.json.encode(w.latest.usage.earlier))?
     w.insert_reply.run()?
 }

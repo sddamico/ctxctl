@@ -1,15 +1,15 @@
 //! What an archive holds: searches, reads, lists and counts of its events, the trail and the usage it recorded.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use ctxctl_domain::{
     ArchivedEvent, ArtifactTrail, CompactionGeneration, EventPreview, EventSeq, EventSummary, HumanQuote, PolicyLimits,
     Provenance, REDACTOR_VERSION, ReadCursor, ReadError, ReadPage, ReadPayload, RedactedName, RedactedText, Redactor,
     ReplyUsage, SearchError, SearchHit, SearchMode, SearchQuery, SearchResults, SessionUsage, SkippedRows, ToolEffect,
-    UnrecognizedRows,
+    Turn, UnrecognizedRows,
 };
 use rusqlite::types::Type;
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::StoreError;
 use crate::ingest::SkipReason;
@@ -23,6 +23,27 @@ pub struct RecordedUsage {
     pub model: Option<RedactedName>,
     pub context_window: Option<u64>,
     pub usage: SessionUsage,
+}
+
+/// Each row about a reply has what the replies before it add up to, so the latest row says it all.
+pub(crate) fn load_usage(conn: &Connection) -> Result<SessionUsage, StoreError> {
+    let mut latest =
+        conn.prepare("SELECT turn, earlier_json, model, reply_id, usage_json FROM replies ORDER BY id DESC LIMIT 1")?;
+    let mut rows = latest.query([])?;
+    let Some(row) = rows.next()? else {
+        return Ok(SessionUsage::default());
+    };
+    Ok(SessionUsage {
+        turns: row.get(0)?,
+        earlier: serde_json::from_str(&row.get::<_, String>(1)?)?,
+        last: Some(Turn {
+            model: redact_name(row.get(2)?),
+            reply: ReplyUsage {
+                reply_id: row.get(3)?,
+                usage: serde_json::from_str(&row.get::<_, String>(4)?)?,
+            },
+        }),
+    })
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -308,28 +329,11 @@ impl SessionArchive {
         );
         let (model, context_window) = latest.optional()?.unwrap_or_default();
 
-        let mut names: HashMap<String, RedactedName> = HashMap::new();
-        let mut usage = SessionUsage::default();
-        let mut replies = self
-            .conn
-            .prepare("SELECT model, reply_id, usage_json FROM replies ORDER BY id")?;
-        let mut rows = replies.query([])?;
-        while let Some(row) = rows.next()? {
-            let model = row.get::<_, Option<String>>(0)?.map(|name| {
-                let redacted = names.entry(name).or_insert_with_key(|name| Redactor.redact_name(name));
-                redacted.clone()
-            });
-            let reply = ReplyUsage {
-                reply_id: row.get(1)?,
-                usage: serde_json::from_str(&row.get::<_, String>(2)?)?,
-            };
-            usage.record(model, reply);
-        }
         Ok(RecordedUsage {
             started_at: self.record.started_at,
             model: redact_name(model),
             context_window,
-            usage,
+            usage: load_usage(&self.conn)?,
         })
     }
 

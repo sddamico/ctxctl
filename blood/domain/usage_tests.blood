@@ -52,7 +52,8 @@ priv fn cost_of_replies(replies: [(Option<str>, str, u64)]) -> Option<f64> {
     let session = SessionUsage {}
     for (model, reply_id, input) in replies {
         let name: Option<RedactedName> = if model is .Some(text) { .Some(redact_name(text)) } else { .None }
-        session.record(name, ReplyUsage { reply_id: reply_id.clone(), usage: UsageSnapshot.from_claude(input, 0, 0, 0) })
+        let reply = ReplyUsage { reply_id: reply_id.clone(), usage: UsageSnapshot.from_claude(input, 0, 0, 0) }
+        session.record(Turn { model: name, reply })
     }
     session.estimate_cost_usd()
 }
@@ -83,7 +84,7 @@ test "a session adds up the final usage of each reply" (seed: u64) {
             let final_usage = UsageSnapshot {}
             for _ in 0..1 + t.pick(4) {
                 final_usage = UsageSnapshot.from_claude(t.pick(2_000_000), t.pick(2_000_000), t.pick(2_000_000), t.pick(2_000_000))
-                session.record(reported.clone(), ReplyUsage { reply_id: "reply-$n", usage: final_usage })
+                session.record(Turn { model: reported.clone(), reply: ReplyUsage { reply_id: "reply-$n", usage: final_usage } })
             }
             expected = UsageSnapshot {
                 context_tokens: final_usage.context_tokens,

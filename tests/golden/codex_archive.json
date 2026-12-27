@@ -1,7 +1,7 @@
 {
   "versions": {
     "REDACTOR_VERSION": 7,
-    "SCHEMA_VERSION": 4,
+    "SCHEMA_VERSION": 5,
     "parser_version(codex)": 4
   },
   "cases": [
@@ -855,6 +855,7 @@
         ],
         "replies": [
           {
+            "earlier_json": [],
             "id": 1,
             "model": "gpt-6.2-sol",
             "reply_id": {
@@ -863,6 +864,7 @@
               "output_tokens": 30
             },
             "seq": 23,
+            "turn": 1,
             "usage_json": {
               "cache_read_tokens": 400,
               "cache_write_tokens": 0,
@@ -872,6 +874,18 @@
             }
           },
           {
+            "earlier_json": [
+              {
+                "model": "gpt-6.2-sol",
+                "usage": {
+                  "cache_read_tokens": 400,
+                  "cache_write_tokens": 0,
+                  "context_tokens": 1000,
+                  "input_tokens": 600,
+                  "output_tokens": 30
+                }
+              }
+            ],
             "id": 2,
             "model": "gpt-6.2-sol",
             "reply_id": {
@@ -880,6 +894,7 @@
               "output_tokens": 90
             },
             "seq": 23,
+            "turn": 2,
             "usage_json": {
               "cache_read_tokens": 900,
               "cache_write_tokens": 0,
@@ -889,10 +904,23 @@
             }
           },
           {
+            "earlier_json": [
+              {
+                "model": "gpt-6.2-sol",
+                "usage": {
+                  "cache_read_tokens": 1300,
+                  "cache_write_tokens": 0,
+                  "context_tokens": 2000,
+                  "input_tokens": 1700,
+                  "output_tokens": 90
+                }
+              }
+            ],
             "id": 3,
             "model": "gpt-6.2-sol",
             "reply_id": {},
             "seq": 23,
+            "turn": 3,
             "usage_json": {
               "cache_read_tokens": 0,
               "cache_write_tokens": 0,
@@ -908,7 +936,7 @@
           "CREATE VIRTUAL TABLE events_trigram USING fts5(content, tokenize='trigram', content='', detail=none, columnsize=0)",
           "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL )",
           "CREATE TABLE model_changes ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, model TEXT, context_window INTEGER )",
-          "CREATE TABLE replies ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, reply_id TEXT NOT NULL, model TEXT, usage_json TEXT NOT NULL )",
+          "CREATE TABLE replies ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, reply_id TEXT NOT NULL, model TEXT, usage_json TEXT NOT NULL, turn INTEGER NOT NULL, earlier_json TEXT NOT NULL )",
           "CREATE TABLE skipped_rows ( reason TEXT NOT NULL, kind TEXT NOT NULL, seq INTEGER NOT NULL, row_count INTEGER NOT NULL, PRIMARY KEY (reason, kind, seq) ) WITHOUT ROWID",
           "CREATE TABLE tool_calls ( call_id TEXT NOT NULL, event_seq INTEGER NOT NULL, effect_idx INTEGER NOT NULL, confirmed_seq INTEGER, PRIMARY KEY (call_id, event_seq, effect_idx) ) WITHOUT ROWID"
         ],
@@ -1154,6 +1182,7 @@
         ],
         "replies": [
           {
+            "earlier_json": [],
             "id": 1,
             "model": null,
             "reply_id": {
@@ -1162,6 +1191,7 @@
               "output_tokens": 450
             },
             "seq": 4,
+            "turn": 1,
             "usage_json": {
               "cache_read_tokens": 30000,
               "cache_write_tokens": 0,
@@ -1177,7 +1207,7 @@
           "CREATE VIRTUAL TABLE events_trigram USING fts5(content, tokenize='trigram', content='', detail=none, columnsize=0)",
           "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL )",
           "CREATE TABLE model_changes ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, model TEXT, context_window INTEGER )",
-          "CREATE TABLE replies ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, reply_id TEXT NOT NULL, model TEXT, usage_json TEXT NOT NULL )",
+          "CREATE TABLE replies ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, reply_id TEXT NOT NULL, model TEXT, usage_json TEXT NOT NULL, turn INTEGER NOT NULL, earlier_json TEXT NOT NULL )",
           "CREATE TABLE skipped_rows ( reason TEXT NOT NULL, kind TEXT NOT NULL, seq INTEGER NOT NULL, row_count INTEGER NOT NULL, PRIMARY KEY (reason, kind, seq) ) WITHOUT ROWID",
           "CREATE TABLE tool_calls ( call_id TEXT NOT NULL, event_seq INTEGER NOT NULL, effect_idx INTEGER NOT NULL, confirmed_seq INTEGER, PRIMARY KEY (call_id, event_seq, effect_idx) ) WITHOUT ROWID"
         ],
@@ -1312,7 +1342,7 @@
           "CREATE VIRTUAL TABLE events_trigram USING fts5(content, tokenize='trigram', content='', detail=none, columnsize=0)",
           "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL )",
           "CREATE TABLE model_changes ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, model TEXT, context_window INTEGER )",
-          "CREATE TABLE replies ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, reply_id TEXT NOT NULL, model TEXT, usage_json TEXT NOT NULL )",
+          "CREATE TABLE replies ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, reply_id TEXT NOT NULL, model TEXT, usage_json TEXT NOT NULL, turn INTEGER NOT NULL, earlier_json TEXT NOT NULL )",
           "CREATE TABLE skipped_rows ( reason TEXT NOT NULL, kind TEXT NOT NULL, seq INTEGER NOT NULL, row_count INTEGER NOT NULL, PRIMARY KEY (reason, kind, seq) ) WITHOUT ROWID",
           "CREATE TABLE tool_calls ( call_id TEXT NOT NULL, event_seq INTEGER NOT NULL, effect_idx INTEGER NOT NULL, confirmed_seq INTEGER, PRIMARY KEY (call_id, event_seq, effect_idx) ) WITHOUT ROWID"
         ],
@@ -1356,7 +1386,7 @@
           "CREATE VIRTUAL TABLE events_trigram USING fts5(content, tokenize='trigram', content='', detail=none, columnsize=0)",
           "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL )",
           "CREATE TABLE model_changes ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, model TEXT, context_window INTEGER )",
-          "CREATE TABLE replies ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, reply_id TEXT NOT NULL, model TEXT, usage_json TEXT NOT NULL )",
+          "CREATE TABLE replies ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, reply_id TEXT NOT NULL, model TEXT, usage_json TEXT NOT NULL, turn INTEGER NOT NULL, earlier_json TEXT NOT NULL )",
           "CREATE TABLE skipped_rows ( reason TEXT NOT NULL, kind TEXT NOT NULL, seq INTEGER NOT NULL, row_count INTEGER NOT NULL, PRIMARY KEY (reason, kind, seq) ) WITHOUT ROWID",
           "CREATE TABLE tool_calls ( call_id TEXT NOT NULL, event_seq INTEGER NOT NULL, effect_idx INTEGER NOT NULL, confirmed_seq INTEGER, PRIMARY KEY (call_id, event_seq, effect_idx) ) WITHOUT ROWID"
         ],

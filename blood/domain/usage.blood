@@ -79,26 +79,29 @@ pub struct ReplyUsage { pub reply_id: str, pub usage: UsageSnapshot }
 /// them has its final usage.
 @derive(Default)
 pub struct SessionUsage {
-    /// What the turns before the last add up to, for each model.
-    priv earlier: Vec<ModelUsage> = [],
-    priv last: Option<Turn> = .None,
     pub turns: u64 = 0,
+    /// What the turns before the last add up to, for each model.
+    pub earlier: Vec<ModelUsage> = [],
+    pub last: Option<Turn> = .None,
 }
 
 /// A model without a name is one that the transcript doesn't name.
-priv struct ModelUsage { model: Option<RedactedName>, usage: UsageSnapshot }
+@derive(std.Json)
+pub struct ModelUsage { pub model: Option<RedactedName>, pub usage: UsageSnapshot }
 
-priv struct Turn { model: Option<RedactedName>, reply: ReplyUsage }
+/// One model reply, with the usage that its latest row reports.
+@derive(Eq)
+pub struct Turn { pub model: Option<RedactedName>, pub reply: ReplyUsage }
 
-pub fn SessionUsage.record(mut s: SessionUsage, move model: Option<RedactedName>, move reply: ReplyUsage) {
+pub fn SessionUsage.record(mut s: SessionUsage, move turn: Turn) {
     match std.mem.take(mut s.last) {
-        .Some(last) => if last.reply.reply_id != reply.reply_id {
+        .Some(last) => if last.reply.reply_id != turn.reply.reply_id {
             s.turns += 1
             add_turn(mut s.earlier, last)
         },
         .None => { s.turns = 1 }
     }
-    s.last = .Some(Turn { model, reply })
+    s.last = .Some(turn)
 }
 
 priv fn add_turn(mut totals: Vec<ModelUsage>, move turn: Turn) {

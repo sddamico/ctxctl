@@ -58,7 +58,7 @@ priv fn all_of(conn: sqlite.Connection) -> str needs { sqlite.Native } fails { s
     )?
     let tool_calls = rows_of(conn, "tool_calls", ["call_id", "event_seq", "effect_idx", "confirmed_seq"])?
     let model_changes = rows_of(conn, "model_changes", ["id", "seq", "model", "context_window"])?
-    let replies = rows_of(conn, "replies", ["id", "seq", "reply_id", "model", "usage_json"])?
+    let replies = rows_of(conn, "replies", ["id", "seq", "reply_id", "model", "usage_json", "turn", "earlier_json"])?
     let skipped_rows = rows_of(conn, "skipped_rows", ["reason", "kind", "seq", "row_count"])?
     let words: Vec<str> = []
     terms_of(conn, "events_fts")?.for_each { event, terms =>

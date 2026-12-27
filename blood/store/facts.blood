@@ -39,7 +39,7 @@ pub fn SessionArchive.recorded_usage(
     archive: SessionArchive,
 ) -> RecordedUsage needs { sqlite.Native } fails { sqlite.Error } {
     let recorded = RecordedUsage {
-        started_at: archive.session.started_at, model: .None, context_window: .None, usage: domain.SessionUsage.default(),
+        started_at: archive.session.started_at, model: .None, context_window: .None, usage: usage_in(archive.conn)?,
     }
     let latest = archive.conn.prepare("SELECT model, context_window FROM model_changes ORDER BY id DESC LIMIT 1")?
     defer latest.finalize()
@@ -47,21 +47,22 @@ pub fn SessionArchive.recorded_usage(
         recorded.model = redacted_name(optional_text(latest, 0)?)
         recorded.context_window = optional_u64(latest, 1)?
     }
-
-    let replies = archive.conn.prepare("SELECT model, reply_id, usage_json FROM replies ORDER BY id")?
-    defer replies.finalize()
-    // Most replies have the model of the one before, and redacting its name each time took half of this query.
-    let (name, model): (Option<str>, Option<domain.RedactedName>) = (.None, .None)
-    while replies.step()? {
-        let reply = domain.ReplyUsage { reply_id: replies.text(1)?, usage: json_in(replies, 2)? }
-        let next = optional_text(replies, 0)?
-        if next != name {
-            model = redacted_name(next)
-            name = next
-        }
-        recorded.usage.record(model.clone(), reply)
-    }
     recorded
+}
+
+/// Each row about a reply has what the replies before it add up to, so the latest row says it all.
+priv fn usage_in(conn: sqlite.Connection) -> domain.SessionUsage needs { sqlite.Native } fails { sqlite.Error } {
+    let latest = conn.prepare("SELECT turn, earlier_json, model, reply_id, usage_json FROM replies ORDER BY id DESC LIMIT 1")?
+    defer latest.finalize()
+    if !latest.step()? { return domain.SessionUsage {} }
+    domain.SessionUsage {
+        turns: latest.u64(0)?,
+        earlier: json_in(latest, 1)?,
+        last: .Some(domain.Turn {
+            model: redacted_name(optional_text(latest, 2)?),
+            reply: domain.ReplyUsage { reply_id: latest.text(3)?, usage: json_in(latest, 4)? },
+        }),
+    }
 }
 
 pub fn SessionArchive.skipped_rows(

@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Bump whenever redaction rules change so `ctxctl-store` invalidates stale cursors and reindexes.
 pub const REDACTOR_VERSION: u32 = 7;
@@ -54,9 +54,16 @@ impl RedactedText {
 }
 
 /// The name of a tool, a model or a media type, redacted. The model gets it without a frame, so unlike
-/// `RedactedText` it can be serialized.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+/// `RedactedText` it can be serialized. Reading it back redacts it again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String")]
 pub struct RedactedName(String);
+
+impl From<String> for RedactedName {
+    fn from(raw: String) -> Self {
+        Redactor.redact_name(&raw)
+    }
+}
 
 impl RedactedName {
     pub fn as_str(&self) -> &str {

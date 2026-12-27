@@ -60,18 +60,15 @@ impl UsageSnapshot {
             .checked_div(self.total_input_tokens())
     }
 
+    /// Adds the tokens of `turn`, and takes its context.
     pub fn add_cumulative(&mut self, turn: UsageSnapshot) {
-        *self = self.combine(turn, u64::saturating_add);
-    }
-
-    fn combine(self, other: Self, op: impl Fn(u64, u64) -> u64) -> Self {
-        Self {
-            context_tokens: other.context_tokens,
-            input_tokens: op(self.input_tokens, other.input_tokens),
-            cache_read_tokens: op(self.cache_read_tokens, other.cache_read_tokens),
-            cache_write_tokens: op(self.cache_write_tokens, other.cache_write_tokens),
-            output_tokens: op(self.output_tokens, other.output_tokens),
-        }
+        *self = Self {
+            context_tokens: turn.context_tokens,
+            input_tokens: self.input_tokens.saturating_add(turn.input_tokens),
+            cache_read_tokens: self.cache_read_tokens.saturating_add(turn.cache_read_tokens),
+            cache_write_tokens: self.cache_write_tokens.saturating_add(turn.cache_write_tokens),
+            output_tokens: self.output_tokens.saturating_add(turn.output_tokens),
+        };
     }
 }
 
@@ -82,48 +79,65 @@ pub struct ReplyUsage {
     pub usage: UsageSnapshot,
 }
 
-/// A session's usage so far. One model reply is one turn, however many rows report it.
+/// A model without a name is one that the transcript doesn't name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelUsage {
+    pub model: Option<RedactedName>,
+    pub usage: UsageSnapshot,
+}
+
+/// One model reply, with the usage that its latest row reports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Turn {
+    pub model: Option<RedactedName>,
+    pub reply: ReplyUsage,
+}
+
+/// A session's usage so far. One model reply is one turn, however many rows report it, and the last of
+/// them has its final usage.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionUsage {
     pub turns: u32,
-    /// What each model's replies add up to. `None` is a model that the transcript doesn't name.
-    by_model: Vec<(Option<RedactedName>, UsageSnapshot)>,
-    last: Option<(Option<RedactedName>, ReplyUsage)>,
+    /// What the turns before the last add up to, for each model.
+    pub earlier: Vec<ModelUsage>,
+    pub last: Option<Turn>,
 }
 
 impl SessionUsage {
     pub fn last(&self) -> Option<UsageSnapshot> {
-        self.last.as_ref().map(|(_, reply)| reply.usage)
+        self.last.as_ref().map(|turn| turn.reply.usage)
     }
 
     /// What all replies add up to, with the context of the last.
     pub fn cumulative(&self) -> UsageSnapshot {
-        let totals = self.by_model.iter().map(|&(_, usage)| usage);
-        let sum = totals.fold(UsageSnapshot::default(), |sum, usage| {
-            sum.combine(usage, u64::saturating_add)
-        });
-        UsageSnapshot {
-            context_tokens: self.last().unwrap_or_default().context_tokens,
-            ..sum
+        let mut sum = UsageSnapshot::default();
+        for total in &self.earlier {
+            sum.add_cumulative(total.usage);
         }
+        sum.add_cumulative(self.last().unwrap_or_default());
+        sum
     }
 
-    pub fn record(&mut self, model: Option<RedactedName>, reply: ReplyUsage) {
+    pub fn record(&mut self, turn: Turn) {
         match self.last.take() {
-            Some((model, last)) if last.reply_id == reply.reply_id => {
-                self.add_up(model.as_ref(), last.usage, u64::saturating_sub);
+            Some(last) if last.reply.reply_id == turn.reply.reply_id => {}
+            Some(last) => {
+                self.turns = self.turns.saturating_add(1);
+                add_turn(&mut self.earlier, last);
             }
-            _ => self.turns = self.turns.saturating_add(1),
+            None => self.turns = 1,
         }
-        self.add_up(model.as_ref(), reply.usage, u64::saturating_add);
-        self.last = Some((model, reply));
+        self.last = Some(turn);
     }
+}
 
-    fn add_up(&mut self, model: Option<&RedactedName>, usage: UsageSnapshot, op: impl Fn(u64, u64) -> u64) {
-        match self.by_model.iter_mut().find(|(name, _)| name.as_ref() == model) {
-            Some((_, total)) => *total = total.combine(usage, op),
-            None => self.by_model.push((model.cloned(), usage)),
-        }
+fn add_turn(totals: &mut Vec<ModelUsage>, turn: Turn) {
+    match totals.iter_mut().find(|total| total.model == turn.model) {
+        Some(total) => total.usage.add_cumulative(turn.reply.usage),
+        None => totals.push(ModelUsage {
+            model: turn.model,
+            usage: turn.reply.usage,
+        }),
     }
 }
 
@@ -250,12 +264,13 @@ impl ModelCatalog {
     /// Prices each reply at its own model's rate. `None` before the first reply, and when one came from a
     /// model without a price, because the rest would pass for the whole.
     pub fn estimate_cost_usd(&self, usage: &SessionUsage) -> Option<f64> {
-        let costs = usage.by_model.iter().map(|(model, usage)| {
-            let spec = self.lookup(model.as_ref()?.as_str())?;
-            Some(spec.estimate_cost_usd(*usage))
+        let mut totals = usage.earlier.clone();
+        add_turn(&mut totals, usage.last.clone()?);
+        let costs = totals.iter().map(|total| {
+            let spec = self.lookup(total.model.as_ref()?.as_str())?;
+            Some(spec.estimate_cost_usd(total.usage))
         });
-        let cost: f64 = costs.sum::<Option<f64>>()?;
-        usage.last.is_some().then_some(cost)
+        costs.sum()
     }
 }
 
@@ -355,7 +370,7 @@ mod tests {
         };
         let mut session = SessionUsage::default();
         for reply in [row("a", 1), row("a", 1), row("a", 40), row("b", 10)] {
-            session.record(None, reply);
+            session.record(Turn { model: None, reply });
         }
         assert_eq!(session.turns, 2);
         assert_eq!(
@@ -447,7 +462,10 @@ mod tests {
                     reply_id: reply_id.into(),
                     usage: UsageSnapshot::from_claude(input, 0, 0, 0),
                 };
-                session.record(model.map(|model| Redactor.redact_name(model)), reply);
+                session.record(Turn {
+                    model: model.map(|model| Redactor.redact_name(model)),
+                    reply,
+                });
             }
             ModelCatalog.estimate_cost_usd(&session)
         };

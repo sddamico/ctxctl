@@ -14,7 +14,7 @@ use crate::{ArchiveStore, SessionRecord, StoreError};
 
 /// Version of an archive's tables and of what `ingest_session` puts in them. Raise it when either
 /// changes, so archives made by the old code are replaced.
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 
 /// The code that made an archive, the oldest first.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -197,7 +197,9 @@ pub(crate) fn init_session_db(tx: &Transaction<'_>) -> Result<(), StoreError> {
             seq INTEGER NOT NULL,
             reply_id TEXT NOT NULL,
             model TEXT,
-            usage_json TEXT NOT NULL
+            usage_json TEXT NOT NULL,
+            turn INTEGER NOT NULL,
+            earlier_json TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS skipped_rows (
             reason TEXT NOT NULL,

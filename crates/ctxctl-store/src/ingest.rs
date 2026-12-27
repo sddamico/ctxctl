@@ -5,13 +5,14 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::Path;
 
-use ctxctl_domain::{Clock, EventSeq, Redactor, ReplyUsage, SessionKey, ToolEffect, UsageSnapshot, estimate_tokens};
+use ctxctl_domain::{Clock, EventSeq, Redactor, SessionKey, SessionUsage, ToolEffect, Turn, estimate_tokens};
 use ctxctl_transcript::{EventPayload, Facts, ParseOutcome, ToolOutcome, parse_line};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::connection::{begin_write, open_conn};
+use crate::query::load_usage;
 use crate::session_archive::{init_session_db, load_ingest_meta, reset_session_db};
-use crate::source::{file_identity, hash_prefix_before_offset};
+use crate::source::{file_identity, hash_prefix_before_offset, redact_name};
 use crate::{ArchiveStore, StoreError};
 
 /// How many types of unrecognized row an archive lists. With the length of each, it bounds what a
@@ -307,8 +308,7 @@ impl ArchiveStore {
 struct LatestFacts {
     model: Option<String>,
     context_window: Option<u64>,
-    /// With the model it came from.
-    reply: Option<(Option<String>, ReplyUsage)>,
+    usage: SessionUsage,
 }
 
 impl LatestFacts {
@@ -321,24 +321,10 @@ impl LatestFacts {
             )
             .optional()?
             .unwrap_or_default();
-        let reply: Option<(Option<String>, String, String)> = tx
-            .query_row(
-                "SELECT model, reply_id, usage_json FROM replies ORDER BY id DESC LIMIT 1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?;
-        let reply = match reply {
-            Some((model, reply_id, usage)) => {
-                let usage: UsageSnapshot = serde_json::from_str(&usage)?;
-                Some((model, ReplyUsage { reply_id, usage }))
-            }
-            None => None,
-        };
         Ok(Self {
             model,
             context_window,
-            reply,
+            usage: load_usage(tx)?,
         })
     }
 
@@ -351,19 +337,26 @@ impl LatestFacts {
                 .execute(params![seq, model, context_window])?;
             (self.model, self.context_window) = (model, context_window);
         }
-        let reply = facts.usage.map(|reply| (self.model.clone(), reply));
-        if let Some((model, usage)) = &reply
-            && reply != self.reply
-        {
-            tx.prepare_cached("INSERT INTO replies (seq, reply_id, model, usage_json) VALUES (?1, ?2, ?3, ?4)")?
-                .execute(params![
-                    seq,
-                    usage.reply_id,
-                    model,
-                    serde_json::to_string(&usage.usage)?
-                ])?;
-            self.reply = reply;
+        let Some(reply) = facts.usage else { return Ok(()) };
+        let turn = Turn {
+            model: redact_name(self.model.clone()),
+            reply,
+        };
+        if self.usage.last.as_ref() == Some(&turn) {
+            return Ok(());
         }
+        self.usage.record(turn.clone());
+        tx.prepare_cached(
+            "INSERT INTO replies (seq, reply_id, model, usage_json, turn, earlier_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )?
+        .execute(params![
+            seq,
+            turn.reply.reply_id,
+            self.model,
+            serde_json::to_string(&turn.reply.usage)?,
+            self.usage.turns,
+            serde_json::to_string(&self.usage.earlier)?
+        ])?;
         Ok(())
     }
 }

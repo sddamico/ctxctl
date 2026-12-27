@@ -3,7 +3,7 @@ namespace store
 
 /// Version of an archive's tables and of what an ingest puts in them. Raise it when either changes, so
 /// archives made by the old code are replaced.
-pub const SCHEMA_VERSION: u32 = 4
+pub const SCHEMA_VERSION: u32 = 5
 
 /// The code that made an archive, the oldest first.
 @derive(Copy, Eq, Ord, Show)
@@ -171,7 +171,9 @@ priv const CREATE_ARCHIVE: str =
         seq INTEGER NOT NULL,
         reply_id TEXT NOT NULL,
         model TEXT,
-        usage_json TEXT NOT NULL
+        usage_json TEXT NOT NULL,
+        turn INTEGER NOT NULL,
+        earlier_json TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS skipped_rows (
         reason TEXT NOT NULL,

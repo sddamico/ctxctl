@@ -1,7 +1,7 @@
 {
   "versions": {
     "REDACTOR_VERSION": 7,
-    "SCHEMA_VERSION": 4,
+    "SCHEMA_VERSION": 5,
     "parser_version(agy)": 4
   },
   "cases": [
@@ -672,10 +672,12 @@
         ],
         "replies": [
           {
+            "earlier_json": [],
             "id": 1,
             "model": "gemini-4-neon-high",
             "reply_id": "7",
             "seq": 7,
+            "turn": 1,
             "usage_json": {
               "cache_read_tokens": 2000,
               "cache_write_tokens": 0,
@@ -685,10 +687,23 @@
             }
           },
           {
+            "earlier_json": [
+              {
+                "model": "gemini-4-neon-high",
+                "usage": {
+                  "cache_read_tokens": 2000,
+                  "cache_write_tokens": 0,
+                  "context_tokens": 2100,
+                  "input_tokens": 100,
+                  "output_tokens": 30
+                }
+              }
+            ],
             "id": 2,
             "model": "gemini-4-neon-high",
             "reply_id": "8",
             "seq": 8,
+            "turn": 2,
             "usage_json": {
               "cache_read_tokens": 500,
               "cache_write_tokens": 0,
@@ -698,10 +713,23 @@
             }
           },
           {
+            "earlier_json": [
+              {
+                "model": "gemini-4-neon-high",
+                "usage": {
+                  "cache_read_tokens": 2500,
+                  "cache_write_tokens": 0,
+                  "context_tokens": 500,
+                  "input_tokens": 100,
+                  "output_tokens": 30
+                }
+              }
+            ],
             "id": 3,
             "model": "gemini-4-neon-high",
             "reply_id": "9",
             "seq": 9,
+            "turn": 3,
             "usage_json": {
               "cache_read_tokens": 0,
               "cache_write_tokens": 0,
@@ -717,7 +745,7 @@
           "CREATE VIRTUAL TABLE events_trigram USING fts5(content, tokenize='trigram', content='', detail=none, columnsize=0)",
           "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL )",
           "CREATE TABLE model_changes ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, model TEXT, context_window INTEGER )",
-          "CREATE TABLE replies ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, reply_id TEXT NOT NULL, model TEXT, usage_json TEXT NOT NULL )",
+          "CREATE TABLE replies ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, reply_id TEXT NOT NULL, model TEXT, usage_json TEXT NOT NULL, turn INTEGER NOT NULL, earlier_json TEXT NOT NULL )",
           "CREATE TABLE skipped_rows ( reason TEXT NOT NULL, kind TEXT NOT NULL, seq INTEGER NOT NULL, row_count INTEGER NOT NULL, PRIMARY KEY (reason, kind, seq) ) WITHOUT ROWID",
           "CREATE TABLE tool_calls ( call_id TEXT NOT NULL, event_seq INTEGER NOT NULL, effect_idx INTEGER NOT NULL, confirmed_seq INTEGER, PRIMARY KEY (call_id, event_seq, effect_idx) ) WITHOUT ROWID"
         ],
@@ -1026,10 +1054,12 @@
         ],
         "replies": [
           {
+            "earlier_json": [],
             "id": 1,
             "model": "gemini-4-neon-high",
             "reply_id": "1",
             "seq": 2,
+            "turn": 1,
             "usage_json": {
               "cache_read_tokens": 26950,
               "cache_write_tokens": 0,
@@ -1039,10 +1069,23 @@
             }
           },
           {
+            "earlier_json": [
+              {
+                "model": "gemini-4-neon-high",
+                "usage": {
+                  "cache_read_tokens": 26950,
+                  "cache_write_tokens": 0,
+                  "context_tokens": 44106,
+                  "input_tokens": 17156,
+                  "output_tokens": 128
+                }
+              }
+            ],
             "id": 2,
             "model": "gemini-4-neon-high",
             "reply_id": "4",
             "seq": 5,
+            "turn": 2,
             "usage_json": {
               "cache_read_tokens": 42057,
               "cache_write_tokens": 0,
@@ -1058,7 +1101,7 @@
           "CREATE VIRTUAL TABLE events_trigram USING fts5(content, tokenize='trigram', content='', detail=none, columnsize=0)",
           "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL )",
           "CREATE TABLE model_changes ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, model TEXT, context_window INTEGER )",
-          "CREATE TABLE replies ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, reply_id TEXT NOT NULL, model TEXT, usage_json TEXT NOT NULL )",
+          "CREATE TABLE replies ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, reply_id TEXT NOT NULL, model TEXT, usage_json TEXT NOT NULL, turn INTEGER NOT NULL, earlier_json TEXT NOT NULL )",
           "CREATE TABLE skipped_rows ( reason TEXT NOT NULL, kind TEXT NOT NULL, seq INTEGER NOT NULL, row_count INTEGER NOT NULL, PRIMARY KEY (reason, kind, seq) ) WITHOUT ROWID",
           "CREATE TABLE tool_calls ( call_id TEXT NOT NULL, event_seq INTEGER NOT NULL, effect_idx INTEGER NOT NULL, confirmed_seq INTEGER, PRIMARY KEY (call_id, event_seq, effect_idx) ) WITHOUT ROWID"
         ],
@@ -1113,7 +1156,7 @@
           "CREATE VIRTUAL TABLE events_trigram USING fts5(content, tokenize='trigram', content='', detail=none, columnsize=0)",
           "CREATE TABLE ingest_meta ( id INTEGER PRIMARY KEY CHECK (id = 1), transcript_path TEXT NOT NULL, file_dev INTEGER NOT NULL, file_ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, pre_offset_hash TEXT NOT NULL, last_seq INTEGER NOT NULL )",
           "CREATE TABLE model_changes ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, model TEXT, context_window INTEGER )",
-          "CREATE TABLE replies ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, reply_id TEXT NOT NULL, model TEXT, usage_json TEXT NOT NULL )",
+          "CREATE TABLE replies ( id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, reply_id TEXT NOT NULL, model TEXT, usage_json TEXT NOT NULL, turn INTEGER NOT NULL, earlier_json TEXT NOT NULL )",
           "CREATE TABLE skipped_rows ( reason TEXT NOT NULL, kind TEXT NOT NULL, seq INTEGER NOT NULL, row_count INTEGER NOT NULL, PRIMARY KEY (reason, kind, seq) ) WITHOUT ROWID",
           "CREATE TABLE tool_calls ( call_id TEXT NOT NULL, event_seq INTEGER NOT NULL, effect_idx INTEGER NOT NULL, confirmed_seq INTEGER, PRIMARY KEY (call_id, event_seq, effect_idx) ) WITHOUT ROWID"
         ],

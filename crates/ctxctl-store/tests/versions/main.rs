@@ -286,11 +286,7 @@ fn archived(harness: Harness, rows: &[String]) -> Value {
         "replies": select(&archive, "SELECT * FROM replies"),
         "skipped_rows": select(&archive, "SELECT * FROM skipped_rows"),
         "words": indexed(&archive, "events_fts", |words| words.join(" ")),
-        // Each starts one character after the one before it.
-        "trigrams": indexed(&archive, "events_trigram", |trigrams| {
-            let starts = trigrams.iter().filter_map(|trigram| trigram.chars().next());
-            starts.chain(trigrams.last().into_iter().flat_map(|last| last.chars().skip(1))).collect()
-        }),
+        "trigrams": indexed(&archive, "events_trigram", |trigrams| trigrams.concat()),
     })
 }
 
@@ -335,8 +331,8 @@ fn to_json(value: ValueRef<'_>) -> Value {
     }
 }
 
-/// The terms that a search index holds for each event, in order and put together by `join`. The index keeps
-/// no copy of the text.
+/// The terms that a search index holds for each event, put together by `join`. They are in the order of the
+/// text if the index knows it, and otherwise sorted. The index keeps no copy of the text.
 fn indexed(archive: &Connection, index: &str, join: impl Fn(&[String]) -> String) -> BTreeMap<u64, String> {
     archive
         .execute_batch(&format!(
@@ -345,7 +341,7 @@ fn indexed(archive: &Connection, index: &str, join: impl Fn(&[String]) -> String
         .unwrap();
     let mut statement = archive
         .prepare(&format!(
-            "SELECT doc, term FROM temp.{index}_terms ORDER BY doc, offset"
+            "SELECT doc, term FROM temp.{index}_terms ORDER BY doc, offset, term"
         ))
         .unwrap();
     let terms = statement

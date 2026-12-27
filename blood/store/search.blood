@@ -8,7 +8,7 @@ priv struct Candidate {
     redacted_char_len: u64,
 }
 
-/// How many more matches the index is asked for than there may be hits, because some are left out.
+/// How many more matches the word index is asked for than there may be hits, because some are left out.
 priv const CANDIDATES_PER_HIT: u64 = 4
 
 /// The best matches first.
@@ -17,11 +17,15 @@ pub fn SessionArchive.search(
     query: domain.SearchQuery,
 ) -> domain.SearchResults needs { std.sys.Fs, sqlite.Native } fails { domain.SearchError, sqlite.Error } {
     let results = domain.SearchResults {}
-    let (index, order, matching) = match query.mode {
-        .Fts => ("events_fts", "bm25(events_fts)", words_of(query.query)),
+    let (index, order, matching, most) = match query.mode {
+        .Fts => {
+            let most = std.num.max(query.limit, 1).saturating_mul(CANDIDATES_PER_HIT)
+            ("events_fts", "bm25(events_fts)", words_of(query.query), most)
+        }
         .Literal => {
             if query.query.char_count() < domain.LITERAL_MIN_CHARS { fail .LiteralQueryTooShort }
-            ("events_trigram", "seq DESC", quoted(query.query))
+            // Any number of events can have the query's trigrams and not the query.
+            ("events_trigram", "events_trigram.rowid DESC", trigrams_of(query.query), std.u64.MAX)
         }
     }
     if matching.is_empty() { return results }
@@ -35,7 +39,7 @@ pub fn SessionArchive.search(
     )?
     defer candidates.finalize()
     candidates.bind_text(1, matching)?
-    candidates.bind_u64(2, sql_limit(std.num.max(query.limit, 1).saturating_mul(CANDIDATES_PER_HIT)))?
+    candidates.bind_u64(2, sql_limit(most))?
 
     while results.hits.len() < query.limit && candidates.step()? {
         let candidate = Candidate.read(candidates)?
@@ -51,7 +55,7 @@ pub fn SessionArchive.search(
     results
 }
 
-/// `.None` if the text doesn't hold a literal query, because the trigram index finds more than it should.
+/// `.None` if the text doesn't hold a literal query. The index only says that it has the query's trigrams.
 priv fn hit(
     move candidate: Candidate,
     text: domain.RedactedText,
@@ -77,8 +81,17 @@ priv fn Candidate.read(row: sqlite.Statement) -> Candidate needs { sqlite.Native
     }
 }
 
-/// A phrase in FTS5's query syntax. FTS5 leaves a NUL out of the trigram index, and takes one in a query for its end.
+/// A phrase in FTS5's query syntax, which takes a NUL for the end of the query.
 priv fn quoted(text: str) -> str { "\"${text.replace("\0", "").replace("\"", "\"\"")}\"" }
+
+/// The query's trigrams, all of which an event must have. It is empty if there are none. FTS5 leaves a NUL
+/// out of the index.
+priv fn trigrams_of(query: str) -> str {
+    let text = query.replace("\0", "")
+    let starts = [at for (at, _) in text.char_indices()]
+    starts.push(text.len())
+    std.text.join([quoted(text[starts[i - 3]..starts[i]]) for i in 3..starts.len()], " ")
+}
 
 /// The query's words, all of which an event must have. It is empty if there are none.
 priv fn words_of(query: str) -> str {

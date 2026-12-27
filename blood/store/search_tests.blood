@@ -21,6 +21,15 @@ test "a search finds words in any order and a literal text as it is" {
     }
 }
 
+test "a literal search gets past events that only have its trigrams" {
+    provide { std.sys.Host, sqlite.Native } {
+        let s = test_session("${prompt_row("run cargo test")}${prompt_row("cargo te, go test").repeat(50)}")?
+        defer close_session(move s)
+        ingest(s)?
+        assert found(search_in(s, domain.SearchQuery { query: "cargo test", mode: .Literal, limit: 1 })?) == "1"
+    }
+}
+
 test "a literal text may hold a quote or a NUL" {
     provide { std.sys.Host, sqlite.Native } {
         let s = test_session("${prompt_row("say \"hi\" twice")}${prompt_row("PATH=/bin\0HOME=/root")}")?

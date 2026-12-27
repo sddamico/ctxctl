@@ -3,7 +3,7 @@ namespace store
 
 /// Version of an archive's tables and of what an ingest puts in them. Raise it when either changes, so
 /// archives made by the old code are replaced.
-pub const SCHEMA_VERSION: u32 = 3
+pub const SCHEMA_VERSION: u32 = 4
 
 /// The code that made an archive, the oldest first.
 @derive(Copy, Eq, Ord, Show)
@@ -173,7 +173,7 @@ priv const CREATE_ARCHIVE: str =
         PRIMARY KEY (reason, kind, seq)
     ) WITHOUT ROWID;
     CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(content, tokenize='unicode61', content='');
-    CREATE VIRTUAL TABLE IF NOT EXISTS events_trigram USING fts5(content, tokenize='trigram', content='');
+    CREATE VIRTUAL TABLE IF NOT EXISTS events_trigram USING fts5(content, tokenize='trigram', content='', detail=none, columnsize=0);
     """
 
 /// Empties the archive and erases its text from the file. `VACUUM` would also erase it, but can't run in

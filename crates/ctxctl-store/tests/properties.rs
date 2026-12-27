@@ -268,6 +268,36 @@ fn a_cutoff_shows_a_session_as_it_was_at_that_event(#[strategy = session_rows()]
     }
 }
 
+/// So few letters give many events that have a query's trigrams and not the query.
+#[property_test(config = ProptestConfig { cases: 128, ..ProptestConfig::default() })]
+fn a_literal_search_finds_the_events_that_hold_its_text(
+    #[strategy = vec("[abBé \"]{0,12}", 1..12)] texts: Vec<String>,
+    #[strategy = "[abBé \"]{3,5}"] text: String,
+) {
+    let archive = Archive::new(Harness::Agy);
+    let mut holding = Vec::new();
+    for (seq, said) in (1..).zip(&texts) {
+        let said = format!(".{said}.");
+        let row = json!({"step_index": seq, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": said});
+        archive.append_and_ingest(format!("{row}\n").as_bytes());
+        if said.to_ascii_lowercase().contains(&text.to_ascii_lowercase()) {
+            holding.insert(0, EventSeq(seq));
+        }
+    }
+    let archive = archive.at(ReadCutoff::Live);
+    for limit in [1, texts.len()] {
+        let query = SearchQuery {
+            query: text.clone(),
+            mode: SearchMode::Literal,
+            provenance: None,
+            limit,
+        };
+        let found = archive.search(&query, PolicyLimits::default()).unwrap().hits;
+        let found: Vec<EventSeq> = found.iter().map(|hit| hit.event_seq).collect();
+        prop_assert_eq!(&found, &holding[..limit.min(holding.len())]);
+    }
+}
+
 #[property_test(config = ProptestConfig { cases: 128, ..ProptestConfig::default() })]
 fn the_pages_of_a_read_join_up_to_the_whole_event(
     #[strategy = "\\PC{1,200}"] text: String,

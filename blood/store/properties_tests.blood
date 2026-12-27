@@ -126,6 +126,34 @@ test "a session read as it grows matches one read at the end" (seed: u64) {
     }
 }
 
+/// So few letters give many events that have a query's trigrams and not the query.
+priv fn few_letters(mut t: std.Tape, count: u64) -> str {
+    let letters: [str; 6] = ["a", "b", "B", "é", " ", "\""]
+    std.text.join(["${letters[t.pick(letters.len())]}" for _ in 0..count], "")
+}
+
+test "a literal search finds the events that hold its text" (seed: u64) {
+    provide { std.sys.Host, sqlite.Native } {
+        verify.property(seed: seed, trials: 16) { mut t =>
+            let texts = [".${few_letters(mut t, t.pick(13))}." for _ in 0..1 + t.pick(11)]
+            let text = few_letters(mut t, 3 + t.pick(3))
+            t.show("text", text)
+            let s = test_session(std.text.join([prompt_row(said) for said in texts], ""))?
+            defer close_session(move s)
+            ingest(s)?
+            let holding: Vec<u64> = []
+            for i in 0..texts.len() {
+                let at = texts.len() - 1 - i
+                if std.text.ascii_lower_str(texts[at]).contains(std.text.ascii_lower_str(text)) { holding.push(at + 1) }
+            }
+            let all = search_in(s, domain.SearchQuery { query: text.clone(), mode: .Literal, limit: texts.len() })?
+            let one = search_in(s, domain.SearchQuery { query: text.clone(), mode: .Literal, limit: 1 })?
+            [hit.event_seq.number for hit in all.hits] == holding
+                && [hit.event_seq.number for hit in one.hits] == holding.slice(0, std.num.min(1, holding.len()))
+        }
+    }
+}
+
 test "the pages of a read join up to the whole event" (seed: u64) {
     provide { std.sys.Host, sqlite.Native } {
         verify.property(seed: seed, trials: 16) { mut t =>

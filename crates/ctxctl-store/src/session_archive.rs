@@ -14,7 +14,7 @@ use crate::{ArchiveStore, SessionRecord, StoreError};
 
 /// Version of an archive's tables and of what `ingest_session` puts in them. Raise it when either
 /// changes, so archives made by the old code are replaced.
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// The code that made an archive, the oldest first.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -207,7 +207,7 @@ pub(crate) fn init_session_db(tx: &Transaction<'_>) -> Result<(), StoreError> {
             PRIMARY KEY (reason, kind, seq)
         ) WITHOUT ROWID;
         CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(content, tokenize='unicode61', content='');
-        CREATE VIRTUAL TABLE IF NOT EXISTS events_trigram USING fts5(content, tokenize='trigram', content='');",
+        CREATE VIRTUAL TABLE IF NOT EXISTS events_trigram USING fts5(content, tokenize='trigram', content='', detail=none, columnsize=0);",
     )?;
     Ok(())
 }

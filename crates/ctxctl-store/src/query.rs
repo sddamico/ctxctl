@@ -48,18 +48,22 @@ impl SessionArchive {
             return Err(SearchError::LiteralQueryTooShort { min_chars }.into());
         }
         let mut results = SearchResults::default();
-        let (index, order, matching) = match query.mode {
-            SearchMode::Fts => match sanitize_fts_query(&query.query) {
-                Some(sanitized) => ("events_fts", "bm25(events_fts)", sanitized),
-                None => return Ok(results),
-            },
-            SearchMode::Literal => {
-                // FTS5 leaves a NUL out of the trigram index, and takes one in a query for its end.
-                let escaped = format!("\"{}\"", query.query.replace('\0', "").replace('"', "\"\""));
-                ("events_trigram", "seq DESC", escaped)
+        let (index, order, matching, most) = match query.mode {
+            SearchMode::Fts => {
+                let most = query.limit.max(1).saturating_mul(4);
+                ("events_fts", "bm25(events_fts)", sanitize_fts_query(&query.query), most)
             }
+            // Any number of events can have the query's trigrams and not the query.
+            SearchMode::Literal => (
+                "events_trigram",
+                "events_trigram.rowid DESC",
+                trigrams_of(&query.query),
+                usize::MAX,
+            ),
         };
-        let candidate_limit = sql_limit(query.limit.max(1).saturating_mul(4));
+        let Some(matching) = matching else {
+            return Ok(results);
+        };
         // `CROSS JOIN` makes SQLite search the index first. The index has no view that ends at the
         // cutoff, but `events` is one.
         let mut stmt = self.conn.prepare(&format!(
@@ -67,7 +71,7 @@ impl SessionArchive {
              FROM {index} CROSS JOIN events ON seq = {index}.rowid
              WHERE {index} MATCH ?1 ORDER BY {order} LIMIT ?2"
         ))?;
-        let candidates = stmt.query_map(params![matching, candidate_limit], |r| {
+        let candidates = stmt.query_map(params![matching, sql_limit(most)], |r| {
             Ok((
                 r.get::<_, u64>(0)?,
                 r.get::<_, u64>(1)?,
@@ -370,6 +374,19 @@ fn sanitize_fts_query(raw: &str) -> Option<String> {
     if terms.is_empty() { None } else { Some(terms.join(" ")) }
 }
 
+/// The query's trigrams, all of which an event must have. FTS5 leaves a NUL out of the index, and takes one
+/// in a query for its end.
+fn trigrams_of(query: &str) -> Option<String> {
+    let chars: Vec<char> = query.chars().filter(|&c| c != '\0').collect();
+    let trigrams = chars.windows(3).map(String::from_iter);
+    let trigrams: Vec<String> = trigrams.map(|t| format!("\"{}\"", t.replace('"', "\"\""))).collect();
+    if trigrams.is_empty() {
+        None
+    } else {
+        Some(trigrams.join(" "))
+    }
+}
+
 fn extract_snippet(redacted: &RedactedText, query: &str, radius: usize) -> RedactedText {
     let text = redacted.as_str();
     let lower_text = text.to_ascii_lowercase();
@@ -577,6 +594,19 @@ mod tests {
             live(&store, &key).search(&query("ci", SearchMode::Literal), PolicyLimits::default()),
             Err(StoreError::Search(SearchError::LiteralQueryTooShort { min_chars: 3 }))
         ));
+    }
+
+    #[test]
+    fn a_literal_search_gets_past_events_that_only_have_its_trigrams() {
+        let tmp = TempDir::new().unwrap();
+        let newer = prompt_row("cargo te, go test").repeat(50);
+        let rows = [prompt_row("run cargo test"), newer];
+        let (store, key) = ingested(&tmp, "session", &rows.concat());
+        let one = SearchQuery {
+            limit: 1,
+            ..query("cargo test", SearchMode::Literal)
+        };
+        assert_eq!(search(&store, &key, &one)[0].event_seq, EventSeq(1));
     }
 
     #[test]

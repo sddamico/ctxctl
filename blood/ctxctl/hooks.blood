@@ -143,7 +143,7 @@ priv fn answer_claude(
     match event {
         .PreToolUse => {
             let ClaudeToolCall { session, tool_use_id } = parsed<ClaudeToolCall>(input)?
-            let .Some(caller) = bound(session.identity()) else { return .None }
+            let .Some(caller) = bound(ctx, session.identity()) else { return .None }
             ctx.bind_claude_tool_call(tool_use_id, caller) catch { e => complain("bind the tool call", archive_failed(e)) }
             .None
         }
@@ -155,7 +155,7 @@ priv fn answer_claude(
         }
         .PreCompact => {
             let ClaudeCompaction { session, cwd } = parsed<ClaudeCompaction>(input)?
-            let .Some(compacted) = bound(session.identity()) else { return .None }
+            let .Some(compacted) = bound(ctx, session.identity()) else { return .None }
             report(ctx.before_compaction(compacted, cwd))
             .None
         }
@@ -222,7 +222,7 @@ priv fn new_meter_line(
     ctx: app.CtxApp,
     move identity: app.HookIdentity,
 ) -> Option<str> needs { app.Machine, std.sys.Stdio } {
-    let .Some(session) = bound(identity) else { return .None }
+    let .Some(session) = bound(ctx, identity) else { return .None }
     let meter = ctx.turn_started(session) catch {
         e => { complain("read the meter", archive_failed(e)); return .None }
     }
@@ -235,7 +235,7 @@ priv fn start_answer(
     source: str,
     cwd: Option<str>,
 ) -> Option<str> needs { app.Machine, std.sys.Stdio } {
-    let .Some(session) = bound(identity) else { return .None }
+    let .Some(session) = bound(ctx, identity) else { return .None }
     let app.SessionStarted { lost_context, failures } =
         ctx.session_started(session, domain.SessionSource.from_name(source) ?? .Other, cwd)
     report(failures)
@@ -252,8 +252,11 @@ priv fn parsed<T: std.Json>(input: [u8]) -> Option<T> needs { std.sys.Stdio } {
     .Some(std.json.decode_bytes<T>(input) catch { e => { complain(READ_INPUT, malformed(e)); return .None } })
 }
 
-priv fn bound(move identity: app.HookIdentity) -> Option<app.BoundSession> needs { std.sys.Fs, std.sys.Stdio } {
-    .Some(identity.bind() catch {
+priv fn bound(
+    ctx: app.CtxApp,
+    move identity: app.HookIdentity,
+) -> Option<app.BoundSession> needs { std.sys.Fs, std.sys.Stdio } {
+    .Some(ctx.bind_hook(identity) catch {
         app.UnnamedRollout { rollout } => {
             complain("tell which session this is", "no thread ID in the rollout's name `$rollout`")
             return .None

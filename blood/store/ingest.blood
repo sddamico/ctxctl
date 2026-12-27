@@ -10,6 +10,26 @@ priv const MAX_KIND_CHARS: u64 = 64
 /// hook after a few seconds, and what is committed by then is what the next hook doesn't have to do again.
 priv const CHUNK_BYTES: u64 = 16 * 1024 * 1024
 
+/// How much of a transcript an ingest reads.
+@derive(Copy)
+priv struct Portion {
+    /// In one transaction.
+    chunk_bytes: u64 = CHUNK_BYTES,
+    /// When it stops, even if rows are left.
+    deadline: Option<u64> = .None,
+}
+
+priv fn Portion.is_over(p: Portion) -> bool needs { std.sys.Clock } {
+    if p.deadline is .Some(deadline) { std.sys.Clock.now() >= deadline } else { false }
+}
+
+/// Lets `conn` wait for another process no longer than until the deadline.
+priv fn Portion.limit_waits(p: Portion, conn: sqlite.Connection) needs { std.sys.Clock, sqlite.Native } fails { sqlite.Error } {
+    let .Some(deadline) = p.deadline else { return }
+    let left_ms = deadline.saturating_sub(std.sys.Clock.now()) / 1_000_000
+    conn.set_busy_timeout(std.num.min(left_ms, BUSY_TIMEOUT_MS.to_u64()).to_i32())?
+}
+
 /// The shortest text that the trigram index can hold.
 priv const TRIGRAM_CHARS: u64 = 3
 
@@ -18,17 +38,20 @@ pub struct IngestOutcome {
     pub rebuilt: Option<RebuildReason>,
     /// The harness was still writing the last row, which the next ingest reads.
     pub tail_incomplete: bool,
+    /// It stopped at its deadline, so the next ingest goes on from there.
+    pub ran_out_of_time: bool,
     pub indexed_through: Option<domain.EventSeq>,
     pub new_events: u64,
 }
 
-/// Indexes the rows that the transcript has gained since the last ingest.
+/// Indexes the rows that the transcript has gained since the last ingest, until `deadline`.
 pub fn ArchiveStore.ingest_session(
     store: ArchiveStore,
     key: domain.SessionKey,
-    transcript_path: str,
+    source: Transcript,
+    deadline: Option<u64>,
 ) -> IngestOutcome needs { Storage } fails { domain.TranscriptNotFound, std.sys.IoError, sqlite.Error } {
-    let (archive, outcome) = ingest_in_chunks(store, key, transcript_path, CHUNK_BYTES)?
+    let (archive, outcome) = ingest_portion(store, key, source, Portion { deadline })?
     archive.close()
     outcome
 }
@@ -37,87 +60,93 @@ pub fn ArchiveStore.ingest_session(
 pub fn ArchiveStore.up_to_date_archive(
     store: ArchiveStore,
     key: domain.SessionKey,
-    transcript_path: str,
+    source: Transcript,
 ) -> SessionArchive needs { Storage } fails { domain.TranscriptNotFound, std.sys.IoError, sqlite.Error } {
-    let (archive, _) = ingest_in_chunks(store, key, transcript_path, CHUNK_BYTES)?
+    let (archive, _) = ingest_portion(store, key, source, Portion {})?
     archive
 }
 
-priv fn ingest_in_chunks(
+/// As `up_to_date_archive`, or `.None` if that takes longer than until `deadline`.
+pub fn ArchiveStore.up_to_date_archive_by(
+    store: ArchiveStore,
+    deadline: u64,
+    key: domain.SessionKey,
+    source: Transcript,
+) -> Option<SessionArchive> needs { Storage } fails { domain.TranscriptNotFound, std.sys.IoError, sqlite.Error } {
+    let (archive, outcome) = ingest_portion(store, key, source, Portion { deadline: .Some(deadline) })?
+    if !outcome.ran_out_of_time { return .Some(archive) }
+    archive.close()
+    .None
+}
+
+priv fn ingest_portion(
     store: ArchiveStore,
     key: domain.SessionKey,
-    transcript_path: str,
-    chunk_bytes: u64,
+    source: Transcript,
+    portion: Portion,
 ) -> (SessionArchive, IngestOutcome) needs { Storage } fails { domain.TranscriptNotFound, std.sys.IoError, sqlite.Error } {
-    let file = std.sys.Fs.open(transcript_path, .Read) catch {
+    let files = files_of(source) catch {
         std.sys.IoError { kind: .NotFound, .. } => fail domain.TranscriptNotFound { session: key.canonical_id() }
         e => fail e
     }
-    defer std.sys.close_quiet(move file)
     let conn = open_connection(archive_path(store, key))?
     errdefer conn.close()
     let registry = open_registry(store)?
     errdefer registry.close()
-    let outcome = ingest_all(store, conn, registry, file, key, transcript_path, chunk_bytes) catch {
-        // An error about an open file doesn't know its path.
-        std.sys.IoError { path: "", kind } => fail std.sys.IoError { path: "$transcript_path", kind }
-        e => fail e
-    }
+    let outcome = ingest_all(store, conn, registry, key, source, portion)?
     // Only another process that purged it just now leaves none.
     let .Some(session) = session_in(registry, key)? else { fail sqlite.Error.Busy }
-    (SessionArchive { session, conn, registry }, outcome)
+    (SessionArchive { session, transcript: files, conn, registry }, outcome)
 }
 
 priv fn ingest_all(
     store: ArchiveStore,
     conn: sqlite.Connection,
     registry: sqlite.Connection,
-    file: std.os.Fd,
     key: domain.SessionKey,
-    transcript_path: str,
-    chunk_bytes: u64,
+    source: Transcript,
+    portion: Portion,
 ) -> IngestOutcome needs { Storage } fails { std.sys.IoError, sqlite.Error } {
     let parser = transcript.Parser.new(key.harness())
     let rebuilt: Option<RebuildReason> = .None
     let new_events: u64 = 0
     loop {
-        let chunk = store.ingest_chunk(conn, registry, file, mut parser, key, transcript_path, chunk_bytes)?
+        let chunk = store.ingest_chunk(conn, registry, mut parser, key, source, portion)?
         if rebuilt is .None {
             rebuilt = chunk.outcome.rebuilt
             drop_erased(conn)?
         }
         new_events += chunk.outcome.new_events
-        if chunk.reached_the_end { return IngestOutcome { rebuilt, new_events, ..chunk.outcome } }
+        if chunk.reached_the_end || chunk.outcome.ran_out_of_time { return IngestOutcome { rebuilt, new_events, ..chunk.outcome } }
     }
 }
 
 @derive(Copy)
 priv struct Chunk { outcome: IngestOutcome, reached_the_end: bool }
 
-/// Indexes the next rows, up to the one that reaches `chunk_bytes`, and commits them with the place where
-/// they end.
+/// Indexes the next rows, up to the one that ends the chunk, and commits them with the place where they end.
 priv fn ArchiveStore.ingest_chunk(
     store: ArchiveStore,
     conn: sqlite.Connection,
     registry: sqlite.Connection,
-    file: std.os.Fd,
     mut parser: transcript.Parser,
     key: domain.SessionKey,
-    transcript_path: str,
-    chunk_bytes: u64,
+    source: Transcript,
+    portion: Portion,
 ) -> Chunk needs { Storage } fails { std.sys.IoError, sqlite.Error } {
     // Lock before reading the checkpoint or the transcript's length: an ingest that waits here must
     // continue from what the one before it wrote.
+    portion.limit_waits(conn)?
     begin_write(conn)?
     conn.run_script(CREATE_ARCHIVE)?
-    let stat = std.sys.Fs.stat_fd(file)?
+    let files = files_of(source)?
     let stored = load_checkpoint(conn)?
     let is_new = stored is .None
     let rebuilt: Option<RebuildReason> = .None
     let start: u64 = 0
     let last_seq: u64 = 0
     if stored is .Some(checkpoint) {
-        rebuilt = outdated_by(checkpoint, file, stat, transcript_path)?
+        rebuilt = outdated_by(checkpoint, files)?
         if rebuilt is .None {
             start = checkpoint.byte_offset
             last_seq = checkpoint.last_seq
@@ -133,8 +162,8 @@ priv fn ArchiveStore.ingest_chunk(
     let rows = Rows { file_at: start }
     let end = start
     let ended_with: Option<NextRow> = .None
-    while end - start < chunk_bytes {
-        let row = next_row(mut rows, file)?
+    while end - start < portion.chunk_bytes && !portion.is_over() {
+        let row = next_row(mut rows, files)?
         let .Row { start: row_start, end: row_end } = row else {
             ended_with = .Some(row)
             break
@@ -144,17 +173,18 @@ priv fn ArchiveStore.ingest_chunk(
     }
 
     let checkpoint = Checkpoint {
-        transcript_path: transcript_path.clone(),
-        device: stat.dev,
-        inode: stat.inode,
+        first_path: files.files[0].path.clone(),
+        device: files.files[0].device,
+        inode: files.files[0].inode,
         byte_offset: end,
-        pre_offset_hash: hash_before(file, end)?,
+        pre_offset_hash: hash_before(files, end)?,
         last_seq: writer.last_seq,
     }
     save_checkpoint(checkpoint, conn)?
     // Before the archive commits: if this fails, the archive must stay as it was, or the meter would
     // measure a rebuilt one against the old one's turns and stay silent.
-    register_archive(registry, key, transcript_path, is_new || rebuilt is .Some(_))?
+    portion.limit_waits(registry)?
+    register_archive(registry, key, source.path, is_new || rebuilt is .Some(_))?
     // Not on every ingest, because an older ctxctl that still runs makes its archive again.
     if is_new && remove_older_archives(store, key)? { rebuilt = .Some(.OlderArchive) }
     commit(conn)?
@@ -162,6 +192,7 @@ priv fn ArchiveStore.ingest_chunk(
     let outcome = IngestOutcome {
         rebuilt,
         tail_incomplete: ended_with is .Some(.Unfinished),
+        ran_out_of_time: ended_with is .None && portion.is_over(),
         indexed_through: if writer.last_seq > 0 { .Some(domain.EventSeq { number: writer.last_seq }) } else { .None },
         new_events: writer.last_seq - last_seq,
     }

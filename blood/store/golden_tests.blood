@@ -109,7 +109,7 @@ priv fn archived(
     std.sys.Fs.write(path, transcript_of_rows(rows))?
     let store = ArchiveStore.open("${dir.path()}/state")?
     let key = session_of(harness)
-    store.ingest_session(key, path)?
+    store.ingest_session(key, Transcript { path: "${path}" }, .None)?
     let conn = open_connection(archive_path(store, key))?
     defer conn.close()
     sorted(std.json.Doc.parse(all_of(conn)?)?.root())

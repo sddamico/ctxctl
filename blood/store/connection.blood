@@ -5,7 +5,7 @@ namespace store
 pub bundle Storage = { std.sys.Clock, std.sys.Fs, sqlite.Native }
 
 /// How long a connection waits for a lock that another process holds.
-priv const BUSY_TIMEOUT_MS: i32 = 5_000
+priv const BUSY_TIMEOUT_MS: i32 = 4_000
 /// How large a log gets before a hook has it emptied. The next connection reads the whole log again, so it can't
 /// grow without end.
 priv const LONG_LOG_BYTES: u64 = 1024 * 1024

@@ -19,8 +19,8 @@ test "the meter and inspect give the same window, limit and cost" {
         for (model, window, is_priced) in [("local", 262_144u64, false), ("claude-opus-5-6", 1_000_000, true)] {
             let path = dir.join("$model.jsonl")?
             write(path, reply("m1", model, 26_214))?
-            let .Some(meter) = app.turn_started(claude_session(model, path)?)? else { fail std.NotFound {} }
-            let usage = app.inspect(claude_session(model, path)?, InspectRequest { detail: .Summary })?.usage
+            let .Some(meter) = app.turn_started(claude_session(app, model, path)?)? else { fail std.NotFound {} }
+            let usage = app.inspect(claude_session(app, model, path)?, InspectRequest { detail: .Summary })?.usage
             assert usage.context_window == .Some(window)
             assert usage.compaction_limit == .Some(domain.CompactionLimit { tokens: 200_000, set_in: "CLAUDE_CODE_AUTO_COMPACT_WINDOW" })
             assert usage.estimated_cost_usd is .Some(_) == is_priced
@@ -63,9 +63,9 @@ test "the window is the reported one while its model is in use" {
                 main_transcript: transcript_path.clone(),
                 window: reported.clone().map({ move r => domain.ReportedWindow { model: r.0, tokens: r.1 } }),
             }
-            let .Some(meter) = t.app.turn_started(hook.clone().bind()?)? else { fail std.NotFound {} }
+            let .Some(meter) = t.app.turn_started(t.app.bind_hook(hook.clone())?)? else { fail std.NotFound {} }
             assert meter.context_window == window
-            t.app.bind_claude_tool_call("toolu_1", hook.bind()?)?
+            t.app.bind_claude_tool_call("toolu_1", t.app.bind_hook(hook)?)?
             let session = t.app.bind_call(claude_call("toolu_1"))?
             assert t.app.inspect(session, InspectRequest { detail: .Summary })?.usage.context_window == window
         }
@@ -116,7 +116,7 @@ test "a limit cuts the reads of a trail and never its changes" {
         write(path, rows)?
         for (limit, reads) in [(10u64, 35u64), (200, 15)] {
             let request = InspectRequest { detail: .Trail, limit: .Some(limit) }
-            let .Trail { trail, omitted, .. } = t.app.inspect(claude_session("s1", path)?, request)?.detail else { fail std.NotFound {} }
+            let .Trail { trail, omitted, .. } = t.app.inspect(claude_session(t.app, "s1", path)?, request)?.detail else { fail std.NotFound {} }
             assert trail.entries.contains(.Create { path: "src/new_file.rs", status: .Confirmed })
             assert omitted == domain.TrailOmitted { reads }
         }

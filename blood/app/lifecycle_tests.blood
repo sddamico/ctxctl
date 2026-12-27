@@ -8,7 +8,7 @@ test "only a session that was compacted gets its files back" {
         let codex = HookIdentity.Codex { rollout: t.dir.join("rollout-2026-12-16T10-00-00-${THREADS[0]}.jsonl")? }
         for source in [domain.SessionSource.Startup, .Resume, .Clear, .Compact, .Other] {
             for identity in [claude.clone(), codex.clone()] {
-                let started = t.app.session_started(identity.clone().bind()?, source, .None)
+                let started = t.app.session_started(t.app.bind_hook(identity.clone())?, source, .None)
                 assert started.failures.is_empty()
                 assert started.lost_context is .Some(_) == (source == .Compact)
             }
@@ -22,14 +22,14 @@ test "a session gets its files back when nothing new can be recorded" {
         defer close_app(move t)
         let path = t.dir.join("s1.jsonl")?
         write(path, sample("claude_sample")?)?
-        assert t.app.before_compaction(claude_session("s1", path)?, .None).is_empty()
+        assert t.app.before_compaction(claude_session(t.app, "s1", path)?, .None).is_empty()
 
         std.sys.Fs.remove(path)?
         std.sys.Fs.make_dir_all(path)?
         let registry = sqlite.Connection.open(t.dir.join("state/registry.db")?)?
         defer registry.close()
         registry.run_script("DROP TABLE workspace_snapshots")?
-        let started = t.app.session_started(claude_session("s1", path)?, .Compact, .Some(t.dir.join("gone")?))
+        let started = t.app.session_started(claude_session(t.app, "s1", path)?, .Compact, .Some(t.dir.join("gone")?))
         assert [failure.step for failure in started.failures] == [Step.CaptureWorkspace, .Index]
         let .Some(context) = started.lost_context else { fail std.NotFound {} }
         assert !context.trail.entries.is_empty()
@@ -47,7 +47,7 @@ test "sessions that share a checkout keep trails of their own" {
         for (id, file) in [("s1", "a.rs"), ("s2", "b.rs")] {
             let path = t.dir.join("$id.jsonl")?
             write(path, tool_use("c1", "Edit", file))?
-            let started = t.app.session_started(claude_session(id, path)?, .Compact, .Some(repo.clone()))
+            let started = t.app.session_started(claude_session(t.app, id, path)?, .Compact, .Some(repo.clone()))
             assert started.failures.is_empty()
             let .Some(context) = started.lost_context else { fail std.NotFound {} }
             assert context.trail.entries == [.Edit { path: file.clone(), status: .Attempted }]
@@ -62,8 +62,8 @@ test "a session that compacts gets back the checkout that was captured before" {
         let t = test_app()?
         defer close_app(move t)
         let path = t.dir.join("s1.jsonl")?
-        assert t.app.before_compaction(claude_session("s1", path)?, .Some(t.dir.path().clone())).is_empty()
-        let started = t.app.session_started(claude_session("s1", path)?, .Compact, .None)
+        assert t.app.before_compaction(claude_session(t.app, "s1", path)?, .Some(t.dir.path().clone())).is_empty()
+        let started = t.app.session_started(claude_session(t.app, "s1", path)?, .Compact, .None)
         let .Some(context) = started.lost_context else { fail std.NotFound {} }
         assert context.workspace == .Some(.NotARepo)
     }
@@ -74,12 +74,12 @@ test "a turn has one meter" {
         let t = test_app()?
         defer close_app(move t)
         let path = t.dir.join("s1.jsonl")?
-        assert t.app.turn_started(claude_session("s1", path)?)? is .None
+        assert t.app.turn_started(claude_session(t.app, "s1", path)?)? is .None
         write(path, sample("claude_sample")?)?
-        let .Some(meter) = t.app.turn_started(claude_session("s1", path)?)? else { fail std.NotFound {} }
+        let .Some(meter) = t.app.turn_started(claude_session(t.app, "s1", path)?)? else { fail std.NotFound {} }
         assert meter.turn == 1
         // Two hooks can fire for the same turn.
-        assert t.app.turn_started(claude_session("s1", path)?)? is .None
+        assert t.app.turn_started(claude_session(t.app, "s1", path)?)? is .None
     }
 }
 
@@ -92,13 +92,15 @@ test "agy's meter can be turned off, and no other harness's" {
             let config = test_config(dir.path())
             config.agy_meter = is_on
             let hook = HookIdentity.Agy { conversation_id: "c1", artifacts_dir: dir.join("c1")? }
-            assert CtxApp.open(config)?.turn_started(hook.bind()?)? is .Some(_) == is_on
+            let app = CtxApp.open(config)?
+            assert app.turn_started(app.bind_hook(hook)?)? is .Some(_) == is_on
         }
         let path = dir.join("s1.jsonl")?
         write(path, sample("claude_sample")?)?
         let config = test_config(dir.path())
         config.agy_meter = false
-        assert CtxApp.open(config)?.turn_started(claude_session("s1", path)?)? is .Some(_)
+        let app = CtxApp.open(config)?
+        assert app.turn_started(claude_session(app, "s1", path)?)? is .Some(_)
     }
 }
 
@@ -136,12 +138,12 @@ test "a hook starts a process to empty a long log" {
         for id in ["short", "long"] {
             let path = dir.join("$id.jsonl")?
             write(path, sample("claude_sample")?)?
-            assert app.turn_started(claude_session(id, path)?)? is .Some(_)
+            assert app.turn_started(claude_session(app, id, path)?)? is .Some(_)
         }
         // A harness appends. Another file would make a new archive, which empties the log at once.
         let path = dir.join("long.jsonl")?
         append(path, long_session())?
-        let _ = app.turn_started(claude_session("long", path)?)?
+        let _ = app.turn_started(claude_session(app, "long", path)?)?
         assert std.sys.Fs.read_text(asked)? == "empty-logs claude:long\n"
 
         let key: domain.SessionKey = .Claude { session_id: "long", agent_id: .None }

@@ -8,12 +8,12 @@ test "an archive that can't be read doesn't stop the others from being listed" {
         for id in ["bad", "good"] {
             let path = t.dir.join("$id.jsonl")?
             write(path, "{\"type\":\"new-type\"}\n")?
-            assert t.app.before_compaction(claude_session(id, path)?, .None).is_empty()
+            assert t.app.before_compaction(claude_session(t.app, id, path)?, .None).is_empty()
             if id == "bad" {
                 for file in std.sys.Fs.list(sessions)? { write("$sessions/${file.name}", "not a database".repeat(100))? }
             }
         }
-        assert t.app.before_compaction(claude_session("unwritten", "/t/unwritten.jsonl")?, .Some("/")).is_empty()
+        assert t.app.before_compaction(claude_session(t.app, "unwritten", "/t/unwritten.jsonl")?, .Some("/")).is_empty()
         let states: Vec<str> = []
         for session in t.app.list_sessions()? {
             let state = match session.archive {

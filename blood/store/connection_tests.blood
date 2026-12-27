@@ -48,7 +48,7 @@ test "only its owner can open the archive, even after others could" {
             for file in files { changed.args.push(file.clone()) }
             let _ = std.sys.Process.run(changed)?
             let store = ArchiveStore.open(state_dir)?
-            store.up_to_date_archive(s.key, s.transcript_path)?.close()
+            store.up_to_date_archive(s.key, Transcript { path: s.transcript_path.clone() })?.close()
             for dir in [state_dir.clone(), s.store.sessions_dir.clone()] {
                 assert std.sys.Fs.stat(dir)?.mode & 0o777 == 0o700
             }

@@ -42,9 +42,9 @@ pub fn CtxApp.inspect(
     move session: BoundSession,
     request: InspectRequest,
 ) -> InspectResult needs { store.Storage } fails { ArchiveError, domain.TranscriptNotFound } {
-    let BoundSession { key, transcript_path, reported_window } = move session
+    let BoundSession { key, transcript, reported_window } = move session
     try {
-        let archive = app.archives.up_to_date_archive(key, transcript_path)?
+        let archive = app.archives.up_to_date_archive(key, transcript)?
         defer archive.close()
         let counts = archive.event_counts()?
         let recorded = archive.recorded_usage()?

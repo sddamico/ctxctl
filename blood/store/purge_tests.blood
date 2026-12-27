@@ -128,7 +128,7 @@ test "purging by age keeps the sessions seen since" {
             last_seen = day
             // One that has only a workspace, and no archive.
             if day == 10 { s.store.record_workspace_snapshot(agy("day-$day"), "a.jsonl", on_branch("main"))? }
-            if day == 20 || day == 25 { s.store.ingest_session(agy("day-$day"), s.transcript_path)? }
+            if day == 20 || day == 25 { s.store.ingest_session(agy("day-$day"), Transcript { path: s.transcript_path.clone() }, .None)? }
         }
         assert s.store.purge_older_than(14)? == 1
         let left = [session.key.canonical_id() for session in s.store.sessions()?]

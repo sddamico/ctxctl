@@ -51,6 +51,9 @@ pub fn codex_thread_id(rollout: str) -> Option<str> {
     if is_uuid { .Some(uuid) } else { .None }
 }
 
+/// Whether Codex began this rollout when the user rewound the session.
+pub fn follows_rewind(rollout: str) -> bool { (std.path.file_name_view(rollout) ?? "").contains("_") }
+
 priv fn parse_codex_row(row: std.json.DocNode) -> ParseOutcome {
     let payload = object_at(row, "payload")
     let kind = type_of(row)

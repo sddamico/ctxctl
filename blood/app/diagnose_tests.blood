@@ -13,7 +13,7 @@ test "whatever others can open in a real archive is reported" {
 
         let app = CtxApp.open(test_config(dir.path()))?
         write(dir.join("s1.jsonl")?, "")?
-        assert app.before_compaction(claude_session("s1", dir.join("s1.jsonl")?)?, .None).is_empty()
+        assert app.before_compaction(claude_session(app, "s1", dir.join("s1.jsonl")?)?, .None).is_empty()
         // An eval keeps its corpus here too, and that isn't the archive.
         write("$state_dir/eval-corpus/manifest.json", "{}")?
         assert check_archive(state_dir) == [.ArchivePrivate { state_dir: state_dir.clone() }]

@@ -10,6 +10,8 @@
 
 **Pinned Session**: a session named when `ctxctl mcp` starts, which then answers every call from it. Only `ctxctl-eval` and `xtask compare` pin one.
 
+**Transcript**: the JSONL rows that a harness writes about one session. They are in one file, except in a Codex session that the user rewound: it has a rollout from the start and another from each rewind on. The Blood build reads those as one transcript, the oldest first, so what was said before a rewind stays in the archive.
+
 **Local Transcript**: a transcript that a harness keeps on this machine, with its `SessionKey`, whether or not `ctxctl` has indexed it. `xtask compare` indexes them all, and the eval's corpus scan looks among them for sessions that compacted.
 
 **Event**: one thing that was said or done in a session, from one row of its transcript. The parser makes a `ParsedEvent` with its `Provenance`, `EventPayload` and `ToolEffect`s, and the archive numbers them in order from 1 (`EventSeq`). Its text stays in the transcript.
@@ -30,7 +32,7 @@
 
 **Framed Text**: `RedactedText` in the `<archived-transcript-excerpt untrusted="true">` tags that tell a model not to take it as instructions, with any such tag inside it escaped. `Framed` in `crates/ctxctl` is the only maker.
 
-**Ingest Outcome**: what one ingest of a transcript did: how many events it added, whether the harness was still writing the last row, and the `RebuildReason` if it indexed the session again from the start. That is `OlderArchive`, `TranscriptReplaced` (another file, or a shorter one) or `TranscriptRewritten` (the digest of the indexed rows changed).
+**Ingest Outcome**: what one ingest of a transcript did: how many events it added, whether the harness was still writing the last row, whether it ran out of time (in the Blood build, where a hook has a deadline), and the `RebuildReason` if it indexed the session again from the start. That is `OlderArchive`, `TranscriptReplaced` (another file, or a shorter one) or `TranscriptRewritten` (the digest of the indexed rows changed).
 
 **Skipped Rows**: how many rows of a transcript the archive has nothing of, though they may hold something: those of a type that the parser doesn't know, counted by type, and those that aren't JSON objects. `context_inspect`'s summary and `ctxctl inspect` show them.
 

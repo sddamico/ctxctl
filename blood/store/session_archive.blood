@@ -50,6 +50,7 @@ priv fn as_hex(hash: u64) -> str {
 /// them took most of a hook's time.
 pub linear struct SessionArchive {
     priv session: SessionRecord,
+    priv transcript: TranscriptFiles,
     priv conn: sqlite.Connection,
     priv registry: sqlite.Connection,
 }
@@ -95,7 +96,11 @@ pub fn ArchiveStore.archive_of(
     let registry = open_registry(store)?
     errdefer registry.close()
     if has_archive(conn)? && session_in(registry, key)? is .Some(session) {
-        return .Some(SessionArchive { session, conn, registry })
+        let transcript = files_of(Transcript { path: session.transcript_path.clone() }) catch {
+            // Then only the archive's own rows can be read.
+            std.sys.IoError { path, .. } => TranscriptFiles { files: [TranscriptFile { path, device: 0, inode: 0, len: 0 }] }
+        }
+        return .Some(SessionArchive { session, transcript, conn, registry })
     }
     conn.close()
     registry.close()

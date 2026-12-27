@@ -68,6 +68,7 @@ Review has to catch the rest: a rule in a handler, a handler that binds its sess
 - **Hooks don't sync the disk**: it took most of their time. So a connection leaves the `-wal` file, and a hook that finds one over 1 MB starts `ctxctl empty-logs`, which the harness doesn't wait for. A connection empties one over 4 MB itself. A commit that erases text has to call `mark_erased`, as a purge and a rebuild do, so that the next connection empties the log if this one can't. A power cut can lose the latest commits, which the next ingest reads again
 - **The files under `plugin/` have no generator in Blood**: `ctxctl/plugin_tests.blood` checks that they name this version and only commands that the build has. Until Blood replaces Rust, `xtask` still writes them
 - **CI builds what a release publishes**: each target is built and tested on a machine of its own kind, because Blood can't build for macOS on Linux. `scripts/release-blood` attaches those binaries. The Linux ones are static, and all are built for older CPUs with `BLOOD_CPU=generic`
+- **A hook stops before its harness stops it**: it indexes for `TURN_TIME`, or a longer limit beside it, then commits and says nothing. The next one goes on
 - **Pin the compiler**: Blood has breaking changes in most releases. `workspace.blood` and `blood/mise.toml` name the version, and an upgrade is a commit of its own
 - **SQLite is its own C source**, unmodified in `blood/sqlite/vendor/`, at the version that the Rust build links. Blood compiles it again on every run unless `SOURCE_DATE_EPOCH` is set, because it can't rule out a date macro in it
 
@@ -102,7 +103,7 @@ CTXCTL_TEST_BINARY=/tmp/ctxctl-blood blood test harness --tag binary
 - **Each version of ctxctl keeps to its own archives**: after an upgrade, open sessions run the new hooks beside an MCP server from before it. So an archive's name has the versions that made it, `<key>-<schema>.<parser>.<redactor>.db`, and a build opens no other. When it makes an archive, it deletes the session's older ones and leaves newer ones alone
 - **Only add to `registry.db`**: every version uses the same one, so don't drop or rename what 0.1.14 reads or writes. A change is a new step at the end of `MIGRATIONS`, and a registry that has more steps than a build knows is used as it is
 - **Purge leaves nothing behind**: it deletes a session's files first, whichever version made them, and its registry rows after, in one transaction, so a purge that fails can run again. Every row about a session comes with one in `sessions`, and `SESSION_TABLES` names the tables to clear
-- **Commit each chunk of an ingest with its checkpoint**: hooks and MCP calls can ingest the same session at once, and a harness stops a hook after 5 seconds, which is less than a first index of a very large session takes. Each transaction takes the write lock before it reads the checkpoint, indexes up to `CHUNK_BYTES`, and stores where it ended, so the next ingest goes on from there. A rebuild erases the old archive's text in its first one
+- **Commit each chunk of an ingest with its checkpoint**: hooks and MCP calls can ingest the same session at once, and a hook may end before a very large session is indexed. Each transaction takes the write lock before it reads the checkpoint, indexes up to `CHUNK_BYTES`, and stores where it ended, so the next ingest goes on from there. A rebuild erases the old archive's text in its first one
 - **Fast MCP startup**: `ctxctl mcp` never ingests on startup, because Claude Code's `alwaysLoad: true` puts it on the session startup path
 - **Raise `parser_version` when a parser changes, `REDACTOR_VERSION` when a redaction rule does, and `SCHEMA_VERSION` when an archive's tables or what `ingest_session` puts in them do**: archives made by the old code are then replaced on their next use. The `versions` test in `ctxctl-store` fails until you do. Then record the new results with `UPDATE_GOLDEN=1 cargo test -p ctxctl-store --test versions`. In Blood, the tests whose names end in "goes up" do the same
 - **Give the `versions` test an input for each new branch**: add a row to `tests/fixtures/transcripts/<harness>_every_row.jsonl`, or a command or text to `crates/ctxctl-store/tests/versions/inputs.rs` and to its copy in Blood, `transcript/commands_for_tests.blood` or `domain/secrets_for_tests.blood`. Record it before you change the parser, because the test can't tell what the old code made of an input it never saw. Only `xtask compare` can, at the next release
@@ -143,13 +144,13 @@ What fails when a rule is broken (`the_checks_that_the_guide_names_exist` fails 
 
 ## Lints
 
-The root `Cargo.toml` denies the clippy lints that catch bugs: panics, lossy casts, overflow, dropped errors, `_` arms that hide a new enum variant, and hash-order output. Style lints aren't the point, so don't add them.
+The root `Cargo.toml` denies the clippy lints that catch bugs: panics, lossy casts, overflow, dropped errors, `_` arms that hide a new enum variant, and hash-order output. Don't add style lints.
 
 - Fix what a lint flags. If the code is right as written, put `#[expect(clippy::..., reason = "...")]` on the statement, or on a small function that does nothing else, because it also hides whatever is added beside it. `#[allow]` is denied
 - Let rusqlite convert integers (`r.get::<_, u64>(0)`) instead of casting. It reports a value that doesn't fit
 - Take the time from `Clock`. `SystemTime::now` and `SystemTime::elapsed` are denied outside `SystemClock`
-- Never print in the library crates, or to stdout in `mcp.rs`. Stdout carries the MCP protocol and the hooks' answers
-- Clippy reads only the nearest `clippy.toml`. Change the root's or `LAYERS`, never a crate's own, then run `cargo run -p xtask -- layers`
+- Never print to stdout in `mcp.rs`. It carries the MCP protocol
+- Clippy reads only the nearest `clippy.toml`. Change the root's or `LAYERS`, never a crate's own
 - Hooks report a failure on stderr and still exit 0, even when the archive won't open or the input doesn't parse. `run_hook` returns nothing, so `main` has no failure to pass on. Each event's input is a struct: a field that the harness always sends is required, and any other is an `Option`. Pass results through `succeeded`
 
 ## Decisions
@@ -177,6 +178,8 @@ Schemas and `_meta` keys come from live captures in [docs/phase0-verification.md
 - Codex runs its tools from inside a script, so a tool call doesn't say what ran. Take effects from the `CommandExecution` and `FileChange` items in `item_completed` events
 - Codex gives the text it injects (AGENTS.md, skills, goals, notices of an aborted turn) the `user` role. Only `content_item_kinds` on the row tells it from a prompt: `user.text` and `user.image` are the prompt, and `user.goal` isn't. A prompt that a program sends through `codex exec` has the same kinds as a typed one
 - Codex encrypts most messages between agents and most compaction summaries, so the archive holds only a message's header or the fact that it compacted
+- After a rewind, Codex goes on in a new rollout, `rollout-<time>-<thread ID>_<new ID>.jsonl`, with only the rows from then on. Blood reads all of a thread's rollouts as one transcript, Rust only the latest
+- After a compaction, Codex reports 0 tokens in use until the next reply
 - Codex hooks report the root session's `session_id`, so take the thread ID from the rollout filename. In a session that Codex doesn't save (`codex exec --ephemeral`), `transcript_path` is `null`
 - Claude Code writes one row per content block, and each repeats the whole message's ID and usage. Count a reply once, by its ID
 - Claude Code records a prompt sent while the model works only as a `queued_command` attachment, and one that waits for the turn to end only as a `user` row
@@ -200,7 +203,7 @@ Schemas and `_meta` keys come from live captures in [docs/phase0-verification.md
 - When a harness changes how it records something, reproduce it here before changing a parser
 - Read results in a later prompt than the calls that made them: Claude Code writes its transcript slightly behind the conversation
 - Claude Code's `REPL` can't be turned on against the mock, so `claude_repl.jsonl` covers it
-- On a very busy machine a harness can stop a hook at its 5 seconds, and `unregistered tool_use_id` is then the only sign of it. Run the test again alone before looking for a bug
+- On a very busy machine a harness can stop a hook, and `unregistered tool_use_id` is then the only sign. Run the test again alone before looking for a bug
 
 ## Property tests
 
@@ -229,8 +232,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p ctxctl --test harness -- --ignored   # needs claude, codex and agy installed
 cargo run -p xtask -- plugins --check
-cargo run -p xtask -- layers           # writes xtask/std-functions.json and each crate's clippy.toml; cargo test checks them
-cargo run --release -p xtask -- compare <old ctxctl>   # needs local transcripts
+cargo run -p xtask -- layers           # writes each crate's clippy.toml
 ```
 
 ## Releasing
@@ -242,6 +244,6 @@ cargo run --release -p xtask -- compare <old ctxctl>   # needs local transcripts
 
 ## Issue tracking
 
-Track work in beads (`bd`, prefix `ctxctl`), not in markdown TODO lists. `bd ready` lists open work, `bd update <id> --claim` takes an issue, and `bd close <id>` finishes it. `bd prime` prints the full workflow.
+Track work in beads (`bd`, prefix `ctxctl`), not in markdown TODO lists. `bd prime` prints the workflow.
 
 This repository is public and issues stay local: don't add a Dolt remote or run `bd dolt push` without the owner's approval.

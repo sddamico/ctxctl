@@ -42,10 +42,11 @@ priv fn write(path: str, content: str) needs { std.sys.Fs } fails { std.sys.IoEr
 }
 
 priv fn claude_session(
+    app: CtxApp,
     id: str,
     main_transcript: str,
 ) -> BoundSession needs { std.sys.Fs } fails { UnnamedRollout } {
-    claude_hook(id, .None, main_transcript).bind()?
+    app.bind_hook(claude_hook(id, .None, main_transcript))?
 }
 
 priv fn claude_hook(id: str, move agent_id: Option<str>, main_transcript: str) -> HookIdentity {

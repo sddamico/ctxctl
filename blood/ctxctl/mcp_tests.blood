@@ -67,7 +67,7 @@ test "inspect lists no more events than the agent asked for" {
             main_transcript: transcript,
             window: .None,
         }
-        t.ctx.bind_claude_tool_call("toolu_1", hook.bind()?)?
+        t.ctx.bind_claude_tool_call("toolu_1", t.ctx.bind_hook(hook)?)?
         let answer = told(t.ctx, .PerCall, "context_inspect", "{\"limit\":2}", "{\"claudecode/toolUseId\":\"toolu_1\"}")?
         assert member(std.json.Value.parse(answer.text)?, "items").len() == 2
     }

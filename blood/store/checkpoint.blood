@@ -3,7 +3,8 @@ namespace store
 
 /// Where the last ingest ended, and what shows that the transcript is still the one it read.
 priv struct Checkpoint {
-    transcript_path: str,
+    /// Of the transcript's first file, which stays the same when the harness goes on in another.
+    first_path: str,
     device: u64,
     inode: u64,
     byte_offset: u64,
@@ -22,7 +23,7 @@ priv fn load_checkpoint(conn: sqlite.Connection) -> Option<Checkpoint> needs { s
     defer query.finalize()
     if !query.step()? { return .None }
     .Some(Checkpoint {
-        transcript_path: query.text(0)?,
+        first_path: query.text(0)?,
         device: query.i64(1)?.to_u64(),
         inode: query.i64(2)?.to_u64(),
         byte_offset: query.u64(3)?,
@@ -40,7 +41,7 @@ priv fn save_checkpoint(c: Checkpoint, conn: sqlite.Connection) needs { sqlite.N
         """
     )?
     defer insert.finalize()
-    insert.bind_text(1, c.transcript_path)?
+    insert.bind_text(1, c.first_path)?
     insert.bind_i64(2, c.device.to_i64())?
     insert.bind_i64(3, c.inode.to_i64())?
     insert.bind_u64(4, c.byte_offset)?
@@ -63,13 +64,11 @@ pub enum RebuildReason {
 /// Why the archive must be made again from the start, if it must.
 priv fn outdated_by(
     c: Checkpoint,
-    file: std.os.Fd,
-    stat: std.sys.Stat,
-    transcript_path: str,
+    files: TranscriptFiles,
 ) -> Option<RebuildReason> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let is_same_file = c.transcript_path == transcript_path && c.device == stat.dev && c.inode == stat.inode
-    if !is_same_file || stat.len < c.byte_offset { return .Some(.TranscriptReplaced) }
-    if hash_before(file, c.byte_offset)? != c.pre_offset_hash { return .Some(.TranscriptRewritten) }
+    let is_same_file = c.device == files.files[0].device && c.inode == files.files[0].inode
+    if !is_same_file || length_of(files) < c.byte_offset { return .Some(.TranscriptReplaced) }
+    if hash_before(files, c.byte_offset)? != c.pre_offset_hash { return .Some(.TranscriptRewritten) }
     .None
 }
 
@@ -78,12 +77,12 @@ priv const HASHED_BYTES: u64 = 512
 
 /// Hashes the transcript's first bytes and those right before `offset`, which is enough to tell a file that
 /// was rewritten or forked.
-priv fn hash_before(file: std.os.Fd, offset: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn hash_before(files: TranscriptFiles, offset: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     if offset == 0 { return "0" }
     let hashed = std.bytes.Bytes.new()
-    let _ = std.sys.Fs.read_at(file, 0, std.num.min(offset, HASHED_BYTES), mut hashed)?
+    let _ = read_transcript(files, 0, std.num.min(offset, HASHED_BYTES), mut hashed)?
     if offset > HASHED_BYTES {
-        let _ = std.sys.Fs.read_at(file, offset - HASHED_BYTES, HASHED_BYTES, mut hashed)?
+        let _ = read_transcript(files, offset - HASHED_BYTES, HASHED_BYTES, mut hashed)?
     }
     as_hex(std.hash.fnv1a(hashed))
 }

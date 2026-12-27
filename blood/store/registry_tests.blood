@@ -184,13 +184,13 @@ test "only an ingest that worked changes which transcript an archive reads" {
         defer close_session(move s)
         ingest(s)?
         let elsewhere = s.dir.join("elsewhere.jsonl")?
-        assert (try { s.store.ingest_session(s.key, elsewhere)?; false } catch { domain.TranscriptNotFound { .. } => true, _ => ? })
+        assert (try { s.store.ingest_session(s.key, Transcript { path: elsewhere.clone() }, .None)?; false } catch { domain.TranscriptNotFound { .. } => true, _ => ? })
         s.store.record_call_binding("toolu_1", s.key, elsewhere, .None)?
         s.store.record_workspace_snapshot(s.key, elsewhere, on_branch("main"))?
         assert search_in(s, words("hello"))?.hits.len() == 1
 
         std.sys.write_text(elsewhere, prompt_row("hello again"))?
-        s.store.ingest_session(s.key, elsewhere)?
+        s.store.ingest_session(s.key, Transcript { path: elsewhere.clone() }, .None)?
         let .Some(session) = s.store.session(s.key)? else { fail std.NotFound {} }
         assert session.transcript_path == elsewhere
         assert search_in(s, words("again"))?.hits.len() == 1

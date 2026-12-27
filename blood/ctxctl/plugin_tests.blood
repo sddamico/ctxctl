@@ -38,6 +38,38 @@ test "every command in the plugin is one that this build has" {
     }
 }
 
+test "a hook stops indexing before its harness stops it" {
+    provide { std.sys.Host } {
+        for file in ["hooks/hooks.json", "codex/hooks.json", "hooks.json"] {
+            let limits: Vec<(str, u64)> = []
+            add_limits(mut limits, std.json.Value.parse(std.sys.Fs.read_text("../plugin/$file")?)?)
+            assert !limits.is_empty()
+            for (command, seconds) in limits {
+                let own = if command.ends_with("session-start") { app.SESSION_START_TIME } else if command.ends_with("pre-compact") {
+                    app.BEFORE_COMPACTION_TIME
+                } else { app.TURN_TIME }
+                // The rest is for the last commit and for a slow start.
+                assert own + 2_000_000_000 <= seconds * 1_000_000_000
+            }
+        }
+    }
+}
+
+/// Adds each `command` with its `timeout`, wherever it is in the file.
+priv fn add_limits(mut limits: Vec<(str, u64)>, value: std.json.Value) {
+    match value {
+        .Object { values, .. } => {
+            if value.get_view("command") is .Some(command) {
+                let seconds = if value.get_view("timeout") is .Some(timeout) { timeout.as_u64() ?? 0 } else { 0 }
+                limits.push((command.as_str() ?? "", seconds))
+            }
+            for at in 0..values.len() { add_limits(mut limits, values[at]) }
+        }
+        .List { items } => for at in 0..items.len() { add_limits(mut limits, items[at]) }
+        _ => {}
+    }
+}
+
 /// Adds each `command` with its `args`, wherever it is in the file.
 priv fn add_commands(mut commands: Vec<Vec<str>>, value: std.json.Value) {
     match value {

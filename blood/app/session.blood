@@ -43,7 +43,7 @@ pub struct PinnedSession { pub key: domain.SessionKey, pub transcript_path: str 
 pub linear struct BoundSession {
     priv key: domain.SessionKey,
     /// The file may not exist yet: a harness can run a session's first hooks before it writes one.
-    priv transcript_path: str,
+    priv transcript: store.Transcript,
     /// The window that the harness reported with this call or hook.
     priv reported_window: Option<domain.ReportedWindow>,
 }
@@ -52,17 +52,18 @@ pub fn BoundSession.harness(session: BoundSession) -> domain.Harness { session.k
 
 pub fn PinnedSession.bind(move pinned: PinnedSession) -> BoundSession {
     let PinnedSession { key, transcript_path } = move pinned
-    BoundSession { key, transcript_path, reported_window: .None }
+    BoundSession { key, transcript: store.Transcript { path: transcript_path }, reported_window: .None }
 }
 
-pub fn HookIdentity.bind(
+pub fn CtxApp.bind_hook(
+    app: CtxApp,
     move identity: HookIdentity,
 ) -> BoundSession needs { std.sys.Fs } fails { UnnamedRollout } {
     match move identity {
         .Claude { session_id, agent_id: .Some(agent), main_transcript, window } if !agent.is_empty() => {
             let session_dir = std.text.strip_suffix(main_transcript, ".jsonl") ?? main_transcript
             BoundSession {
-                transcript_path: "$session_dir/subagents/agent-$agent.jsonl",
+                transcript: store.Transcript { path: "$session_dir/subagents/agent-$agent.jsonl" },
                 key: .Claude { session_id, agent_id: .Some(agent) },
                 reported_window: window,
             }
@@ -70,18 +71,20 @@ pub fn HookIdentity.bind(
         .Claude { session_id, main_transcript, window, .. } => {
             BoundSession {
                 key: .Claude { session_id, agent_id: .None },
-                transcript_path: main_transcript,
+                transcript: store.Transcript { path: main_transcript },
                 reported_window: window,
             }
         }
         .Codex { rollout } => {
             let .Some(thread_id) = transcript.codex_thread_id(rollout) else { fail UnnamedRollout { rollout } }
-            BoundSession { key: .Codex { thread_id }, transcript_path: rollout, reported_window: .None }
+            // Only one from after a rewind has others before it.
+            let earlier: Vec<str> = if transcript.follows_rewind(rollout) { app.rollouts_of(thread_id, .Some(rollout.clone())) } else { [] }
+            BoundSession { key: .Codex { thread_id }, transcript: store.Transcript { path: rollout, earlier }, reported_window: .None }
         }
         .Agy { conversation_id, artifacts_dir } => {
             BoundSession {
                 key: .Agy { conversation_id },
-                transcript_path: agy_transcript(artifacts_dir),
+                transcript: store.Transcript { path: agy_transcript(artifacts_dir) },
                 reported_window: .None,
             }
         }
@@ -98,15 +101,15 @@ pub fn CtxApp.bind_call(
             let recorded = app.archives.call_binding(tool_use_id) catch { e => fail sqlite_error(e) }
             let .Some(binding) = recorded else { fail UnregisteredToolCall { tool_use_id } }
             let store.CallBinding { key, transcript_path, reported_window } = binding
-            BoundSession { key, transcript_path, reported_window }
+            BoundSession { key, transcript: store.Transcript { path: transcript_path }, reported_window }
         }
         .CodexThread { thread_id } => {
-            let rollout = app.codex_rollout(thread_id) catch { e => fail sqlite_error(e) }
-            written(.Codex { thread_id }, rollout)?
+            let rollouts = app.codex_transcript(thread_id) catch { e => fail sqlite_error(e) }
+            written(.Codex { thread_id }, rollouts)?
         }
         .AgyConversation { conversation_id, artifacts_dir } => {
             let dir = artifacts_dir ?? std.path.join(app.config.agy_data_dir, "brain/$conversation_id")
-            written(.Agy { conversation_id }, .Some(agy_transcript(dir)))?
+            written(.Agy { conversation_id }, .Some(store.Transcript { path: agy_transcript(dir) }))?
         }
     }
 }
@@ -117,34 +120,44 @@ pub fn CtxApp.bind_claude_tool_call(
     tool_use_id: str,
     move session: BoundSession,
 ) needs { store.Storage } fails { ArchiveError } {
-    let BoundSession { key, transcript_path, reported_window, .. } = move session
-    app.archives.record_call_binding(tool_use_id, key, transcript_path, reported_window) catch { e => fail sqlite_error(e) }
+    let BoundSession { key, transcript, reported_window, .. } = move session
+    app.archives.record_call_binding(tool_use_id, key, transcript.path, reported_window) catch { e => fail sqlite_error(e) }
 }
 
 priv fn written(
     move key: domain.SessionKey,
-    move transcript_path: Option<str>,
+    move transcript: Option<store.Transcript>,
 ) -> BoundSession needs { std.sys.Fs } fails { domain.TranscriptNotFound } {
-    if transcript_path is .Some(path) && is_there(path) {
-        return BoundSession { key, transcript_path: path, reported_window: .None }
+    if transcript is .Some(found) && is_there(found.path) {
+        return BoundSession { key, transcript: found, reported_window: .None }
     }
     fail domain.TranscriptNotFound { session: key.canonical_id() }
 }
 
-priv fn CtxApp.codex_rollout(
+priv fn CtxApp.codex_transcript(
     app: CtxApp,
     thread_id: str,
-) -> Option<str> needs { store.Storage } fails { sqlite.Error } {
-    let rollouts = transcripts_under(std.path.join(app.config.codex_home, "sessions"), MAX_DIRS_DEEP).filter { path => is_rollout_of(path, thread_id) }
-    // Their names start with the time, and Codex goes on in a new one after a rewind. A link can lead to the same
-    // one by a longer way.
-    rollouts.sort_by { a, b =>
-        let by_time = std.path.file_name_view(a).cmp(std.path.file_name_view(b))
-        if by_time == .Equal { b.len().cmp(a.len()) } else { by_time }
-    }
-    if rollouts.try_pop() is .Some(latest) { return .Some(latest) }
+) -> Option<store.Transcript> needs { store.Storage } fails { sqlite.Error } {
+    let earlier = app.rollouts_of(thread_id, .None)
+    if earlier.try_pop() is .Some(path) { return .Some(store.Transcript { path, earlier }) }
+    // Codex can keep it elsewhere, which only its hooks know.
     let known = app.archives.session(.Codex { thread_id: thread_id.clone() })?
-    known.map { move session => session.transcript_path }.filter { path => is_rollout_of(path, thread_id) }
+    known.filter { session => is_rollout_of(session.transcript_path, thread_id) }
+        .map { move session => store.Transcript { path: session.transcript_path } }
+}
+
+/// The thread's rollouts, the oldest first. Each has its own name, which starts with the time.
+priv fn CtxApp.rollouts_of(app: CtxApp, thread_id: str, before: Option<str>) -> Vec<str> needs { std.sys.Fs } {
+    let by_name = std.BTreeMap.new<str, str>()
+    for path in transcripts_under(std.path.join(app.config.codex_home, "sessions"), MAX_DIRS_DEEP) {
+        let .Some(name) = std.path.file_name_view(path) else { continue }
+        if !is_rollout_of(path, thread_id) { continue }
+        if before is .Some(later) && std.path.file_name_view(later) <= .Some(name) { continue }
+        // A link can lead to the same one by a longer way.
+        if by_name.get_view(name) is .Some(known) && known.len() <= path.len() { continue }
+        by_name.insert("${name}", path.clone())
+    }
+    by_name.entries_cloned().map { entry => entry.1.clone() }
 }
 
 priv fn is_rollout_of(path: str, thread_id: str) -> bool {

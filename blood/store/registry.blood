@@ -38,9 +38,14 @@ priv const MIGRATIONS: [str; 2] = [
     """,
 ]
 
-priv fn migrate_registry(store: ArchiveStore) needs { Storage } fails { sqlite.Error } {
+priv fn open_registry(store: ArchiveStore) -> sqlite.Connection needs { Storage } fails { sqlite.Error } {
     let conn = open_connection(store.registry_path)?
-    defer conn.close()
+    errdefer conn.close()
+    migrate_registry(conn)?
+    conn
+}
+
+priv fn migrate_registry(conn: sqlite.Connection) needs { sqlite.Native } fails { sqlite.Error } {
     if registry_version(conn)? >= MIGRATIONS.len() { return }
     begin_write(conn)?
     // Another process can have migrated it while this one waited for the lock.
@@ -62,13 +67,11 @@ priv fn registry_version(conn: sqlite.Connection) -> u64 needs { sqlite.Native }
 /// Records which transcript the session's archive now reads. A new or rebuilt archive counts its turns
 /// again from the start.
 priv fn register_archive(
-    store: ArchiveStore,
+    conn: sqlite.Connection,
     key: domain.SessionKey,
     transcript_path: str,
     from_the_start: bool,
-) needs { Storage } fails { sqlite.Error } {
-    let conn = open_connection(store.registry_path)?
-    defer conn.close()
+) needs { std.sys.Clock, sqlite.Native } fails { sqlite.Error } {
     begin_write(conn)?
     register_session(conn, key, transcript_path)?
     let update = conn.prepare(
@@ -138,8 +141,15 @@ pub fn ArchiveStore.session(
     store: ArchiveStore,
     key: domain.SessionKey,
 ) -> Option<SessionRecord> needs { Storage } fails { sqlite.Error } {
-    let conn = open_connection(store.registry_path)?
+    let conn = open_registry(store)?
     defer conn.close()
+    session_in(conn, key)?
+}
+
+priv fn session_in(
+    conn: sqlite.Connection,
+    key: domain.SessionKey,
+) -> Option<SessionRecord> needs { sqlite.Native } fails { sqlite.Error } {
     let query = conn.prepare("$SELECT_SESSIONS WHERE canonical_id = ?1")?
     defer query.finalize()
     query.bind_text(1, key.canonical_id())?
@@ -149,7 +159,7 @@ pub fn ArchiveStore.session(
 
 /// The last seen first.
 pub fn ArchiveStore.sessions(store: ArchiveStore) -> Vec<SessionRecord> needs { Storage } fails { sqlite.Error } {
-    let conn = open_connection(store.registry_path)?
+    let conn = open_registry(store)?
     defer conn.close()
     let query = conn.prepare("$SELECT_SESSIONS ORDER BY last_seen_at DESC")?
     defer query.finalize()
@@ -173,7 +183,7 @@ pub fn ArchiveStore.record_call_binding(
     transcript_path: str,
     reported_window: Option<domain.ReportedWindow>,
 ) needs { Storage } fails { sqlite.Error } {
-    let conn = open_connection(store.registry_path)?
+    let conn = open_registry(store)?
     defer conn.close()
     begin_write(conn)?
     register_session(conn, key, transcript_path)?
@@ -202,7 +212,7 @@ pub fn ArchiveStore.call_binding(
     store: ArchiveStore,
     tool_use_id: str,
 ) -> Option<CallBinding> needs { Storage } fails { sqlite.Error } {
-    let conn = open_connection(store.registry_path)?
+    let conn = open_registry(store)?
     defer conn.close()
     let query = conn.prepare(
         "SELECT session_key_json, transcript_path, reported_window_json FROM call_bindings WHERE tool_use_id = ?1"
@@ -223,7 +233,7 @@ pub fn ArchiveStore.record_workspace_snapshot(
     transcript_path: str,
     snapshot: domain.WorkspaceSnapshot,
 ) needs { Storage } fails { sqlite.Error } {
-    let conn = open_connection(store.registry_path)?
+    let conn = open_registry(store)?
     defer conn.close()
     begin_write(conn)?
     register_session(conn, key, transcript_path)?
@@ -242,7 +252,7 @@ pub fn ArchiveStore.latest_workspace_snapshot(
     store: ArchiveStore,
     key: domain.SessionKey,
 ) -> Option<domain.WorkspaceSnapshot> needs { Storage } fails { sqlite.Error } {
-    let conn = open_connection(store.registry_path)?
+    let conn = open_registry(store)?
     defer conn.close()
     let query = conn.prepare(
         """
@@ -257,50 +267,41 @@ pub fn ArchiveStore.latest_workspace_snapshot(
 }
 
 /// Keeps the window for the hooks that don't report one.
-pub fn ArchiveStore.record_reported_window(
-    store: ArchiveStore,
-    key: domain.SessionKey,
+pub fn SessionArchive.record_reported_window(
+    archive: SessionArchive,
     window: domain.ReportedWindow,
-) needs { Storage } fails { sqlite.Error } {
-    let conn = open_connection(store.registry_path)?
-    defer conn.close()
-    let update = conn.prepare(
+) needs { sqlite.Native } fails { sqlite.Error } {
+    let update = archive.registry.prepare(
         "UPDATE sessions SET reported_window_json = ?2 WHERE canonical_id = ?1 AND reported_window_json IS NOT ?2"
     )?
     defer update.finalize()
-    update.bind_text(1, key.canonical_id())?
+    update.bind_text(1, archive.session.key.canonical_id())?
     update.bind_text(2, std.json.encode(window))?
     update.run()?
 }
 
-pub fn ArchiveStore.latest_reported_window(
-    store: ArchiveStore,
-    key: domain.SessionKey,
-) -> Option<domain.ReportedWindow> needs { Storage } fails { sqlite.Error } {
-    let conn = open_connection(store.registry_path)?
-    defer conn.close()
-    let query = conn.prepare("SELECT reported_window_json FROM sessions WHERE canonical_id = ?1")?
+pub fn SessionArchive.latest_reported_window(
+    archive: SessionArchive,
+) -> Option<domain.ReportedWindow> needs { sqlite.Native } fails { sqlite.Error } {
+    let query = archive.registry.prepare("SELECT reported_window_json FROM sessions WHERE canonical_id = ?1")?
     defer query.finalize()
-    query.bind_text(1, key.canonical_id())?
+    query.bind_text(1, archive.session.key.canonical_id())?
     if !query.step()? { return .None }
     optional_json_in(query, 0)?
 }
 
 /// Returns whether this hook is the one that shows the meter for `turn`, so that hooks which run at once
 /// never show it twice.
-pub fn ArchiveStore.claim_meter_turn(
-    store: ArchiveStore,
-    key: domain.SessionKey,
+pub fn SessionArchive.claim_meter_turn(
+    archive: SessionArchive,
     turn: u64,
-) -> bool needs { Storage } fails { sqlite.Error } {
-    let conn = open_connection(store.registry_path)?
-    defer conn.close()
-    let update = conn.prepare("UPDATE sessions SET last_meter_turn = ?2 WHERE canonical_id = ?1 AND last_meter_turn < ?2")?
+) -> bool needs { sqlite.Native } fails { sqlite.Error } {
+    let update = archive.registry.prepare("UPDATE sessions SET last_meter_turn = ?2 WHERE canonical_id = ?1 AND last_meter_turn < ?2")?
     defer update.finalize()
-    update.bind_text(1, key.canonical_id())?
+    update.bind_text(1, archive.session.key.canonical_id())?
     update.bind_u64(2, turn)?
     update.run()?
-    conn.changed_rows()? > 0
+    archive.registry.changed_rows()? > 0
 }
 
 /// The time in seconds, as the registry keeps it.

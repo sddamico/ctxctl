@@ -44,7 +44,7 @@ pub fn CtxApp.inspect(
 ) -> InspectResult needs { store.Storage } fails { ArchiveError, domain.TranscriptNotFound } {
     let BoundSession { key, transcript_path, reported_window } = move session
     try {
-        let archive = up_to_date_archive(app, key, transcript_path)?
+        let archive = app.archives.up_to_date_archive(key, transcript_path)?
         defer archive.close()
         let counts = archive.event_counts()?
         let recorded = archive.recorded_usage()?
@@ -55,7 +55,7 @@ pub fn CtxApp.inspect(
             estimated_active_tokens: counts.estimated_active_tokens,
             model: recorded.model.clone(),
             last_usage: recorded.usage.last(),
-            usage: context_usage(app, key, reported_window, recorded)?,
+            usage: context_usage(app, archive, key, reported_window, recorded)?,
             detail: app.inspected_detail(key, archive, request)?,
         }
     } catch {
@@ -89,12 +89,13 @@ priv fn CtxApp.inspected_detail(
 
 priv fn context_usage(
     app: CtxApp,
+    archive: store.SessionArchive,
     key: domain.SessionKey,
     reported_window: Option<domain.ReportedWindow>,
     recorded: store.RecordedUsage,
 ) -> ContextUsage needs { store.Storage } fails { sqlite.Error } {
     let model: Option<str> = if recorded.model is .Some(name) { .Some("${name.as_str()}") } else { .None }
-    let known_window = app.known_window(key, reported_window, recorded, model)?
+    let known_window = known_window(archive, reported_window, recorded, model)?
     let context_window = window_in_force(app.config.context_limits, key.harness(), known_window)
     ContextUsage {
         context_window,
@@ -104,9 +105,8 @@ priv fn context_usage(
 }
 
 /// The window of the model in use, from the transcript, the harness or the catalog.
-priv fn CtxApp.known_window(
-    app: CtxApp,
-    key: domain.SessionKey,
+priv fn known_window(
+    archive: store.SessionArchive,
     reported: Option<domain.ReportedWindow>,
     recorded: store.RecordedUsage,
     model: Option<str>,
@@ -116,7 +116,7 @@ priv fn CtxApp.known_window(
     if reported is .Some(window) { return .Some(window.tokens) }
     let .Some(name) = model else { return .None }
     // One reported earlier counts only while the replies come from its model.
-    if app.archives.latest_reported_window(key)? is .Some(earlier) && domain.is_same_model(name, earlier.model) {
+    if archive.latest_reported_window()? is .Some(earlier) && domain.is_same_model(name, earlier.model) {
         return .Some(earlier.tokens)
     }
     if domain.lookup_model(name) is .Some(spec) { .Some(spec.context_window) } else { .None }

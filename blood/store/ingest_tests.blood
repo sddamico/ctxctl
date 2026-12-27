@@ -35,7 +35,8 @@ test "an ingest that was stopped goes on where its last chunk ended" {
         for chunk_bytes in [1u64, 1_000, rows.len() / 2, rows.len()] {
             let chunked = test_session(rows)?
             defer close_session(move chunked)
-            ingest_in_chunks(chunked.store, chunked.key, chunked.transcript_path, chunk_bytes)?
+            let (archive, _) = ingest_in_chunks(chunked.store, chunked.key, chunked.transcript_path, chunk_bytes)?
+            archive.close()
             assert all_in(chunked)? == all_in(whole)?
         }
     }

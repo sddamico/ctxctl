@@ -7,7 +7,7 @@ priv const SESSION_TABLES: [str; 3] = ["sessions", "call_bindings", "workspace_s
 /// Files go before rows: if a file can't be deleted, its rows stay, so the purge can run again. No session
 /// can register until it is done.
 priv fn begin_purge(store: ArchiveStore) -> sqlite.Connection needs { Storage } fails { sqlite.Error } {
-    let conn = open_connection(store.registry_path)?
+    let conn = open_registry(store)?
     errdefer conn.close()
     // Without this, SQLite leaves the text of deleted rows in the file.
     conn.run_script("PRAGMA secure_delete = ON")?
@@ -53,7 +53,7 @@ pub fn ArchiveStore.purge_older_than(
 }
 
 priv fn last_seen_by(store: ArchiveStore, latest: u64) -> Vec<str> needs { Storage } fails { sqlite.Error } {
-    let conn = open_connection(store.registry_path)?
+    let conn = open_registry(store)?
     defer conn.close()
     let query = conn.prepare("SELECT canonical_id FROM sessions WHERE last_seen_at <= ?1")?
     defer query.finalize()

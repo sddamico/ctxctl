@@ -46,12 +46,18 @@ priv fn as_hex(hash: u64) -> str {
     digits.into_str_lossy()
 }
 
-/// A session's archive, opened once for all that one call reads from it.
-pub linear struct SessionArchive { priv session: SessionRecord, priv conn: sqlite.Connection }
+/// A session's archive and the registry, each opened once for all that one call does with them, because opening
+/// them took most of a hook's time.
+pub linear struct SessionArchive {
+    priv session: SessionRecord,
+    priv conn: sqlite.Connection,
+    priv registry: sqlite.Connection,
+}
 
 pub fn SessionArchive.close(move archive: SessionArchive) needs { sqlite.Native } {
-    let SessionArchive { conn, .. } = move archive
+    let SessionArchive { conn, registry, .. } = move archive
     conn.close()
+    registry.close()
 }
 
 /// `.None` for a session that was never registered, or whose first rows no ingest has committed yet.
@@ -59,16 +65,18 @@ pub fn ArchiveStore.archive_of(
     store: ArchiveStore,
     key: domain.SessionKey,
 ) -> Option<SessionArchive> needs { Storage } fails { std.sys.IoError, sqlite.Error } {
-    let .Some(session) = store.session(key)? else { return .None }
     let path = archive_path(store, key)
     if !std.sys.Fs.exists(path)? { return .None }
     let conn = open_connection(path)?
     errdefer conn.close()
-    if !has_archive(conn)? {
-        conn.close()
-        return .None
+    let registry = open_registry(store)?
+    errdefer registry.close()
+    if has_archive(conn)? && session_in(registry, key)? is .Some(session) {
+        return .Some(SessionArchive { session, conn, registry })
     }
-    .Some(SessionArchive { session, conn })
+    conn.close()
+    registry.close()
+    .None
 }
 
 priv fn has_archive(conn: sqlite.Connection) -> bool needs { sqlite.Native } fails { sqlite.Error } {

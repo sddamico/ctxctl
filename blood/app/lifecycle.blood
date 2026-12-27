@@ -22,13 +22,13 @@ pub fn CtxApp.turn_started(
     let BoundSession { key, transcript_path, reported_window } = move session
     if key.harness() == .Agy && !app.config.agy_meter { return .None }
     try {
-        let archive = up_to_date_archive(app, key, transcript_path)?
+        let archive = app.archives.up_to_date_archive(key, transcript_path)?
         defer archive.close()
         let recorded = archive.recorded_usage()?
-        if reported_window is .Some(window) { app.archives.record_reported_window(key, window)? }
+        if reported_window is .Some(window) { archive.record_reported_window(window)? }
         let .Some(last) = recorded.usage.last() else { return .None }
-        if !app.archives.claim_meter_turn(key, recorded.usage.turns)? { return .None }
-        let usage = context_usage(app, key, reported_window, recorded)?
+        if !archive.claim_meter_turn(recorded.usage.turns)? { return .None }
+        let usage = context_usage(app, archive, key, reported_window, recorded)?
         .Some(domain.MeterSnapshot {
             turn: recorded.usage.turns,
             context_tokens: last.context_tokens,

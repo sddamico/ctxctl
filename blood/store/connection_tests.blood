@@ -12,7 +12,7 @@ test "a new state dir can be opened by several connections at once" {
 }
 
 priv fn open_store(state_dir: str) needs { Storage } fails { std.sys.IoError, sqlite.Error } {
-    let _ = ArchiveStore.open(state_dir)?
+    open_registry(ArchiveStore.open(state_dir)?)?.close()
 }
 
 test "a lock that another process keeps is reported as busy" {

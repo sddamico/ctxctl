@@ -8,13 +8,13 @@ priv fn on_branch(branch: str) -> domain.WorkspaceSnapshot {
 
 /// Runs statements behind the store's back.
 priv fn change_registry(store: ArchiveStore, sql: str) needs { Storage } fails { sqlite.Error } {
-    let conn = open_connection(store.registry_path)?
+    let conn = open_registry(store)?
     defer conn.close()
     conn.run_script(sql)?
 }
 
 priv fn number_in_registry(store: ArchiveStore, sql: str) -> u64 needs { Storage } fails { sqlite.Error } {
-    let conn = open_connection(store.registry_path)?
+    let conn = open_registry(store)?
     defer conn.close()
     let query = conn.prepare(sql)?
     defer query.finalize()
@@ -53,9 +53,12 @@ test "a tool call gets back its session and the window that was reported with it
             == .Some(CallBinding { key: agent, transcript_path: "/t/agent.jsonl", reported_window: .None })
         assert s.store.call_binding("toolu_3")? is .None
 
-        assert s.store.latest_reported_window(s.key)? == .None
-        s.store.record_reported_window(s.key, window)?
-        assert s.store.latest_reported_window(s.key)? == .Some(window)
+        ingest(s)?
+        let archive = archive_of(s)?
+        defer archive.close()
+        assert archive.latest_reported_window()? == .None
+        archive.record_reported_window(window)?
+        assert archive.latest_reported_window()? == .Some(window)
     }
 }
 
@@ -63,15 +66,16 @@ test "only one hook shows the meter for a turn" {
     provide { std.sys.Host, sqlite.Native } {
         let s = test_session(prompt_row("hello"))?
         defer close_session(move s)
-        assert !s.store.claim_meter_turn(s.key, 1)?
         ingest(s)?
-        assert s.store.claim_meter_turn(s.key, 7)?
-        assert !s.store.claim_meter_turn(s.key, 7)?
-        assert !s.store.claim_meter_turn(s.key, 6)?
+        let archive = archive_of(s)?
+        defer archive.close()
+        assert archive.claim_meter_turn(7)?
+        assert !archive.claim_meter_turn(7)?
+        assert !archive.claim_meter_turn(6)?
         // A rebuilt archive counts its turns from the start.
         write_rows(s, prompt_row("HELLO"))?
         ingest(s)?
-        assert s.store.claim_meter_turn(s.key, 1)?
+        assert archive.claim_meter_turn(1)?
     }
 }
 

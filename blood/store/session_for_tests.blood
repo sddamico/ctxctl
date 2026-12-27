@@ -11,14 +11,14 @@ priv linear struct TestSession {
 /// A session of Claude Code.
 priv fn test_session(
     rows: str,
-) -> TestSession needs { Storage, std.sys.Env } fails { std.sys.IoError, sqlite.Error } {
+) -> TestSession needs { Storage, std.sys.Env } fails { std.sys.IoError } {
     test_session_in(.Claude, rows)?
 }
 
 priv fn test_session_in(
     harness: domain.Harness,
     rows: str,
-) -> TestSession needs { Storage, std.sys.Env } fails { std.sys.IoError, sqlite.Error } {
+) -> TestSession needs { Storage, std.sys.Env } fails { std.sys.IoError } {
     let dir = std.r#test.TempDir.with_prefix("ctxctl-store")?
     errdefer dir.close_quiet()
     let transcript_path = dir.join("transcript.jsonl")?

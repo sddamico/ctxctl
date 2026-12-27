@@ -85,7 +85,7 @@ test "a purge covers every table of the registry" {
     provide { std.sys.Host, sqlite.Native } {
         let s = test_session("")?
         defer close_session(move s)
-        let conn = open_connection(s.store.registry_path)?
+        let conn = open_registry(s.store)?
         defer conn.close()
         let query = conn.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")?
         defer query.finalize()

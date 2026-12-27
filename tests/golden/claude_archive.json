@@ -2,7 +2,7 @@
   "versions": {
     "REDACTOR_VERSION": 7,
     "SCHEMA_VERSION": 5,
-    "parser_version(claude)": 4
+    "parser_version(claude)": 5
   },
   "cases": [
     {
@@ -93,7 +93,24 @@
         "{\"type\":\"attachment\",\"attachment\":{\"type\":\"poll_events\",\"kinds\":[\"repl-status\"],\"envelopes\":[\"<event kind=\\\"repl-status\\\" pending=\\\"1\\\">no output yet</event>\"]}}\n",
         "{\"type\":\"attachment\",\"attachment\":{\"type\":\"poll_events\",\"kinds\":[],\"envelopes\":[],\"deliveredVia\":\"poll_tool\",\"pollCall\":\"toolu_poll\"}}\n",
         "{\"type\":\"attachment\",\"attachment\":{\"type\":\"poll_events\",\"kinds\":[\"new-kind\"],\"envelopes\":[\"<event kind=\\\"new-kind\\\">words</event>\"]}}\n",
-        "{\"type\":\"attachment\",\"attachment\":{\"type\":\"poll_events\",\"kinds\":[\"repl-eval\"],\"envelopes\":[]}}\n"
+        "{\"type\":\"attachment\",\"attachment\":{\"type\":\"poll_events\",\"kinds\":[\"repl-eval\"],\"envelopes\":[]}}\n",
+        "{\"type\":\"assistant\",\"uuid\":\"row-nb\",\"cwd\":\"/home/me/repo\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"nb1\",\"name\":\"NotebookEdit\",\"input\":{\"notebook_path\":\"/home/me/repo/n.ipynb\",\"cell_id\":\"c1\",\"new_source\":\"x\"}}],\"model\":\"claude-opus-5-6\",\"usage\":{\"input_tokens\":7}}}\n",
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"content\":\"Updated cell c1\",\"tool_use_id\":\"nb1\"}]},\"toolUseResult\":\"words\"}\n",
+        "{\"type\":\"assistant\",\"uuid\":\"row-bg\",\"cwd\":\"/home/me/repo\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"bg1\",\"name\":\"Bash\",\"input\":{\"command\":\"make > bg1.log\",\"run_in_background\":true}},{\"type\":\"tool_use\",\"id\":\"bg2\",\"name\":\"Bash\",\"input\":{\"command\":\"make > bg2.log\",\"run_in_background\":true}},{\"type\":\"tool_use\",\"id\":\"bg3\",\"name\":\"Bash\",\"input\":{\"command\":\"make > bg3.log\",\"run_in_background\":true}},{\"type\":\"tool_use\",\"id\":\"bg4\",\"name\":\"Bash\",\"input\":{\"command\":\"make > bg4.log\",\"run_in_background\":true}},{\"type\":\"tool_use\",\"id\":\"bg5\",\"name\":\"Bash\",\"input\":{\"command\":\"make > bg5.log\",\"run_in_background\":true}},{\"type\":\"tool_use\",\"id\":\"bg6\",\"name\":\"Bash\",\"input\":{\"command\":\"make > bg6.log\",\"run_in_background\":true}},{\"type\":\"tool_use\",\"id\":\"bg7\",\"name\":\"Bash\",\"input\":{\"command\":\"make > bg7.log\",\"run_in_background\":true}}],\"model\":\"claude-opus-5-6\",\"usage\":{\"input_tokens\":7}}}\n",
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"bg1\",\"type\":\"tool_result\",\"content\":\"Command running in background with ID: task1.\",\"is_error\":false}]},\"toolUseResult\":{\"stdout\":\"\",\"stderr\":\"\",\"interrupted\":false,\"isImage\":false,\"noOutputExpected\":false,\"backgroundTaskId\":\"task1\"}}\n",
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"bg2\",\"type\":\"tool_result\",\"content\":\"Command running in background with ID: task2.\",\"is_error\":false}]},\"toolUseResult\":{\"stdout\":\"\",\"stderr\":\"\",\"interrupted\":false,\"isImage\":false,\"noOutputExpected\":false,\"backgroundTaskId\":\"task2\"}}\n",
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"bg3\",\"type\":\"tool_result\",\"content\":\"Command running in background with ID: task3.\",\"is_error\":false}]},\"toolUseResult\":{\"stdout\":\"\",\"stderr\":\"\",\"interrupted\":false,\"isImage\":false,\"noOutputExpected\":false,\"backgroundTaskId\":\"task3\"}}\n",
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"bg4\",\"type\":\"tool_result\",\"content\":\"Command running in background with ID: task4.\",\"is_error\":false}]},\"toolUseResult\":{\"stdout\":\"\",\"stderr\":\"\",\"interrupted\":false,\"isImage\":false,\"noOutputExpected\":false,\"backgroundTaskId\":\"task4\"}}\n",
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"bg5\",\"type\":\"tool_result\",\"content\":\"Command running in background with ID: task5.\",\"is_error\":false}]},\"toolUseResult\":{\"stdout\":\"\",\"stderr\":\"\",\"interrupted\":false,\"isImage\":false,\"noOutputExpected\":false,\"backgroundTaskId\":\"task5\"}}\n",
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"bg6\",\"type\":\"tool_result\",\"content\":\"Command running in background with ID: task6.\",\"is_error\":false}]},\"toolUseResult\":{\"stdout\":\"\",\"stderr\":\"\",\"interrupted\":false,\"isImage\":false,\"noOutputExpected\":false,\"backgroundTaskId\":\"task6\"}}\n",
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"bg7\",\"type\":\"tool_result\",\"content\":\"Command running in background with ID: task7.\",\"is_error\":false}]},\"toolUseResult\":{\"stdout\":\"\",\"stderr\":\"\",\"interrupted\":false,\"isImage\":false,\"noOutputExpected\":false,\"backgroundTaskId\":\"task7\"}}\n",
+        "{\"type\":\"user\",\"origin\":{\"kind\":\"task-notification\"},\"message\":{\"role\":\"user\",\"content\":\"<task-notification>\\n<task-id>task1</task-id>\\n<tool-use-id>bg1</tool-use-id>\\n<output-file>/tmp/task1.output</output-file>\\n<status>completed</status>\\n<summary>Background command \\\"make\\\" completed (exit code 0)</summary>\\n</task-notification>\"},\"promptSource\":\"sdk\"}\n",
+        "{\"type\":\"attachment\",\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"<task-notification>\\n<task-id>task2</task-id>\\n<tool-use-id>bg2</tool-use-id>\\n<output-file>/tmp/task2.output</output-file>\\n<status>failed</status>\\n<summary>Background command \\\"make\\\" failed with exit code 1</summary>\\n</task-notification>\",\"commandMode\":\"task-notification\",\"origin\":{\"kind\":\"task-notification\"}}}\n",
+        "{\"type\":\"user\",\"origin\":{\"kind\":\"task-notification\"},\"message\":{\"role\":\"user\",\"content\":\"<task-notification>\\n<task-id>task3</task-id>\\n<tool-use-id>bg3</tool-use-id>\\n<output-file>/tmp/task3.output</output-file>\\n<status>killed</status>\\n<summary>Background command \\\"make\\\" was stopped</summary>\\n</task-notification>\"},\"promptSource\":\"sdk\"}\n",
+        "{\"type\":\"user\",\"origin\":{\"kind\":\"task-notification\"},\"message\":{\"role\":\"user\",\"content\":\"<task-notification>\\n<task-id>task4</task-id>\\n<tool-use-id>bg4</tool-use-id>\\n<output-file>/tmp/task4.output</output-file>\\n<status>new-status</status>\\n<summary>words</summary>\\n</task-notification>\"},\"promptSource\":\"sdk\"}\n",
+        "{\"type\":\"user\",\"origin\":{\"kind\":\"task-notification\"},\"message\":{\"role\":\"user\",\"content\":\"<task-notification>\\n<task-id>task5</task-id>\\n<status>completed</status>\\n<summary>echo <tool-use-id>bg5</tool-use-id></summary>\\n</task-notification>\"},\"promptSource\":\"sdk\"}\n",
+        "{\"type\":\"user\",\"origin\":{\"kind\":\"task-notification\"},\"message\":{\"role\":\"user\",\"content\":\"<task-notification>\\n<task-id>task6</task-id>\\n<tool-use-id>bg6</tool-use-id>\\n<output-file>/tmp/task6.output</output-file>\\n<summary>echo <status>completed</status></summary>\\n</task-notification>\"},\"promptSource\":\"sdk\"}\n",
+        "{\"type\":\"user\",\"origin\":{\"kind\":\"human\"},\"message\":{\"role\":\"user\",\"content\":\"<task-notification>\\n<task-id>task7</task-id>\\n<tool-use-id>bg7</tool-use-id>\\n<output-file>/tmp/task7.output</output-file>\\n<status>completed</status>\\n<summary>pasted</summary>\\n</task-notification>\"}}\n"
       ],
       "output": {
         "events": [
@@ -918,6 +935,287 @@
             "source_len": 262,
             "source_offset": 12473,
             "tool_name": "REPL"
+          },
+          {
+            "effect_json": [
+              {
+                "kind": "edit",
+                "path": "/home/me/repo/n.ipynb",
+                "status": "attempted"
+              }
+            ],
+            "est_tokens": 25,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "assistant",
+            "redacted_char_len": 97,
+            "seq": 56,
+            "source_len": 289,
+            "source_offset": 13262,
+            "tool_name": "NotebookEdit"
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 4,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "tool_result",
+            "redacted_char_len": 15,
+            "seq": 57,
+            "source_len": 148,
+            "source_offset": 13552,
+            "tool_name": null
+          },
+          {
+            "effect_json": [
+              {
+                "kind": "exec",
+                "status": "attempted",
+                "summary": "make > bg1.log"
+              },
+              {
+                "kind": "edit",
+                "path": "/home/me/repo/bg1.log",
+                "status": "attempted"
+              },
+              {
+                "kind": "exec",
+                "status": "attempted",
+                "summary": "make > bg2.log"
+              },
+              {
+                "kind": "edit",
+                "path": "/home/me/repo/bg2.log",
+                "status": "attempted"
+              },
+              {
+                "kind": "exec",
+                "status": "attempted",
+                "summary": "make > bg3.log"
+              },
+              {
+                "kind": "edit",
+                "path": "/home/me/repo/bg3.log",
+                "status": "attempted"
+              },
+              {
+                "kind": "exec",
+                "status": "attempted",
+                "summary": "make > bg4.log"
+              },
+              {
+                "kind": "edit",
+                "path": "/home/me/repo/bg4.log",
+                "status": "attempted"
+              },
+              {
+                "kind": "exec",
+                "status": "attempted",
+                "summary": "make > bg5.log"
+              },
+              {
+                "kind": "edit",
+                "path": "/home/me/repo/bg5.log",
+                "status": "attempted"
+              },
+              {
+                "kind": "exec",
+                "status": "attempted",
+                "summary": "make > bg6.log"
+              },
+              {
+                "kind": "edit",
+                "path": "/home/me/repo/bg6.log",
+                "status": "attempted"
+              },
+              {
+                "kind": "exec",
+                "status": "attempted",
+                "summary": "make > bg7.log"
+              },
+              {
+                "kind": "edit",
+                "path": "/home/me/repo/bg7.log",
+                "status": "attempted"
+              }
+            ],
+            "est_tokens": 123,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "assistant",
+            "redacted_char_len": 489,
+            "seq": 58,
+            "source_len": 903,
+            "source_offset": 13701,
+            "tool_name": "Bash"
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 12,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "tool_result",
+            "redacted_char_len": 45,
+            "seq": 59,
+            "source_len": 301,
+            "source_offset": 14605,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 12,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "tool_result",
+            "redacted_char_len": 45,
+            "seq": 60,
+            "source_len": 301,
+            "source_offset": 14907,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 12,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "tool_result",
+            "redacted_char_len": 45,
+            "seq": 61,
+            "source_len": 301,
+            "source_offset": 15209,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 12,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "tool_result",
+            "redacted_char_len": 45,
+            "seq": 62,
+            "source_len": 301,
+            "source_offset": 15511,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 12,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "tool_result",
+            "redacted_char_len": 45,
+            "seq": 63,
+            "source_len": 301,
+            "source_offset": 15813,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 12,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "tool_result",
+            "redacted_char_len": 45,
+            "seq": 64,
+            "source_len": 301,
+            "source_offset": 16115,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 12,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "tool_result",
+            "redacted_char_len": 45,
+            "seq": 65,
+            "source_len": 301,
+            "source_offset": 16417,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 60,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "reminder",
+            "redacted_char_len": 237,
+            "seq": 66,
+            "source_len": 358,
+            "source_offset": 16719,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 59,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "reminder",
+            "redacted_char_len": 234,
+            "seq": 67,
+            "source_len": 386,
+            "source_offset": 17078,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 56,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "reminder",
+            "redacted_char_len": 222,
+            "seq": 68,
+            "source_len": 343,
+            "source_offset": 17465,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 49,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "reminder",
+            "redacted_char_len": 194,
+            "seq": 69,
+            "source_len": 313,
+            "source_offset": 17809,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 37,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "reminder",
+            "redacted_char_len": 147,
+            "seq": 70,
+            "source_len": 264,
+            "source_offset": 18123,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 48,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "reminder",
+            "redacted_char_len": 192,
+            "seq": 71,
+            "source_len": 310,
+            "source_offset": 18388,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 49,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "human",
+            "redacted_char_len": 194,
+            "seq": 72,
+            "source_len": 280,
+            "source_offset": 18699,
+            "tool_name": null
           }
         ],
         "model_changes": [
@@ -932,6 +1230,12 @@
             "id": 2,
             "model": "claude-fable-5",
             "seq": 52
+          },
+          {
+            "context_window": null,
+            "id": 3,
+            "model": "claude-opus-5-6",
+            "seq": 56
           }
         ],
         "replies": [
@@ -1001,6 +1305,58 @@
               "input_tokens": 2,
               "output_tokens": 7
             }
+          },
+          {
+            "earlier_json": [
+              {
+                "model": "claude-opus-5-6",
+                "usage": {
+                  "cache_read_tokens": 305,
+                  "cache_write_tokens": 23,
+                  "context_tokens": 10,
+                  "input_tokens": 10,
+                  "output_tokens": 4007
+                }
+              }
+            ],
+            "id": 4,
+            "model": "claude-opus-5-6",
+            "reply_id": "row-nb",
+            "seq": 56,
+            "turn": 4,
+            "usage_json": {
+              "cache_read_tokens": 0,
+              "cache_write_tokens": 0,
+              "context_tokens": 7,
+              "input_tokens": 7,
+              "output_tokens": 0
+            }
+          },
+          {
+            "earlier_json": [
+              {
+                "model": "claude-opus-5-6",
+                "usage": {
+                  "cache_read_tokens": 305,
+                  "cache_write_tokens": 23,
+                  "context_tokens": 7,
+                  "input_tokens": 17,
+                  "output_tokens": 4007
+                }
+              }
+            ],
+            "id": 5,
+            "model": "claude-opus-5-6",
+            "reply_id": "row-bg",
+            "seq": 58,
+            "turn": 5,
+            "usage_json": {
+              "cache_read_tokens": 0,
+              "cache_write_tokens": 0,
+              "context_tokens": 7,
+              "input_tokens": 7,
+              "output_tokens": 0
+            }
           }
         ],
         "schema": [
@@ -1015,10 +1371,10 @@
         ],
         "session": [
           {
-            "byte_offset": 13262,
+            "byte_offset": 18980,
             "id": 1,
-            "last_seq": 55,
-            "pre_offset_hash": "35306993664940a7"
+            "last_seq": 72,
+            "pre_offset_hash": "d463c2ba96127afe"
           }
         ],
         "skipped_rows": [
@@ -1133,6 +1489,90 @@
             "event_seq": 38
           },
           {
+            "call_id": "bg1",
+            "confirmed_seq": 66,
+            "effect_idx": 0,
+            "event_seq": 58
+          },
+          {
+            "call_id": "bg1",
+            "confirmed_seq": 66,
+            "effect_idx": 1,
+            "event_seq": 58
+          },
+          {
+            "call_id": "bg2",
+            "confirmed_seq": null,
+            "effect_idx": 2,
+            "event_seq": 58
+          },
+          {
+            "call_id": "bg2",
+            "confirmed_seq": null,
+            "effect_idx": 3,
+            "event_seq": 58
+          },
+          {
+            "call_id": "bg3",
+            "confirmed_seq": null,
+            "effect_idx": 4,
+            "event_seq": 58
+          },
+          {
+            "call_id": "bg3",
+            "confirmed_seq": null,
+            "effect_idx": 5,
+            "event_seq": 58
+          },
+          {
+            "call_id": "bg4",
+            "confirmed_seq": null,
+            "effect_idx": 6,
+            "event_seq": 58
+          },
+          {
+            "call_id": "bg4",
+            "confirmed_seq": null,
+            "effect_idx": 7,
+            "event_seq": 58
+          },
+          {
+            "call_id": "bg5",
+            "confirmed_seq": null,
+            "effect_idx": 8,
+            "event_seq": 58
+          },
+          {
+            "call_id": "bg5",
+            "confirmed_seq": null,
+            "effect_idx": 9,
+            "event_seq": 58
+          },
+          {
+            "call_id": "bg6",
+            "confirmed_seq": null,
+            "effect_idx": 10,
+            "event_seq": 58
+          },
+          {
+            "call_id": "bg6",
+            "confirmed_seq": null,
+            "effect_idx": 11,
+            "event_seq": 58
+          },
+          {
+            "call_id": "bg7",
+            "confirmed_seq": null,
+            "effect_idx": 12,
+            "event_seq": 58
+          },
+          {
+            "call_id": "bg7",
+            "confirmed_seq": null,
+            "effect_idx": 13,
+            "event_seq": 58
+          },
+          {
             "call_id": "e1",
             "confirmed_seq": 30,
             "effect_idx": 0,
@@ -1241,6 +1681,12 @@
             "event_seq": 45
           },
           {
+            "call_id": "nb1",
+            "confirmed_seq": 57,
+            "effect_idx": 0,
+            "event_seq": 56
+          },
+          {
             "call_id": "q2",
             "confirmed_seq": null,
             "effect_idx": 0,
@@ -1317,7 +1763,24 @@
           "53": "\n</\n<l\n<r\nlo\nre &l 1  2\n at ev ki ms no st\" a\" e\" k\" m\" s\"1\"\"12\"20\">\n\"n1\"re\"se&lt-ev/ev/lo/re0\" 00\"00:0:01 &1\" 12:2\n<20\"2:0:00; 2</e</l</r<ev<lo<re=\"1=\"2=\"n=\"r=\"s>\n<>\nl>\nral\"al=at=atuce=d\n<d 1d\">d=\"e=\"ed\ned ed\"enteplesuettetuevaeveg>\ngedggeindkinl\" l-el=\"ledloglt;lt>ms=n1\"ncend=nednonnt nt>og>oggoncpl-represretrnes=\"setstasult nt; t=\"t>\ntattlettlturtusulturnus=valven",
           "54": "\n</\n<e\nbo at ev ki ms no st\" a\" e\" k\" m\" s\"12\"2\"\"9\"\">\n\"la\"n3\"re-ev/er/ev00:02\"0:012:2\" 2:03\" 9\" :00:02</e<er<ev=\"1=\"2=\"9=\"l=\"n=\"r>\n<>\nbal\"al=at=ateatubooce=d=\"e\">e=\"enteplerrevaeveindkinl\" l-el=\"latm\n<ms=n3\"ncend=nonnt nt>om\noncoomor>pl-r>\nreprorrros=\"stat nt=\"tatte\"tusus=valven",
           "55": "\n</\n<e\n<r\nfo\nth ev ki\" e\"3\"\"4\"\">\n\"re-ev/ev/re3\">4\"></e</r<ev<re=\"3=\"4=\"r>\n<>\nf>\ntal\"al=d\n<d=\"enteplesuevaevefouh\n<hirindirdkinl\" l-el=\"lt>nd=nt nt>ourpl-rd\nrepresrthsult kt>\nth\nthiulturtvalven",
+          "56": " {\"\",\"\"/h\":\"\"c1\"ce\"ne\"no\"x\",\"n.ip/ho/me/n./re1\",:\"/:\"c:\"x:no[to] {_id_pa_so_usathb\"}booc1\"ce\"celd\":dite\":e/me/re:neboediellepoew_h\":homid\"ipyit]k_pkedl_il_ull_me/n.inb\"newnoto/nok_okeol_omeookooloteourpatpo/pynrcerepse:sout] tebth\"toourcusew_sx\",ynb{\"c",
+          "57": " c1 ceateceld cdated elll cll pdatedupd",
+          "58": "\n[t >  bg {\"\",\"\":\"\":t\"co\"ma\"ru,\"r.lo1.l2.l3.l4.l5.l6.l7.l:\"m:ba:tr> b[to] {_ba_in_usackakeandashbacbasbg1bg2bg3bg4bg5bg6bg7ckgcomd\":e >e:be}\ng\",g1.g2.g3.g4.g5.g6.g7.groh] in_ke kgrl_ulogmakmanmman_bn_ind\"og\"ol_ommoolounrouruerunse:sh]tootruue}un_unduse{\"c}\n[",
+          "59": " ba id in ru ta wi: tackandaskbacckgcomd rd wd: g igroh iid:in ingithk1.kgrmanmman bnd ng ninnniommounrourunsk1tasth undunnwit",
           "6": " paartknon pnowownparwn ",
+          "60": " ba id in ru ta wi: tackandaskbacckgcomd rd wd: g igroh iid:in ingithk2.kgrmanmman bnd ng ninnniommounrourunsk2tasth undunnwit",
+          "61": " ba id in ru ta wi: tackandaskbacckgcomd rd wd: g igroh iid:in ingithk3.kgrmanmman bnd ng ninnniommounrourunsk3tasth undunnwit",
+          "62": " ba id in ru ta wi: tackandaskbacckgcomd rd wd: g igroh iid:in ingithk4.kgrmanmman bnd ng ninnniommounrourunsk4tasth undunnwit",
+          "63": " ba id in ru ta wi: tackandaskbacckgcomd rd wd: g igroh iid:in ingithk5.kgrmanmman bnd ng ninnniommounrourunsk5tasth undunnwit",
+          "64": " ba id in ru ta wi: tackandaskbacckgcomd rd wd: g igroh iid:in ingithk6.kgrmanmman bnd ng ninnniommounrourunsk6tasth undunnwit",
+          "65": " ba id in ru ta wi: tackandaskbacckgcomd rd wd: g igroh iid:in ingithk7.kgrmanmman bnd ng ninnniommounrourunsk7tasth undunnwit",
+          "66": "\n</\n<o\n<s\n<t \"m (e 0) co\" c\"ma(ex)</-fi-id-no-us.ou/ou/st/su/ta/tm/to0)<1.o1</</o</s</t<ou<st<su<ta<to>\n<>/t>ba>bg>co>taackakeandaryaskatiatubacbg1catckgcodcomd \"d (d cd</d>\nd>bd>tde e 0e\" e-ie>\ne>/ed ed<eteexificfilg1<groicaid>ifiileionit k-ik-nk1.k1<ke\"kgrl-ule>letmakmanmarmmamp/mpln>\nnd notodeol-ommompon>oolotiounoutp/tpleputroury>s>\ns>cse-sk-sk1stasumt ct-ft</tastattedtiftiotmptootputusummundus>useut-ut<utpxity>\ny>b",
+          "67": "\n</\n<o\n<s\n<t \"m 1< co ex fa wi\" f\"ma-fi-id-no-us.ou/ou/st/su/ta/tm/to1</2.o2</</o</s</t<ou<st<su<ta<to>\n<>/t>ba>bg>fa>taackailakeandaryaskatiatubacbg2catckgcodcomd \"d cd wd</d>\nd>bd>tde e 1e\" e-ie>\ne>/ed ed<exifaificfilg2<groh eicaid>ifiileionit ithk-ik-nk2.k2<ke\"kgrl-ule>ledmakmanmarmmamp/n>\nnd notodeol-ommon>oolotiounoutp/tputroury>s>\ns>fse-sk-sk2stasumt ct-ft</tastatth tiftiotmptootputusummundus>useut-ut<utpwitxity>\ny>b",
+          "68": "\n</\n<o\n<s\n<t \"m co st wa\" w\"ma-fi-id-no-us.ou/ou/st/su/ta/tm/to3.o3</</o</s</t<ou<st<su<ta<to>\n<>/t>ba>bg>ki>taackakeandaryas askatiatubacbg3catckgcomd \"d cd</d>\nd>bd>te\" e-ie>\ne>/ed<ficfilg3<groicaid>ifiileillionk-ik-nk3.k3<ke\"kgrkill-ule>ledllemakmanmarmmamp/n>\nnd notol-ommon>ooloppotiounoutp/tpedppeputroury>s ss>\ns>kse-sk-sk3stastosumt-ft</tastattiftiotmptootoptputusummundus>useut-ut<utpwasy>\ny>b",
+          "69": "\n</\n<o\n<s\n<t-fi-id-no-st-us.ou/ou/st/su/ta/tm/to4.o4</</o</s</t<ou<st<su<ta<to>\n<>/t>bg>ne>ta>woaryaskatiatubg4catd>\nd>bd>tds<e-ie>\ne>/ew-ficfilg4<icaid>ifiileionk-ik-nk4.k4<l-ule>marmmamp/n>\nnewnotol-on>oolordotioutp/tputrdsry>s</s>\ns>nse-sk-sk4stasumt-ft</tastattiftiotmptootputusummus<us>useut-ut<utpw-swory>\ny>w",
+          "70": "\n</\n<s\n<t <t-id-no-us/st/su/ta/to5</</s</t<st<su<ta<to>\n<></>bg>co>ec>taaryaskatiatubg5catchocomd</d>\nd><d>bd>te-ieched<eteficg5<ho icaid>ifiionk-ik-nk5<l-uletmarmmampln>\nnoto <ol-ompon>oolotiplery>s>\ns>cse-sk-sk5stasumtastattedtiftiotootusummus>usey>\ny>e",
+          "71": "\n</\n<o\n<s\n<t <s-fi-id-no-us.ou/ou/st/su/ta/tm/to6.o6</</o</s</t<ou<st<su<ta<to>\n<>/t></>bg>co>ec>taaryaskatiatubg6catchocomd</d>\nd>bd>te-ie>\ne>/eched<eteficfilg6<ho icaid>ifiileionk-ik-nk6.k6<l-ule>letmarmmamp/mpln>\nnoto <ol-ompon>oolotioutp/tpleputry>s><s>cse-sk-sk6stasumt-ft</tastattedtiftiotmptootputusummus>useut-ut<utpy>\ny>e",
+          "72": "\n</\n<o\n<s\n<t-fi-id-no-us.ou/ou/st/su/ta/tm/to7.o7</</o</s</t<ou<st<su<ta<to>\n<>/t>bg>co>pa>taaryaskastatiatubg7catcomd</d>\nd>bd>te-ie>\ne>/ed<eteficfilg7<icaid>ifiileionk-ik-nk7.k7<l-ule>letmarmmamp/mpln>\nnotol-ompon>oolotioutp/tpaspleputry>s>\ns>cse-sk-sk7stastesumt-ft</tastattedtiftiotmptootputusummus>useut-ut<utpy>\ny>p",
           "8": " a  pea peerfrom aom peerom",
           "9": " a  coa catocoodinfroinam anatom oorordrdiromtor"
         },
@@ -1367,8 +1830,25 @@
           "53": "event nonce n1 kind repl eval at 12 00 00 eval 1 ms 20 status settled log logged 1 lt 2 log result returned result event",
           "54": "event nonce n3 kind repl eval at 12 00 02 eval 2 ms 9 status late error boom error event",
           "55": "event kind repl eval eval 3 result third result event event kind repl eval eval 4 result fourth result event",
+          "56": "tool use notebookedit cell id c1 new source x notebook path home me repo n ipynb",
+          "57": "updated cell c1",
+          "58": "tool use bash command make bg1 log run in background true tool use bash command make bg2 log run in background true tool use bash command make bg3 log run in background true tool use bash command make bg4 log run in background true tool use bash command make bg5 log run in background true tool use bash command make bg6 log run in background true tool use bash command make bg7 log run in background true",
+          "59": "command running in background with id task1",
           "6": "known part",
+          "60": "command running in background with id task2",
+          "61": "command running in background with id task3",
+          "62": "command running in background with id task4",
+          "63": "command running in background with id task5",
+          "64": "command running in background with id task6",
+          "65": "command running in background with id task7",
+          "66": "task notification task id task1 task id tool use id bg1 tool use id output file tmp task1 output output file status completed status summary background command make completed exit code 0 summary task notification",
+          "67": "task notification task id task2 task id tool use id bg2 tool use id output file tmp task2 output output file status failed status summary background command make failed with exit code 1 summary task notification",
+          "68": "task notification task id task3 task id tool use id bg3 tool use id output file tmp task3 output output file status killed status summary background command make was stopped summary task notification",
+          "69": "task notification task id task4 task id tool use id bg4 tool use id output file tmp task4 output output file status new status status summary words summary task notification",
           "7": "ok",
+          "70": "task notification task id task5 task id status completed status summary echo tool use id bg5 tool use id summary task notification",
+          "71": "task notification task id task6 task id tool use id bg6 tool use id output file tmp task6 output output file summary echo status completed status summary task notification",
+          "72": "task notification task id task7 task id tool use id bg7 tool use id output file tmp task7 output output file status completed status summary pasted summary task notification",
           "8": "from a peer",
           "9": "from a coordinator"
         }

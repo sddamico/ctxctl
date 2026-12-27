@@ -5,7 +5,7 @@ namespace transcript
 /// changes, so archives indexed by the old one are rebuilt.
 pub fn parser_version(harness: domain.Harness) -> u32 {
     match harness {
-        .Claude => 4,
+        .Claude => 5,
         .Codex => 4,
         .Agy => 4,
     }

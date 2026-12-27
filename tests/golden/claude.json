@@ -1,6 +1,6 @@
 {
   "versions": {
-    "parser_version(claude)": 4
+    "parser_version(claude)": 5
   },
   "cases": [
     {
@@ -1491,6 +1491,455 @@
       "input": "{\"type\":\"attachment\",\"attachment\":{\"type\":\"poll_events\",\"kinds\":[\"repl-eval\"],\"envelopes\":[]}}",
       "output": {
         "unrecognized": "attachment.poll_events"
+      }
+    },
+    {
+      "input": "{\"type\":\"assistant\",\"uuid\":\"row-nb\",\"cwd\":\"/home/me/repo\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"nb1\",\"name\":\"NotebookEdit\",\"input\":{\"notebook_path\":\"/home/me/repo/n.ipynb\",\"cell_id\":\"c1\",\"new_source\":\"x\"}}],\"model\":\"claude-opus-5-6\",\"usage\":{\"input_tokens\":7}}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [
+          [
+            "nb1",
+            {
+              "kind": "edit",
+              "path": "/home/me/repo/n.ipynb",
+              "status": "attempted"
+            }
+          ]
+        ],
+        "indexed": "[tool_use:NotebookEdit] {\"cell_id\":\"c1\",\"new_source\":\"x\",\"notebook_path\":\"/home/me/repo/n.ipynb\"}",
+        "is_compaction_boundary": false,
+        "model": "claude-opus-5-6",
+        "payload": {
+          "text": "[tool_use:NotebookEdit] {\"cell_id\":\"c1\",\"new_source\":\"x\",\"notebook_path\":\"/home/me/repo/n.ipynb\"}"
+        },
+        "provenance": "assistant",
+        "tool_name": "NotebookEdit",
+        "usage": {
+          "reply": "row-nb",
+          "tokens": {
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "context_tokens": 7,
+            "input_tokens": 7,
+            "output_tokens": 0
+          }
+        }
+      }
+    },
+    {
+      "input": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"content\":\"Updated cell c1\",\"tool_use_id\":\"nb1\"}]},\"toolUseResult\":\"words\"}",
+      "output": {
+        "confirmations": [
+          [
+            "nb1",
+            false
+          ]
+        ],
+        "context_window": null,
+        "effects": [],
+        "indexed": "Updated cell c1",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "Updated cell c1"
+        },
+        "provenance": "tool_result",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"assistant\",\"uuid\":\"row-bg\",\"cwd\":\"/home/me/repo\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"bg1\",\"name\":\"Bash\",\"input\":{\"command\":\"make > bg1.log\",\"run_in_background\":true}},{\"type\":\"tool_use\",\"id\":\"bg2\",\"name\":\"Bash\",\"input\":{\"command\":\"make > bg2.log\",\"run_in_background\":true}},{\"type\":\"tool_use\",\"id\":\"bg3\",\"name\":\"Bash\",\"input\":{\"command\":\"make > bg3.log\",\"run_in_background\":true}},{\"type\":\"tool_use\",\"id\":\"bg4\",\"name\":\"Bash\",\"input\":{\"command\":\"make > bg4.log\",\"run_in_background\":true}},{\"type\":\"tool_use\",\"id\":\"bg5\",\"name\":\"Bash\",\"input\":{\"command\":\"make > bg5.log\",\"run_in_background\":true}},{\"type\":\"tool_use\",\"id\":\"bg6\",\"name\":\"Bash\",\"input\":{\"command\":\"make > bg6.log\",\"run_in_background\":true}},{\"type\":\"tool_use\",\"id\":\"bg7\",\"name\":\"Bash\",\"input\":{\"command\":\"make > bg7.log\",\"run_in_background\":true}}],\"model\":\"claude-opus-5-6\",\"usage\":{\"input_tokens\":7}}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [
+          [
+            "bg1",
+            {
+              "kind": "exec",
+              "status": "attempted",
+              "summary": "make > bg1.log"
+            }
+          ],
+          [
+            "bg1",
+            {
+              "kind": "edit",
+              "path": "/home/me/repo/bg1.log",
+              "status": "attempted"
+            }
+          ],
+          [
+            "bg2",
+            {
+              "kind": "exec",
+              "status": "attempted",
+              "summary": "make > bg2.log"
+            }
+          ],
+          [
+            "bg2",
+            {
+              "kind": "edit",
+              "path": "/home/me/repo/bg2.log",
+              "status": "attempted"
+            }
+          ],
+          [
+            "bg3",
+            {
+              "kind": "exec",
+              "status": "attempted",
+              "summary": "make > bg3.log"
+            }
+          ],
+          [
+            "bg3",
+            {
+              "kind": "edit",
+              "path": "/home/me/repo/bg3.log",
+              "status": "attempted"
+            }
+          ],
+          [
+            "bg4",
+            {
+              "kind": "exec",
+              "status": "attempted",
+              "summary": "make > bg4.log"
+            }
+          ],
+          [
+            "bg4",
+            {
+              "kind": "edit",
+              "path": "/home/me/repo/bg4.log",
+              "status": "attempted"
+            }
+          ],
+          [
+            "bg5",
+            {
+              "kind": "exec",
+              "status": "attempted",
+              "summary": "make > bg5.log"
+            }
+          ],
+          [
+            "bg5",
+            {
+              "kind": "edit",
+              "path": "/home/me/repo/bg5.log",
+              "status": "attempted"
+            }
+          ],
+          [
+            "bg6",
+            {
+              "kind": "exec",
+              "status": "attempted",
+              "summary": "make > bg6.log"
+            }
+          ],
+          [
+            "bg6",
+            {
+              "kind": "edit",
+              "path": "/home/me/repo/bg6.log",
+              "status": "attempted"
+            }
+          ],
+          [
+            "bg7",
+            {
+              "kind": "exec",
+              "status": "attempted",
+              "summary": "make > bg7.log"
+            }
+          ],
+          [
+            "bg7",
+            {
+              "kind": "edit",
+              "path": "/home/me/repo/bg7.log",
+              "status": "attempted"
+            }
+          ]
+        ],
+        "indexed": "[tool_use:Bash] {\"command\":\"make > bg1.log\",\"run_in_background\":true}\n[tool_use:Bash] {\"command\":\"make > bg2.log\",\"run_in_background\":true}\n[tool_use:Bash] {\"command\":\"make > bg3.log\",\"run_in_background\":true}\n[tool_use:Bash] {\"command\":\"make > bg4.log\",\"run_in_background\":true}\n[tool_use:Bash] {\"command\":\"make > bg5.log\",\"run_in_background\":true}\n[tool_use:Bash] {\"command\":\"make > bg6.log\",\"run_in_background\":true}\n[tool_use:Bash] {\"command\":\"make > bg7.log\",\"run_in_background\":true}",
+        "is_compaction_boundary": false,
+        "model": "claude-opus-5-6",
+        "payload": {
+          "text": "[tool_use:Bash] {\"command\":\"make > bg1.log\",\"run_in_background\":true}\n[tool_use:Bash] {\"command\":\"make > bg2.log\",\"run_in_background\":true}\n[tool_use:Bash] {\"command\":\"make > bg3.log\",\"run_in_background\":true}\n[tool_use:Bash] {\"command\":\"make > bg4.log\",\"run_in_background\":true}\n[tool_use:Bash] {\"command\":\"make > bg5.log\",\"run_in_background\":true}\n[tool_use:Bash] {\"command\":\"make > bg6.log\",\"run_in_background\":true}\n[tool_use:Bash] {\"command\":\"make > bg7.log\",\"run_in_background\":true}"
+        },
+        "provenance": "assistant",
+        "tool_name": "Bash",
+        "usage": {
+          "reply": "row-bg",
+          "tokens": {
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "context_tokens": 7,
+            "input_tokens": 7,
+            "output_tokens": 0
+          }
+        }
+      }
+    },
+    {
+      "input": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"bg1\",\"type\":\"tool_result\",\"content\":\"Command running in background with ID: task1.\",\"is_error\":false}]},\"toolUseResult\":{\"stdout\":\"\",\"stderr\":\"\",\"interrupted\":false,\"isImage\":false,\"noOutputExpected\":false,\"backgroundTaskId\":\"task1\"}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "Command running in background with ID: task1.",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "Command running in background with ID: task1."
+        },
+        "provenance": "tool_result",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"bg2\",\"type\":\"tool_result\",\"content\":\"Command running in background with ID: task2.\",\"is_error\":false}]},\"toolUseResult\":{\"stdout\":\"\",\"stderr\":\"\",\"interrupted\":false,\"isImage\":false,\"noOutputExpected\":false,\"backgroundTaskId\":\"task2\"}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "Command running in background with ID: task2.",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "Command running in background with ID: task2."
+        },
+        "provenance": "tool_result",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"bg3\",\"type\":\"tool_result\",\"content\":\"Command running in background with ID: task3.\",\"is_error\":false}]},\"toolUseResult\":{\"stdout\":\"\",\"stderr\":\"\",\"interrupted\":false,\"isImage\":false,\"noOutputExpected\":false,\"backgroundTaskId\":\"task3\"}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "Command running in background with ID: task3.",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "Command running in background with ID: task3."
+        },
+        "provenance": "tool_result",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"bg4\",\"type\":\"tool_result\",\"content\":\"Command running in background with ID: task4.\",\"is_error\":false}]},\"toolUseResult\":{\"stdout\":\"\",\"stderr\":\"\",\"interrupted\":false,\"isImage\":false,\"noOutputExpected\":false,\"backgroundTaskId\":\"task4\"}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "Command running in background with ID: task4.",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "Command running in background with ID: task4."
+        },
+        "provenance": "tool_result",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"bg5\",\"type\":\"tool_result\",\"content\":\"Command running in background with ID: task5.\",\"is_error\":false}]},\"toolUseResult\":{\"stdout\":\"\",\"stderr\":\"\",\"interrupted\":false,\"isImage\":false,\"noOutputExpected\":false,\"backgroundTaskId\":\"task5\"}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "Command running in background with ID: task5.",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "Command running in background with ID: task5."
+        },
+        "provenance": "tool_result",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"bg6\",\"type\":\"tool_result\",\"content\":\"Command running in background with ID: task6.\",\"is_error\":false}]},\"toolUseResult\":{\"stdout\":\"\",\"stderr\":\"\",\"interrupted\":false,\"isImage\":false,\"noOutputExpected\":false,\"backgroundTaskId\":\"task6\"}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "Command running in background with ID: task6.",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "Command running in background with ID: task6."
+        },
+        "provenance": "tool_result",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"bg7\",\"type\":\"tool_result\",\"content\":\"Command running in background with ID: task7.\",\"is_error\":false}]},\"toolUseResult\":{\"stdout\":\"\",\"stderr\":\"\",\"interrupted\":false,\"isImage\":false,\"noOutputExpected\":false,\"backgroundTaskId\":\"task7\"}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "Command running in background with ID: task7.",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "Command running in background with ID: task7."
+        },
+        "provenance": "tool_result",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"user\",\"origin\":{\"kind\":\"task-notification\"},\"message\":{\"role\":\"user\",\"content\":\"<task-notification>\\n<task-id>task1</task-id>\\n<tool-use-id>bg1</tool-use-id>\\n<output-file>/tmp/task1.output</output-file>\\n<status>completed</status>\\n<summary>Background command \\\"make\\\" completed (exit code 0)</summary>\\n</task-notification>\"},\"promptSource\":\"sdk\"}",
+      "output": {
+        "confirmations": [
+          [
+            "bg1",
+            false
+          ]
+        ],
+        "context_window": null,
+        "effects": [],
+        "indexed": "<task-notification>\n<task-id>task1</task-id>\n<tool-use-id>bg1</tool-use-id>\n<output-file>/tmp/task1.output</output-file>\n<status>completed</status>\n<summary>Background command \"make\" completed (exit code 0)</summary>\n</task-notification>",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "<task-notification>\n<task-id>task1</task-id>\n<tool-use-id>bg1</tool-use-id>\n<output-file>/tmp/task1.output</output-file>\n<status>completed</status>\n<summary>Background command \"make\" completed (exit code 0)</summary>\n</task-notification>"
+        },
+        "provenance": "reminder",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"attachment\",\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"<task-notification>\\n<task-id>task2</task-id>\\n<tool-use-id>bg2</tool-use-id>\\n<output-file>/tmp/task2.output</output-file>\\n<status>failed</status>\\n<summary>Background command \\\"make\\\" failed with exit code 1</summary>\\n</task-notification>\",\"commandMode\":\"task-notification\",\"origin\":{\"kind\":\"task-notification\"}}}",
+      "output": {
+        "confirmations": [
+          [
+            "bg2",
+            true
+          ]
+        ],
+        "context_window": null,
+        "effects": [],
+        "indexed": "<task-notification>\n<task-id>task2</task-id>\n<tool-use-id>bg2</tool-use-id>\n<output-file>/tmp/task2.output</output-file>\n<status>failed</status>\n<summary>Background command \"make\" failed with exit code 1</summary>\n</task-notification>",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "<task-notification>\n<task-id>task2</task-id>\n<tool-use-id>bg2</tool-use-id>\n<output-file>/tmp/task2.output</output-file>\n<status>failed</status>\n<summary>Background command \"make\" failed with exit code 1</summary>\n</task-notification>"
+        },
+        "provenance": "reminder",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"user\",\"origin\":{\"kind\":\"task-notification\"},\"message\":{\"role\":\"user\",\"content\":\"<task-notification>\\n<task-id>task3</task-id>\\n<tool-use-id>bg3</tool-use-id>\\n<output-file>/tmp/task3.output</output-file>\\n<status>killed</status>\\n<summary>Background command \\\"make\\\" was stopped</summary>\\n</task-notification>\"},\"promptSource\":\"sdk\"}",
+      "output": {
+        "confirmations": [
+          [
+            "bg3",
+            true
+          ]
+        ],
+        "context_window": null,
+        "effects": [],
+        "indexed": "<task-notification>\n<task-id>task3</task-id>\n<tool-use-id>bg3</tool-use-id>\n<output-file>/tmp/task3.output</output-file>\n<status>killed</status>\n<summary>Background command \"make\" was stopped</summary>\n</task-notification>",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "<task-notification>\n<task-id>task3</task-id>\n<tool-use-id>bg3</tool-use-id>\n<output-file>/tmp/task3.output</output-file>\n<status>killed</status>\n<summary>Background command \"make\" was stopped</summary>\n</task-notification>"
+        },
+        "provenance": "reminder",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"user\",\"origin\":{\"kind\":\"task-notification\"},\"message\":{\"role\":\"user\",\"content\":\"<task-notification>\\n<task-id>task4</task-id>\\n<tool-use-id>bg4</tool-use-id>\\n<output-file>/tmp/task4.output</output-file>\\n<status>new-status</status>\\n<summary>words</summary>\\n</task-notification>\"},\"promptSource\":\"sdk\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "<task-notification>\n<task-id>task4</task-id>\n<tool-use-id>bg4</tool-use-id>\n<output-file>/tmp/task4.output</output-file>\n<status>new-status</status>\n<summary>words</summary>\n</task-notification>",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "<task-notification>\n<task-id>task4</task-id>\n<tool-use-id>bg4</tool-use-id>\n<output-file>/tmp/task4.output</output-file>\n<status>new-status</status>\n<summary>words</summary>\n</task-notification>"
+        },
+        "provenance": "reminder",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"user\",\"origin\":{\"kind\":\"task-notification\"},\"message\":{\"role\":\"user\",\"content\":\"<task-notification>\\n<task-id>task5</task-id>\\n<status>completed</status>\\n<summary>echo <tool-use-id>bg5</tool-use-id></summary>\\n</task-notification>\"},\"promptSource\":\"sdk\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "<task-notification>\n<task-id>task5</task-id>\n<status>completed</status>\n<summary>echo <tool-use-id>bg5</tool-use-id></summary>\n</task-notification>",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "<task-notification>\n<task-id>task5</task-id>\n<status>completed</status>\n<summary>echo <tool-use-id>bg5</tool-use-id></summary>\n</task-notification>"
+        },
+        "provenance": "reminder",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"user\",\"origin\":{\"kind\":\"task-notification\"},\"message\":{\"role\":\"user\",\"content\":\"<task-notification>\\n<task-id>task6</task-id>\\n<tool-use-id>bg6</tool-use-id>\\n<output-file>/tmp/task6.output</output-file>\\n<summary>echo <status>completed</status></summary>\\n</task-notification>\"},\"promptSource\":\"sdk\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "<task-notification>\n<task-id>task6</task-id>\n<tool-use-id>bg6</tool-use-id>\n<output-file>/tmp/task6.output</output-file>\n<summary>echo <status>completed</status></summary>\n</task-notification>",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "<task-notification>\n<task-id>task6</task-id>\n<tool-use-id>bg6</tool-use-id>\n<output-file>/tmp/task6.output</output-file>\n<summary>echo <status>completed</status></summary>\n</task-notification>"
+        },
+        "provenance": "reminder",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"user\",\"origin\":{\"kind\":\"human\"},\"message\":{\"role\":\"user\",\"content\":\"<task-notification>\\n<task-id>task7</task-id>\\n<tool-use-id>bg7</tool-use-id>\\n<output-file>/tmp/task7.output</output-file>\\n<status>completed</status>\\n<summary>pasted</summary>\\n</task-notification>\"}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "<task-notification>\n<task-id>task7</task-id>\n<tool-use-id>bg7</tool-use-id>\n<output-file>/tmp/task7.output</output-file>\n<status>completed</status>\n<summary>pasted</summary>\n</task-notification>",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "<task-notification>\n<task-id>task7</task-id>\n<tool-use-id>bg7</tool-use-id>\n<output-file>/tmp/task7.output</output-file>\n<status>completed</status>\n<summary>pasted</summary>\n</task-notification>"
+        },
+        "provenance": "human",
+        "tool_name": null,
+        "usage": null
       }
     },
     {

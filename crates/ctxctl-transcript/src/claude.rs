@@ -11,6 +11,7 @@ use crate::{EventPayload, Facts, ParseOutcome, ParsedEvent, ToolConfirmation, To
 const SYNTHETIC_MODEL: &str = "<synthetic>";
 
 const POLL_EVENTS: &str = "poll_events";
+const TASK_NOTIFICATION: &str = "task-notification";
 
 /// Types of row that are left out. One that is in neither of these lists is `Unrecognized`.
 const BOOKKEEPING: &[&str] = &[
@@ -246,6 +247,17 @@ fn parse_message(envelope: &Map<String, Value>, content: Option<&Value>) -> Opti
     }
 
     let joined = texts.join("\n");
+    // The result of a command in the background only says that it started.
+    if envelope
+        .get("toolUseResult")
+        .and_then(|r| r.get("backgroundTaskId"))
+        .is_some()
+    {
+        confirmations.clear();
+    }
+    if origin_kind == Some(TASK_NOTIFICATION) {
+        confirmations.extend(ended_in_background(&joined));
+    }
     let provenance = if is_compact_summary {
         Provenance::CompactSummary
     } else if saw_tool_result {
@@ -260,7 +272,7 @@ fn parse_message(envelope: &Map<String, Value>, content: Option<&Value>) -> Opti
             // carry these sources, though a task notification can, beside its origin.
             (Some("human"), _) | (None, Some("sdk" | "typed")) => Provenance::Human,
             (Some("peer" | "coordinator"), _) => Provenance::Peer,
-            (Some("task-notification"), _) => Provenance::Reminder,
+            (Some(TASK_NOTIFICATION), _) => Provenance::Reminder,
             _ => Provenance::Unattributed,
         }
     };
@@ -280,6 +292,23 @@ fn parse_message(envelope: &Map<String, Value>, content: Option<&Value>) -> Opti
         ..Facts::default()
     };
     Some(ParseOutcome::new(event, facts))
+}
+
+/// How a command in the background ended, from the notification that it did.
+fn ended_in_background(notification: &str) -> Option<ToolConfirmation> {
+    // The summary quotes the command, which can hold the same tags.
+    let (named, _) = notification.split_once("<summary>")?;
+    let tagged = |tag: &str| {
+        let (_, rest) = named.split_once(&format!("<{tag}>"))?;
+        Some(rest.split_once(&format!("</{tag}>"))?.0)
+    };
+    let outcome = match tagged("status")? {
+        "completed" => ToolOutcome::Succeeded,
+        "failed" | "killed" | "stopped" => ToolOutcome::Failed,
+        _ => return None,
+    };
+    let call_id = tagged("tool-use-id")?.to_string();
+    Some(ToolConfirmation { call_id, outcome })
 }
 
 /// `None` for a row without a message.
@@ -363,7 +392,10 @@ fn parse_assistant(row: &Map<String, Value>) -> Option<ParseOutcome> {
 
 fn extract_claude_tool_effects(name: &str, input: Option<&Value>, cwd: Option<&Path>) -> Vec<ToolEffect> {
     let field = |key| input.and_then(|i| i.get(key)).and_then(Value::as_str);
-    let path = field("file_path").or_else(|| field("path")).map(str::to_string);
+    let path = ["file_path", "notebook_path", "path"]
+        .into_iter()
+        .find_map(field)
+        .map(str::to_string);
     let status = EffectStatus::Attempted;
     let effect = match name {
         "Read" => path.map(|path| ToolEffect::Read { path, status }),

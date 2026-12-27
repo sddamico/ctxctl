@@ -201,10 +201,36 @@ priv fn image_of(block: std.json.DocNode) -> EventPayload {
 /// no content that a message can have.
 priv fn parse_message(envelope: std.json.DocNode, content: Option<std.json.DocNode>) -> Option<ParseOutcome> {
     let Message { said, image, confirmations, is_tool_result, tool_name } = Message.read(content?)?
+    // The result of a command in the background only says that it started.
+    let background_task = envelope.get("toolUseResult").and_then { move result => result.get("backgroundTaskId") }
+    if background_task is .Some(_) { confirmations.clear() }
+    if ended_in_background(envelope, said.text) is .Some(ended) { confirmations.push(ended) }
     let provenance = if is_tool_result && !is_compact_summary(envelope) { domain.Provenance.ToolResult } else { sender_of(envelope, said.text) }
     let payload: EventPayload = if said.text.is_empty() { image ?? .Text } else { .Text }
     // Claude Code leaves the result of a `Write` or `Edit` empty when it succeeds. It still confirms the call.
     .Some(outcome(ParsedEvent { provenance, payload, text: said.text, tool_name }, Facts { confirmations }))
+}
+
+/// How a command in the background ended, from the notification that it did.
+priv fn ended_in_background(envelope: std.json.DocNode, text: str) -> Option<ToolConfirmation> {
+    if origin_of(envelope) != .Some("task-notification") { return .None }
+    // The summary quotes the command, which can hold the same tags.
+    let named = (try std.text.split_once(text, "<summary>")).ok()?.before
+    let outcome: ToolOutcome = match tagged(named, "status")? {
+        "completed" => .Succeeded,
+        "failed" | "killed" | "stopped" => .Failed,
+        _ => return .None,
+    }
+    .Some(ToolConfirmation { call_id: tagged(named, "tool-use-id")?, outcome })
+}
+
+priv fn tagged(text: str, tag: str) -> Option<str> {
+    let rest = (try std.text.split_once(text, "<$tag>")).ok()?.after
+    .Some((try std.text.split_once(rest, "</$tag>")).ok()?.before.clone())
+}
+
+priv fn origin_of(envelope: std.json.DocNode) -> Option<str> {
+    envelope.get("origin").and_then { move origin => str_at(origin, "kind") }
 }
 
 priv fn is_compact_summary(envelope: std.json.DocNode) -> bool {
@@ -217,8 +243,7 @@ priv fn sender_of(envelope: std.json.DocNode, text: str) -> domain.Provenance {
     let start = trim_start(text)
     if start.starts_with(domain.METER_PREFIX) { return .HookInjected }
     if start.starts_with("<system-reminder>") { return .Reminder }
-    let origin = envelope.get("origin").and_then { move origin => str_at(origin, "kind") }
-    match origin {
+    match origin_of(envelope) {
         .Some("human") => .Human,
         .Some("peer" | "coordinator") => .Peer,
         .Some("task-notification") => .Reminder,
@@ -287,7 +312,7 @@ priv fn claude_tool_effects(name: str, input: std.json.DocNode, cwd: Option<str>
     if name == "Bash" {
         return if str_at(input, "command") is .Some(command) { command_effects(command, cwd, .Attempted) } else { [] }
     }
-    let path = str_at(input, "file_path") ?? str_at(input, "path") ?? ""
+    let path = str_at(input, "file_path") ?? str_at(input, "notebook_path") ?? str_at(input, "path") ?? ""
     if path.is_empty() { return [] }
     match name {
         "Read" => [.Read { path, status: .Attempted }],

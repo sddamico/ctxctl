@@ -12,6 +12,9 @@ test "token counts read as the harnesses read them" {
         ("", .None),
         ("inf", .None),
         ("many", .None),
+        ("1e5", .None),
+        ("+100000", .None),
+        ("100000.5", .None),
     ] {
         assert parse_tokens(value) == tokens
     }
@@ -126,7 +129,8 @@ test "the closest trusted Codex config decides" {
         let old_profile = "[profiles.small]\nmodel_auto_compact_token_limit = 50000\n"
         let trusting = "model_auto_compact_token_limit = 200000\n[projects.\"$repo\"]\ntrust_level = \"trusted\"\n$old_profile"
 
-        write(user, trusting)?
+        // Windows editors start a file with a byte order mark, which Codex skips.
+        write(user, "\u{feff}$trusting")?
         // Above the repository, where Codex doesn't look.
         write(dir.join("work/.codex/config.toml")?, "model_auto_compact_token_limit = 100000")?
         assert limit_of(limits, .Codex) == "user config.toml 200000"

@@ -161,7 +161,13 @@ test "Codex has the plugin only where its config says so" {
         write(path, "$enabled${hooks[0]}${hooks[1]}")?
         assert check_codex(dir.path()) == [on, .CodexHooksTrusted]
         write(path, "api_key = \"hunter2\" oops")?
-        assert check_codex(dir.path()) == [.ConfigUnreadable { path, why: .Malformed { line: 1, column: 21 } }]
+        assert check_codex(dir.path()) == [.ConfigUnreadable { path: path.clone(), why: .Malformed { line: 1, column: 21 } }]
+        // Codex doesn't start with a file that isn't UTF-8, not even if only a comment isn't.
+        let latin1 = std.bytes.of_str("$enabled# caf")
+        latin1.push(0xe9)
+        latin1.push('\n')
+        std.sys.Fs.write(path, latin1)?
+        assert check_codex(dir.path()) == [.ConfigUnreadable { path, why: .Malformed { line: 3, column: 7 } }]
     }
 }
 

@@ -287,6 +287,11 @@ fn parse_tokens(value: &str) -> Option<u64> {
     } else {
         (value, 1.0)
     };
+    // No harness takes an exponent, a sign or part of a token.
+    let is_plain = number.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    if !is_plain || (value == number && number.contains('.')) {
+        return None;
+    }
     let tokens = number.parse::<f64>().ok()? * unit;
     (tokens.is_finite() && tokens >= 1.0).then(|| whole_tokens(tokens))
 }
@@ -320,6 +325,9 @@ mod tests {
             ("", None),
             ("inf", None),
             ("many", None),
+            ("1e5", None),
+            ("+100000", None),
+            ("100000.5", None),
         ];
         for (value, tokens) in cases {
             assert_eq!(parse_tokens(value), tokens, "{value:?}");

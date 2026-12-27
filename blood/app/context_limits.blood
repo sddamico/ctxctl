@@ -281,6 +281,9 @@ priv fn parse_tokens(setting: str) -> Option<u64> {
     } else {
         (value, 1.0)
     }
+    // No harness takes an exponent, a sign or part of a token.
+    let is_plain = number.skip_bytes(0, { b => std.text.is_ascii_digit(b) || b == '.' }) == number.len()
+    if !is_plain || unit == 1.0 && number.contains(".") { return .None }
     let tokens = (try std.num.parse_f64(number)).ok()? * unit
     if tokens >= 1.0 && tokens < std.f64.INFINITY { .Some(tokens.to_u64()) } else { .None }
 }

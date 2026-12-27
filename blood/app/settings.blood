@@ -18,7 +18,8 @@ priv fn read_json(path: str) -> Option<std.json.Value> needs { std.sys.Fs } fail
 /// As `read_json`, for TOML.
 priv fn read_toml(path: str) -> Option<toml.Value> needs { std.sys.Fs } fails { SettingsError } {
     let .Some(text) = read_settings(path)? else { return .None }
-    .Some(toml.parse(text) catch { e => fail .Malformed { line: e.line, column: e.col } })
+    let content = std.text.strip_prefix(text, "\u{feff}") ?? text
+    .Some(toml.parse(content) catch { e => fail .Malformed { line: e.line, column: e.col } })
 }
 
 priv fn read_settings(path: str) -> Option<str> needs { std.sys.Fs } fails { SettingsError } {
@@ -26,7 +27,8 @@ priv fn read_settings(path: str) -> Option<str> needs { std.sys.Fs } fails { Set
         std.sys.IoError { kind: .NotFound, .. } => return .None
         std.sys.IoError { kind, .. } => fail .Unreadable { kind }
     }
-    .Some(std.text.from_utf8_lossy(bytes))
+    // No harness reads a file that isn't UTF-8.
+    .Some(std.text.from_utf8_slice(bytes) catch { e => fail malformed_at(std.text.from_utf8_lossy(bytes), e.at) })
 }
 
 /// The place of the byte `at`.

@@ -45,6 +45,27 @@ test "the usage and the effects of a session grow with its rows" {
     }
 }
 
+priv fn cost_of(rows: Vec<str>) -> Option<f64> needs { Storage, std.sys.Env } fails {
+    domain.TranscriptNotFound, std.sys.IoError, sqlite.Error, std.NotFound
+} {
+    let s = test_session(std.text.join(rows, ""))?
+    defer close_session(move s)
+    ingest(s)?
+    let archive = archive_of(s)?
+    defer archive.close()
+    archive.recorded_usage()?.usage.estimate_cost_usd()
+}
+
+test "each reply costs what its own model does" {
+    provide { std.sys.Host, sqlite.Native } {
+        let (first, last) = (model_row("m1", "claude-opus-5-5", 1_000, ""), model_row("m3", "claude-opus-5-5", 3_000, ""))
+        let between = model_row("m2", "claude-haiku-5-5", 2_000, "")
+        let (opus, haiku) = (cost_of([first.clone(), last.clone()])?, cost_of([between.clone()])?)
+        assert opus is .Some(_) && haiku is .Some(_)
+        assert cost_of([first, between, last])? == .Some((opus ?? 0.0) + (haiku ?? 0.0))
+    }
+}
+
 test "a result settles every effect of its call" {
     provide { std.sys.Host, sqlite.Native } {
         let rows: Vec<str> = []

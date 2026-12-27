@@ -50,9 +50,16 @@ pub fn SessionArchive.recorded_usage(
 
     let replies = archive.conn.prepare("SELECT model, reply_id, usage_json FROM replies ORDER BY id")?
     defer replies.finalize()
+    // Most replies have the model of the one before, and redacting its name each time took half of this query.
+    let (name, model): (Option<str>, Option<domain.RedactedName>) = (.None, .None)
     while replies.step()? {
         let reply = domain.ReplyUsage { reply_id: replies.text(1)?, usage: json_in(replies, 2)? }
-        recorded.usage.record(redacted_name(optional_text(replies, 0)?), reply)
+        let next = optional_text(replies, 0)?
+        if next != name {
+            model = redacted_name(next)
+            name = next
+        }
+        recorded.usage.record(model.clone(), reply)
     }
     recorded
 }

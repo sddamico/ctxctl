@@ -100,7 +100,7 @@ priv fn check_archive(state_dir: str) -> Vec<Finding> needs { std.sys.Fs } {
 
 priv fn push_exposed(path: str, private_mode: u16, mut problems: Vec<Finding>) needs { std.sys.Fs } {
     let mode = mode_of(path) catch {
-        // SQLite removes its extra files when the last connection closes.
+        // There may be no log, and an older ctxctl removes it when it closes the last connection.
         std.sys.IoError { kind: .NotFound, .. } => return
         std.sys.IoError { kind, .. } => {
             problems.push(.ArchiveUnreadable { path: path.clone(), kind })

@@ -77,3 +77,64 @@ test "only its owner can read a new file" {
         assert std.sys.Fs.stat(path)?.mode.to_u32() & 0o777 == 0o600
     }
 }
+
+/// Opens a database in WAL mode that keeps a log of up to 64 KB and waits a minute for a lock.
+priv fn open_with_log(path: str) -> Connection needs { Native } fails { Error } {
+    let conn = Connection.open(path)?
+    errdefer conn.close()
+    conn.keep_log(65_536)?
+    conn.set_busy_timeout(60_000)?
+    conn.run_script("PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS t (b BLOB)")?
+    conn
+}
+
+priv fn write_and_close(path: str, bytes: u64) needs { Native } fails { Error } {
+    let conn = open_with_log(path)?
+    defer conn.close()
+    conn.run_script("INSERT INTO t VALUES (zeroblob($bytes))")?
+}
+
+test "a connection leaves a small log behind and empties a large one" {
+    provide { std.sys.Host, Native } {
+        let dir = std.r#test.TempDir.with_prefix("sqlite-log")?
+        defer dir.close()?
+        let (path, log) = (dir.join("a.db")?, dir.join("a.db-wal")?)
+        write_and_close(path, 1)?
+        let small = std.sys.Fs.stat(log)?.len
+        assert small > 0 && small <= 65_536
+        write_and_close(path, 100_000)?
+        assert std.sys.Fs.stat(log)?.len == 0
+
+        let conn = open_with_log(path)?
+        defer conn.close()
+        let rows = conn.prepare("SELECT count(*) FROM t")?
+        defer rows.finalize()
+        assert rows.step()? && rows.u64(0)? == 2
+    }
+}
+
+test "a connection that closes doesn't wait for one that reads" {
+    provide { std.sys.Host, Native } {
+        let dir = std.r#test.TempDir.with_prefix("sqlite-reader")?
+        defer dir.close()?
+        let (path, log) = (dir.join("a.db")?, dir.join("a.db-wal")?)
+        write_and_close(path, 1)?
+        let reader = open_with_log(path)?
+        defer reader.close()
+        {
+            let rows = reader.prepare("SELECT b FROM t")?
+            defer rows.finalize()
+            assert rows.step()?
+            let writer = open_with_log(path)?
+            let written = try writer.run_script("INSERT INTO t VALUES (zeroblob(100000))")
+            let started = std.sys.Clock.now()
+            writer.close()
+            assert written is .Ok(_)
+            assert std.sys.Clock.now() - started < 30_000_000_000
+            assert std.sys.Fs.stat(log)?.len > 65_536
+            assert (try reader.empty_log()) is .Err(_)
+        }
+        reader.empty_log()?
+        assert std.sys.Fs.stat(log)?.len == 0
+    }
+}

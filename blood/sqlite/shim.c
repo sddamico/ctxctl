@@ -28,6 +28,23 @@ int32_t ctxctl_sqlite_open(const uint8_t *path, size_t len, uint64_t *out) {
 
 int32_t ctxctl_sqlite_close(uint64_t db) { return sqlite3_close(DB(db)); }
 
+/* Leaves the log alone when the last connection to the database closes. */
+int32_t ctxctl_sqlite_keep_log(uint64_t db) {
+    return sqlite3_db_config(DB(db), SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, 1, (int *)NULL);
+}
+
+uint64_t ctxctl_sqlite_log_bytes(uint64_t db) {
+    sqlite3_file *log = NULL;
+    sqlite3_int64 bytes = 0;
+    if (sqlite3_file_control(DB(db), "main", SQLITE_FCNTL_JOURNAL_POINTER, &log) != SQLITE_OK) return 0;
+    if (!log || !log->pMethods || log->pMethods->xFileSize(log, &bytes) != SQLITE_OK) return 0;
+    return (uint64_t)bytes;
+}
+
+int32_t ctxctl_sqlite_empty_log(uint64_t db) {
+    return sqlite3_wal_checkpoint_v2(DB(db), NULL, SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL);
+}
+
 int32_t ctxctl_sqlite_busy_timeout(uint64_t db, int32_t ms) { return sqlite3_busy_timeout(DB(db), ms); }
 
 /* Fails with SQLITE_MISUSE if `sql` holds more than one statement. */

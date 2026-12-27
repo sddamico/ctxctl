@@ -2,7 +2,7 @@
 Package {
     name: "sqlite"
     caps: []
-    test_caps: [.Env, .Fs]
+    test_caps: [.Clock, .Env, .Fs]
     ffi: Ffi {
         symbols: ["ctxctl_sqlite_*"]
         common: Link {

@@ -116,18 +116,23 @@ test "the archive keeps no copy of what was said, nor of what a rebuild left out
         defer close_session(move s)
         ingest(s)?
         assert search_in(s, words("walruses"))?.hits.len() == 1
-        assert !holds(std.sys.Fs.read(archive_path(s.store, s.key))?, "purple walruses")
-        assert holds(std.sys.Fs.read(archive_path(s.store, s.key))?, "walruses")
+        assert !archive_holds(s, "purple walruses")?
+        assert archive_holds(s, "walruses")?
         // SQLite leaves text in free pages too when it merges the segments of an index.
         leave_in_free_pages(s, "freed walruses")?
         write_rows(s, prompt_row("nothing"))?
         ingest(s)?
-        for file in std.sys.Fs.list(s.store.sessions_dir)? {
-            let bytes = std.sys.Fs.read(std.path.join(s.store.sessions_dir, file.name))?
-            assert !holds(bytes, "walruses")
-            assert !holds(bytes, "hunter2")
-        }
+        assert !archive_holds(s, "walruses")?
+        assert !archive_holds(s, "hunter2")?
     }
+}
+
+/// In the database or a file beside it.
+priv fn archive_holds(s: TestSession, text: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    for file in std.sys.Fs.list(s.store.sessions_dir)? {
+        if holds(std.sys.Fs.read(std.path.join(s.store.sessions_dir, file.name))?, text) { return true }
+    }
+    false
 }
 
 priv fn holds(bytes: [u8], text: str) -> bool { std.bytes.find(bytes, 0, bytes.len(), text) < bytes.len() }

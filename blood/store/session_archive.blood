@@ -114,7 +114,7 @@ priv fn remove_archives_where(
     found
 }
 
-/// SQLite removes the files beside a database when its last connection closes, so one can go before this
+/// An older ctxctl removes the files beside a database when it closes the last connection, so one can go before this
 /// gets to it.
 priv fn remove_if_there(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let removed = try std.sys.Fs.remove(path)

@@ -15,6 +15,11 @@ priv fn begin_purge(store: ArchiveStore) -> sqlite.Connection needs { Storage } 
     conn
 }
 
+priv fn commit_purge(conn: sqlite.Connection) needs { sqlite.Native } fails { sqlite.Error } {
+    commit(conn)?
+    conn.empty_log()?
+}
+
 /// Deletes the session's archive and everything the registry holds about it, and returns whether there was
 /// anything.
 pub fn ArchiveStore.purge_session(
@@ -31,7 +36,7 @@ pub fn ArchiveStore.purge_session(
         delete.run()?
         if conn.changed_rows()? > 0 { found = true }
     }
-    commit(conn)?
+    commit_purge(conn)?
     found
 }
 
@@ -66,7 +71,7 @@ pub fn ArchiveStore.purge_all(store: ArchiveStore) -> u64 needs { Storage } fail
     for file in std.sys.Fs.list(store.sessions_dir)? { remove_if_there(std.path.join(store.sessions_dir, file.name))? }
     let sessions = count_sessions(conn)?
     for table in SESSION_TABLES { conn.run_script("DELETE FROM $table")? }
-    commit(conn)?
+    commit_purge(conn)?
     sessions
 }
 

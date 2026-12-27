@@ -6,12 +6,16 @@ pub bundle Storage = { std.sys.Clock, std.sys.Fs, sqlite.Native }
 
 /// How long a connection waits for a lock that another process holds.
 priv const BUSY_TIMEOUT_MS: i32 = 5_000
+/// How large a log a connection leaves behind. Syncing the disk at every close took most of a hook's time, but
+/// the next connection reads the whole log again, so it can't grow without end.
+priv const KEPT_LOG_BYTES: u64 = 1024 * 1024
 priv const OWNER_ONLY: u32 = 0o700
 
 priv fn open_connection(path: str) -> sqlite.Connection needs { std.sys.Clock, sqlite.Native } fails { sqlite.Error } {
     let conn = sqlite.Connection.open(path)?
     errdefer conn.close()
     conn.set_busy_timeout(BUSY_TIMEOUT_MS)?
+    conn.keep_log(KEPT_LOG_BYTES)?
     switch_to_wal(conn)?
     conn.run_script("PRAGMA synchronous = NORMAL")?
     conn

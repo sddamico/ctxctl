@@ -24,18 +24,23 @@ priv fn purge(s: TestSession, what: Purge) -> u64 needs { Storage } fails { std.
     }
 }
 
-test "a purge leaves nothing of the session behind, in the registry's file either" {
+/// In the database or its log.
+priv fn registry_holds(s: TestSession, text: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    holds(std.sys.Fs.read(s.store.registry_path)?, text) || holds(std.sys.Fs.read("${s.store.registry_path}-wal")?, text)
+}
+
+test "a purge leaves nothing of the session behind, in the registry's files either" {
     provide { std.sys.Host, sqlite.Native } {
         for what in [Purge.Session, .All] {
             let s = test_session(prompt_row("hello"))?
             defer close_session(move s)
             fill(s)?
             assert rows_left(s)? == 3
-            assert holds(std.sys.Fs.read(s.store.registry_path)?, "secret-plan")
+            assert registry_holds(s, "secret-plan")?
             assert purge(s, what)? == 1
             assert rows_left(s)? == 0
             assert std.sys.Fs.list(s.store.sessions_dir)?.is_empty()
-            assert !holds(std.sys.Fs.read(s.store.registry_path)?, "secret-plan")
+            assert !registry_holds(s, "secret-plan")?
             assert purge(s, what)? == 0
         }
     }

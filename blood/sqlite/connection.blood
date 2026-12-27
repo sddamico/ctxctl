@@ -6,6 +6,9 @@ namespace sqlite
 pub shareable extern service Native {
     priv fn open(path: [u8], mut db: u64) -> i32 = "ctxctl_sqlite_open"
     priv fn close(db: u64) -> i32 = "ctxctl_sqlite_close"
+    priv fn keep_log(db: u64) -> i32 = "ctxctl_sqlite_keep_log"
+    priv fn log_bytes(db: u64) -> u64 = "ctxctl_sqlite_log_bytes"
+    priv fn empty_log(db: u64) -> i32 = "ctxctl_sqlite_empty_log"
     priv fn busy_timeout(db: u64, ms: i32) -> i32 = "ctxctl_sqlite_busy_timeout"
     priv fn prepare(db: u64, sql: [u8], mut stmt: u64) -> i32 = "ctxctl_sqlite_prepare"
     priv fn run_script(db: u64, sql: [u8]) -> i32 = "ctxctl_sqlite_run_script"
@@ -44,7 +47,7 @@ priv fn is_busy(code: i32) -> bool { code & 255 == BUSY }
 
 priv fn message(bytes: Vec<u8>, len: u64) -> str { std.text.from_utf8_lossy(bytes[..len]) }
 
-pub linear struct Connection { priv db: u64 }
+pub linear struct Connection { priv db: u64, priv kept_log_bytes: Option<u64> }
 
 /// Opens a file. A new one is made so that only its owner can read it.
 pub fn Connection.open(path: str) -> Connection needs { Native } fails { Error } {
@@ -56,12 +59,17 @@ pub fn Connection.open(path: str) -> Connection needs { Native } fails { Error }
         let len = Native.describe(code, mut text)
         fail .Failed { code, message: message(text, len) }
     }
-    Connection { db }
+    Connection { db, kept_log_bytes: .None }
 }
 
 /// A transaction that is still open is rolled back.
 pub fn Connection.close(move conn: Connection) needs { Native } {
-    let Connection { db } = move conn
+    let Connection { db, kept_log_bytes } = move conn
+    if kept_log_bytes is .Some(most) && Native.log_bytes(db) > most {
+        // If another connection still reads the log, one that closes later empties it.
+        let _ = Native.busy_timeout(db, 0)
+        let _ = Native.empty_log(db)
+    }
     let _ = Native.close(db)
 }
 
@@ -76,6 +84,19 @@ priv fn Connection.check(conn: Connection, code: i32) needs { Native } fails { E
 /// How long a statement waits for a lock that another connection holds.
 pub fn Connection.set_busy_timeout(conn: Connection, ms: i32) needs { Native } fails { Error } {
     conn.check(Native.busy_timeout(conn.db, ms))?
+}
+
+/// In WAL mode a commit goes to a log, and the last connection to close moves the log to the database, which
+/// syncs the disk. This connection does that only if the log is larger than `most_bytes`.
+pub fn Connection.keep_log(mut conn: Connection, most_bytes: u64) needs { Native } fails { Error } {
+    conn.check(Native.keep_log(conn.db))?
+    conn.kept_log_bytes = .Some(most_bytes)
+}
+
+/// Moves the log to the database and empties it, so what a commit erased is in neither file. It waits for
+/// other connections to finish reading.
+pub fn Connection.empty_log(conn: Connection) needs { Native } fails { Error } {
+    conn.check(Native.empty_log(conn.db))?
 }
 
 /// Runs statements that take no parameters, and drops the rows they return.

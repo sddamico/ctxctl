@@ -49,7 +49,10 @@ priv fn ingest_in_chunks(
     let new_events: u64 = 0
     loop {
         let chunk = store.ingest_chunk(conn, file, mut parser, key, transcript_path, chunk_bytes)?
-        if rebuilt is .None { rebuilt = chunk.outcome.rebuilt }
+        if rebuilt is .None {
+            rebuilt = chunk.outcome.rebuilt
+            if rebuilt is .Some(_) { conn.empty_log()? }
+        }
         new_events += chunk.outcome.new_events
         if chunk.reached_the_end { return IngestOutcome { rebuilt, new_events, ..chunk.outcome } }
     }

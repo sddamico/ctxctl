@@ -10,6 +10,12 @@ priv fn archives_in(home: str) -> Vec<str> needs { std.sys.Fs } {
     ["$sessions/${file.name}" for file in std.sys.Fs.list(sessions) ?? [] if file.name.ends_with(".db")]
 }
 
+/// SQLite would mend the file from its log.
+priv fn break_archive(archive: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write(archive, "not a database, though it is as long as a header needs to be")?
+    std.sys.Fs.remove("$archive-wal")?
+}
+
 test "an MCP server indexes nothing until a tool is called" {
     provide { std.sys.Host, sqlite.Native } {
         let dir = std.r#test.TempDir.with_prefix("ctxctl")?
@@ -54,7 +60,7 @@ test "a broken archive is explained on stderr and not to the agent" {
         write(transcript, prompt_row(.Claude, "the port is 5150"))?
         let server = "mcp --eval-session claude:s1 --eval-transcript $transcript"
         assert ran(dir.path(), server, call_of("context_inspect", "{}", "null"))?.out.contains("\"isError\":false")
-        for archive in archives_in(dir.path()) { write(archive, "x".repeat(4096))? }
+        for archive in archives_in(dir.path()) { break_archive(archive)? }
 
         let cause = "file is not a database"
         for (tool, arguments) in [
@@ -98,7 +104,7 @@ test "every session is listed with the rows it left out, even if an archive is b
             assert skipped.count { rows => rows == counted } == 2 - broken
             assert skipped.count { rows => rows == .Null } == broken
             assert if broken == 0 { done.err == "" } else { done.err.starts_with("ctxctl: claude:s") }
-            write(archives_in(dir.path())[0], "not a database, though it is as long as a header needs to be")?
+            if broken == 0 { break_archive(archives_in(dir.path())[0])? }
         }
     }
 }

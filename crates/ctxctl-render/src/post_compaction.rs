@@ -1,6 +1,6 @@
 use ctxctl_domain::{ArtifactTrail, PolicyLimits, PostCompactContext, ToolEffect, WorkspaceSnapshot};
 
-/// What a hook tells the model after its harness compacts or clears a session.
+/// What a hook tells the model after its harness compacts a session.
 pub fn post_compaction_message(context: &PostCompactContext, limits: PolicyLimits) -> String {
     let mut footer = Vec::new();
     if let Some(snapshot) = &context.workspace {

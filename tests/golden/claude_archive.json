@@ -110,7 +110,8 @@
         "{\"type\":\"user\",\"origin\":{\"kind\":\"task-notification\"},\"message\":{\"role\":\"user\",\"content\":\"<task-notification>\\n<task-id>task4</task-id>\\n<tool-use-id>bg4</tool-use-id>\\n<output-file>/tmp/task4.output</output-file>\\n<status>new-status</status>\\n<summary>words</summary>\\n</task-notification>\"},\"promptSource\":\"sdk\"}\n",
         "{\"type\":\"user\",\"origin\":{\"kind\":\"task-notification\"},\"message\":{\"role\":\"user\",\"content\":\"<task-notification>\\n<task-id>task5</task-id>\\n<status>completed</status>\\n<summary>echo <tool-use-id>bg5</tool-use-id></summary>\\n</task-notification>\"},\"promptSource\":\"sdk\"}\n",
         "{\"type\":\"user\",\"origin\":{\"kind\":\"task-notification\"},\"message\":{\"role\":\"user\",\"content\":\"<task-notification>\\n<task-id>task6</task-id>\\n<tool-use-id>bg6</tool-use-id>\\n<output-file>/tmp/task6.output</output-file>\\n<summary>echo <status>completed</status></summary>\\n</task-notification>\"},\"promptSource\":\"sdk\"}\n",
-        "{\"type\":\"user\",\"origin\":{\"kind\":\"human\"},\"message\":{\"role\":\"user\",\"content\":\"<task-notification>\\n<task-id>task7</task-id>\\n<tool-use-id>bg7</tool-use-id>\\n<output-file>/tmp/task7.output</output-file>\\n<status>completed</status>\\n<summary>pasted</summary>\\n</task-notification>\"}}\n"
+        "{\"type\":\"user\",\"origin\":{\"kind\":\"human\"},\"message\":{\"role\":\"user\",\"content\":\"<task-notification>\\n<task-id>task7</task-id>\\n<tool-use-id>bg7</tool-use-id>\\n<output-file>/tmp/task7.output</output-file>\\n<status>completed</status>\\n<summary>pasted</summary>\\n</task-notification>\"}}\n",
+        "{\"type\":\"assistant\",\"uuid\":\"row-np\",\"cwd\":\"/home/me/repo\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"np1\",\"name\":\"Edit\",\"input\":{\"file_path\":\"\",\"new_string\":\"x\"}}],\"model\":\"claude-opus-5-6\",\"usage\":{\"input_tokens\":7}}}\n"
       ],
       "output": {
         "events": [
@@ -1216,6 +1217,18 @@
             "source_len": 280,
             "source_offset": 18699,
             "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 13,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "assistant",
+            "redacted_char_len": 49,
+            "seq": 73,
+            "source_len": 241,
+            "source_offset": 18980,
+            "tool_name": "Edit"
           }
         ],
         "model_changes": [
@@ -1357,6 +1370,32 @@
               "input_tokens": 7,
               "output_tokens": 0
             }
+          },
+          {
+            "earlier_json": [
+              {
+                "model": "claude-opus-5-6",
+                "usage": {
+                  "cache_read_tokens": 305,
+                  "cache_write_tokens": 23,
+                  "context_tokens": 7,
+                  "input_tokens": 24,
+                  "output_tokens": 4007
+                }
+              }
+            ],
+            "id": 6,
+            "model": "claude-opus-5-6",
+            "reply_id": "row-np",
+            "seq": 73,
+            "turn": 6,
+            "usage_json": {
+              "cache_read_tokens": 0,
+              "cache_write_tokens": 0,
+              "context_tokens": 7,
+              "input_tokens": 7,
+              "output_tokens": 0
+            }
           }
         ],
         "schema": [
@@ -1371,10 +1410,10 @@
         ],
         "session": [
           {
-            "byte_offset": 18980,
+            "byte_offset": 19222,
             "id": 1,
-            "last_seq": 72,
-            "pre_offset_hash": "d463c2ba96127afe"
+            "last_seq": 73,
+            "pre_offset_hash": "6605405c3c8254ed"
           }
         ],
         "skipped_rows": [
@@ -1781,6 +1820,7 @@
           "70": "\n</\n<s\n<t <t-id-no-us/st/su/ta/to5</</s</t<st<su<ta<to>\n<></>bg>co>ec>taaryaskatiatubg5catchocomd</d>\nd><d>bd>te-ieched<eteficg5<ho icaid>ifiionk-ik-nk5<l-uletmarmmampln>\nnoto <ol-ompon>oolotiplery>s>\ns>cse-sk-sk5stasumtastattedtiftiotootusummus>usey>\ny>e",
           "71": "\n</\n<o\n<s\n<t <s-fi-id-no-us.ou/ou/st/su/ta/tm/to6.o6</</o</s</t<ou<st<su<ta<to>\n<>/t></>bg>co>ec>taaryaskatiatubg6catchocomd</d>\nd>bd>te-ie>\ne>/eched<eteficfilg6<ho icaid>ifiileionk-ik-nk6.k6<l-ule>letmarmmamp/mpln>\nnoto <ol-ompon>oolotioutp/tpleputry>s><s>cse-sk-sk6stasumt-ft</tastattedtiftiotmptootputusummus>useut-ut<utpy>\ny>e",
           "72": "\n</\n<o\n<s\n<t-fi-id-no-us.ou/ou/st/su/ta/tm/to7.o7</</o</s</t<ou<st<su<ta<to>\n<>/t>bg>co>pa>taaryaskastatiatubg7catcomd</d>\nd>bd>te-ie>\ne>/ed<eteficfilg7<icaid>ifiileionk-ik-nk7.k7<l-ule>letmarmmamp/mpln>\nnotol-ompon>oolotioutp/tpaspleputry>s>\ns>cse-sk-sk7stastesumt-ft</tastattedtiftiotmptootputusummus>useut-ut<utpy>\ny>p",
+          "73": " {\"\"\",\",\"\":\"\"fi\"ne\"x\",\"n:\"\":\"x:ed[to] {_pa_st_usathdite:ee_pediew_filg\":h\":ileingit]l_ule_newng\"ol_oolpatrinse:strt] th\"tootriusew_sx\"}{\"f",
           "8": " a  pea peerfrom aom peerom",
           "9": " a  coa catocoodinfroinam anatom oorordrdiromtor"
         },
@@ -1849,6 +1889,7 @@
           "70": "task notification task id task5 task id status completed status summary echo tool use id bg5 tool use id summary task notification",
           "71": "task notification task id task6 task id tool use id bg6 tool use id output file tmp task6 output output file summary echo status completed status summary task notification",
           "72": "task notification task id task7 task id tool use id bg7 tool use id output file tmp task7 output output file status completed status summary pasted summary task notification",
+          "73": "tool use edit file path new string x",
           "8": "from a peer",
           "9": "from a coordinator"
         }

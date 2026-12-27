@@ -8,7 +8,7 @@ priv const ADVICE: str = "Earlier turns remain searchable in your session archiv
 /// How many of a dirty checkout's paths are named.
 priv const MAX_CHANGED_PATHS: u64 = 8
 
-/// What a hook tells the model after its harness compacts or clears a session.
+/// What a hook tells the model after its harness compacts a session.
 pub fn post_compaction_message(context: domain.PostCompactContext, limits: domain.PostCompactLimits) -> str {
     let footer: Vec<str> = []
     if context.workspace is .Some(snapshot) {

@@ -395,6 +395,7 @@ fn extract_claude_tool_effects(name: &str, input: Option<&Value>, cwd: Option<&P
     let path = ["file_path", "notebook_path", "path"]
         .into_iter()
         .find_map(field)
+        .filter(|path| !path.is_empty())
         .map(str::to_string);
     let status = EffectStatus::Attempted;
     let effect = match name {

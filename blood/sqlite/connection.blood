@@ -50,7 +50,7 @@ priv fn message(bytes: Vec<u8>, len: u64) -> str { std.text.from_utf8_lossy(byte
 
 pub linear struct Connection { priv db: u64, priv kept_log_bytes: Option<u64> }
 
-/// Opens a file. A new one is made so that only its owner can read it.
+/// Opens a file so that only its owner can read it, whether it is new or others could read it until now.
 pub fn Connection.open(path: str) -> Connection needs { Native } fails { Error } {
     let db: u64 = 0
     let code = Native.open(path, mut db)

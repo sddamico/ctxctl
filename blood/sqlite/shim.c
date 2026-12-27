@@ -4,17 +4,29 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "sqlite3.h"
 
 #define DB(handle) ((sqlite3 *)(uintptr_t)(handle))
 #define STMT(handle) ((sqlite3_stmt *)(uintptr_t)(handle))
 
+/* If this fails, opening the file does too or its permissions are as they should be. */
+static void make_private(const char *name) {
+    struct stat file;
+    if (stat(name, &file) == 0 && (file.st_mode & 0777) != 0600) chmod(name, 0600);
+}
+
 int32_t ctxctl_sqlite_open(const uint8_t *path, size_t len, uint64_t *out) {
-    char *name = malloc(len + 1);
+    char *name = malloc(len + sizeof "-wal");
     if (!name) return SQLITE_NOMEM;
     memcpy(name, path, len);
-    name[len] = 0;
+    /* The log and its index stay when a connection closes. SQLite gives new ones the mode of the database. */
+    static const char *const files[] = {"-wal", "-shm", ""};
+    for (size_t i = 0; i < sizeof files / sizeof *files; i++) {
+        strcpy(name + len, files[i]);
+        make_private(name);
+    }
     sqlite3 *db = NULL;
     int rc = sqlite3_open_v2(name, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_EXRESCODE, NULL);
     free(name);

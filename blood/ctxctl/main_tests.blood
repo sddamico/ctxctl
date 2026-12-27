@@ -109,6 +109,34 @@ test "every session is listed with the rows it left out, even if an archive is b
     }
 }
 
+test "help lists what a person can run" {
+    provide { std.sys.Host, sqlite.Native } {
+        let dir = std.r#test.TempDir.with_prefix("ctxctl")?
+        defer dir.close_quiet()
+        let help = ran(dir.path(), "--help", "")?
+        assert help.code == 0 && help.out.contains("\n  purge ") && !help.out.contains("empty-logs")
+        for (asked, same) in [("help", "--help"), ("help purge", "purge --help")] {
+            let (asked, same) = (ran(dir.path(), asked, "")?, ran(dir.path(), same, "")?)
+            assert asked.code == 0 && asked.out == same.out
+        }
+    }
+}
+
+test "a purge takes an ID as inspect lists it" {
+    provide { std.sys.Host, sqlite.Native } {
+        let dir = std.r#test.TempDir.with_prefix("ctxctl")?
+        defer dir.close_quiet()
+        for id in ["claude:s1", "claude:s1:", "agy:a:b"] {
+            let missing = ran(dir.path(), "purge --session $id", "")?
+            assert missing.code == 0 && missing.out == "Session not found: $id\n"
+        }
+        for id in ["s1", "--all"] {
+            let refused = ran(dir.path(), "purge --session $id", "")?
+            assert refused.code == 2 && refused.out.is_empty() && refused.err.contains("ctxctl inspect")
+        }
+    }
+}
+
 /// A machine where every program answers `--version`, or where there is none.
 priv layer EveryProgram(is_there: bool): std.sys.Process {
     fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {

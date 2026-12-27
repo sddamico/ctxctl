@@ -35,6 +35,22 @@ test "whatever others can open in a real archive is reported" {
     }
 }
 
+test "an archive that can't be reached isn't one that isn't there yet" {
+    provide { std.sys.Host } {
+        let dir = test_dir()?
+        defer dir.close_quiet()
+        let file = dir.join("file")?
+        write(file, "")?
+        let state_dir = "$file/state"
+        let findings = check_archive(state_dir)
+        assert findings[0] is .ArchiveUnreadable { .. }
+        assert findings.all { finding => finding.severity() == .Fail }
+        let dangling = dir.join("dangling")?
+        std.sys.Fs.symlink("$dangling-target", dangling)?
+        assert check_archive(dangling) == [.NoArchive { state_dir: dangling.clone() }]
+    }
+}
+
 priv fn chmod(path: str, mode: u16) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let command = std.sys.command("chmod")
     let digits = "${mode >> 6}${(mode >> 3) & 7}${mode & 7}"
@@ -66,14 +82,19 @@ test "a Claude plugin is on only if the deciding file turns it on and it is inst
         assert check_claude(config) == [.NoBaseUrl, .PluginNotInstalled { plugin: plugin.clone(), path: user.clone() }]
         let record = dir.join("claude/plugins/installed_plugins.json")?
         write(record, "{\"version\":2,\"plugins\":{\"ctxctl@ctxctl\":[]}}")?
-        assert check_claude(config) == [.NoBaseUrl, .PluginOn { plugin: plugin.clone(), path: user }]
+        assert check_claude(config) == [.NoBaseUrl, .PluginOn { plugin: plugin.clone(), path: user.clone() }]
         write(record, "oops")?
         assert check_claude(config) == [
             .NoBaseUrl,
-            .ConfigUnreadable { path: record, why: .Malformed { line: 1, column: 1 } },
+            .ConfigUnreadable { path: record.clone(), why: .Malformed { line: 1, column: 1 } },
         ]
         write(project, "{\"enabledPlugins\":{\"ctxctl@ctxctl\":false}}")?
-        assert check_claude(config) == [.NoBaseUrl, .PluginOff { plugin, path: project }]
+        assert check_claude(config) == [.NoBaseUrl, .PluginOff { plugin: plugin.clone(), path: project.clone() }]
+        write(record, "{\"version\":2,\"plugins\":{\"ctxctl@ctxctl\":[]}}")?
+        write(project, "{\"enabledPlugins\":{\"ctxctl@old\":false,\"ctxctl@ctxctl\":true}}")?
+        assert check_claude(config) == [.NoBaseUrl, .PluginOn { plugin: plugin.clone(), path: project.clone() }]
+        write(project, "{\"enabledPlugins\":{\"ctxctl@old\":false}}")?
+        assert check_claude(config) == [.NoBaseUrl, .PluginOn { plugin, path: user }]
     }
 }
 

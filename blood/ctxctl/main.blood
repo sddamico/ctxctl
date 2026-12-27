@@ -37,8 +37,8 @@ priv struct InspectArgs { @cli.Command(help: "Output raw JSON") json: bool }
 
 @derive(cli.Command)
 priv struct PurgeArgs {
-    @cli.Command(value_name: "ID", conflicts: "older_than all", help: "Only this session")
-    session: Option<str>,
+    @cli.Command(value_name: "ID", conflicts: "older_than all", help: "Only this session, by its ID in `ctxctl inspect`")
+    session: Option<ListedId>,
     @cli.Command(value_name: "DAYS", conflicts: "session all", help: "Every session that was last used longer ago")
     older_than: Option<u64>,
     @cli.Command(conflicts: "session older_than", help: "Every session")
@@ -80,13 +80,26 @@ impl cli.Value for SessionArg {
     }
 }
 
+/// A canonical ID as it was typed, because a harness could name a session in a way that `SessionKey` can't read back.
+priv struct ListedId { id: str }
+
+impl cli.Value for ListedId {
+    fn kind() -> cli.Kind { .One }
+    fn choices() -> Vec<str> { [] }
+    fn read(move texts: Vec<str>) -> ListedId fails { cli.ValueError } {
+        let id = texts.pop() ?? ""
+        for harness in names_of<domain.Harness>() { if id.starts_with("$harness:") { return ListedId { id } } }
+        fail cli.ValueError { text: id, expected: "an ID as `ctxctl inspect` lists it" }
+    }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, sqlite.Native } { run(std.os.args()) }
 }
 
 /// Runs a command and gives its exit code.
 priv fn run(args: Vec<str>) -> u8 needs { app.Machine, std.sys.Stdio } {
-    let command = cli.parse_versioned<Command>("ctxctl", "ctxctl $VERSION", args) catch {
+    let command = command_of(args) catch {
         usage => {
             if usage.code == 0 || args.is_empty() || args[0] != "hook" { return cli.report(usage) }
             // Exit code 2 tells a harness to block the prompt or tool call. A plugin newer than this binary
@@ -114,6 +127,17 @@ priv fn run(args: Vec<str>) -> u8 needs { app.Machine, std.sys.Stdio } {
         std.sys.IoError { path, kind } => failed("$path: ${kind.message()}")
         why => failed(archive_failed(why))
     }
+}
+
+priv fn command_of(args: Vec<str>) -> Command fails { cli.Usage } {
+    let spec = cli.with_version(cli.describe<Command>("ctxctl"), "ctxctl $VERSION")
+    // The derive leaves a hidden command in the help.
+    if spec.find_child(cli.ROOT_CMD, "empty-logs") is .Some(command) { cli.hide(mut spec, command) }
+    if args.is_empty() || args[0] != "help" { return cli.parse_spec<Command>(move spec, args)? }
+    // `help purge` is `purge --help`.
+    let asked = args.slice(1, args.len())
+    asked.push("--help")
+    cli.parse_spec<Command>(move spec, asked)?
 }
 
 /// Why a command can't go on.
@@ -189,7 +213,7 @@ priv fn purge(
     ctx: app.CtxApp,
     request: PurgeArgs,
 ) needs { app.Machine, std.sys.Stdio } fails { app.ArchiveError, std.sys.IoError, Stopped } {
-    let done = if request.session is .Some(id) {
+    let done = if request.session is .Some(ListedId { id }) {
         if ctx.purge_session(id)? { "Purged session $id" } else { "Session not found: $id" }
     } else if request.older_than is .Some(days) {
         "Purged ${ctx.purge_older_than(days)?} session(s) older than $days days"

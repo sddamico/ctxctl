@@ -83,7 +83,9 @@ priv const PRIVATE_FILE: u16 = 0o600
 priv const OTHERS: u16 = 0o077
 
 priv fn check_archive(state_dir: str) -> Vec<Finding> needs { std.sys.Fs } {
-    if !is_there(state_dir) { return [.NoArchive { state_dir: state_dir.clone() }] }
+    if (try mode_of(state_dir)) is .Err(std.sys.IoError { kind: .NotFound, .. }) {
+        return [.NoArchive { state_dir: state_dir.clone() }]
+    }
     let sessions = std.path.join(state_dir, "sessions")
     let problems: Vec<Finding> = []
     push_exposed(state_dir, PRIVATE_DIR, mut problems)
@@ -169,7 +171,7 @@ priv fn check_claude(config: Config) -> Vec<Finding> needs { std.sys.Fs } {
         findings.push(.ToolSearch { value: value.clone(), set_in: .Environment })
     }
 
-    let .Some((plugin, path, is_on)) = claude_plugin(settings) else {
+    let .Some(PluginSwitch { plugin, path, is_on }) = claude_plugin(settings) else {
         if read_all { findings.push(.NoPlugin { harness: .Claude }) }
         return findings
     }
@@ -199,16 +201,29 @@ priv fn variable_in(settings: [ReadSettings], name: str) -> Option<(str, str)> {
     .None
 }
 
-/// The plugin's full name, the file that decides about it, and whether it is on there.
-priv fn claude_plugin(settings: [ReadSettings]) -> Option<(str, str, bool)> {
+/// Whether a harness's settings turn ctxctl's plugin on, and the file that decides it.
+priv struct PluginSwitch { plugin: str, path: str, is_on: bool }
+
+priv fn claude_plugin(settings: [ReadSettings]) -> Option<PluginSwitch> {
+    let switches: Vec<PluginSwitch> = []
     for file in settings {
         let .Some(plugins) = file.content.get_view("enabledPlugins") else { continue }
         let .Object { keys, values } = plugins else { continue }
         for i in 0..keys.len() {
-            if is_ctxctl(keys[i]) { return .Some((keys[i].clone(), file.path.clone(), values[i].as_bool() != .Some(false))) }
+            // The first file that names a plugin decides about it.
+            let is_decided = switches.any { decided => decided.plugin == keys[i] }
+            if is_decided || !is_ctxctl(keys[i]) { continue }
+            let is_on = values[i].as_bool() != .Some(false)
+            switches.push(PluginSwitch { plugin: keys[i].clone(), path: file.path.clone(), is_on })
         }
     }
-    .None
+    in_use(switches)
+}
+
+/// A user can have ctxctl from two marketplaces, one of them turned off.
+priv fn in_use(move switches: Vec<PluginSwitch>) -> Option<PluginSwitch> {
+    let at = switches.find_index { switch => switch.is_on } ?? 0
+    switches.try_remove(at)
 }
 
 priv fn is_recorded(record: Option<std.json.Value>, plugin: str) -> bool {
@@ -224,11 +239,11 @@ priv fn check_codex(codex_home: str) -> Vec<Finding> needs { std.sys.Fs } {
     let path = std.path.join(codex_home, "config.toml")
     let read = read_toml(path) catch { e => return [.ConfigUnreadable { path, why: e }] }
     let settings = read ?? .Table { entries: [] }
-    let .Some((plugin, is_plugin_on)) = codex_plugin(settings) else {
+    let .Some(PluginSwitch { plugin, path, is_on }) = codex_plugin(settings, path) else {
         let servers = settings.get("mcp_servers") ?? .Table { entries: [] }
         return if servers.get("ctxctl") is .Some(_) { [.OnlyCodexServer { path }] } else { [.NoPlugin { harness: .Codex }] }
     }
-    if !is_plugin_on { return [.PluginOff { plugin, path }] }
+    if !is_on { return [.PluginOff { plugin, path }] }
     let hooks = toml.Value.select(settings, ["hooks", "state"]) ?? .Table { entries: [] }
     let not_run: Vec<str> = []
     for event in CODEX_HOOKS {
@@ -241,13 +256,12 @@ priv fn check_codex(codex_home: str) -> Vec<Finding> needs { std.sys.Fs } {
     ]
 }
 
-/// The plugin's full name, and whether it is on.
-priv fn codex_plugin(settings: toml.Value) -> Option<(str, bool)> {
+priv fn codex_plugin(settings: toml.Value, path: str) -> Option<PluginSwitch> {
     let .Table { entries } = settings.get("plugins")? else { return .None }
-    for entry in entries {
-        if is_ctxctl(entry.key) { return .Some((entry.key.clone(), is_enabled(entry.value))) }
-    }
-    .None
+    in_use([
+        PluginSwitch { plugin: entry.key.clone(), path: path.clone(), is_on: is_enabled(entry.value) }
+        for entry in entries if is_ctxctl(entry.key)
+    ])
 }
 
 priv fn is_enabled(entry: toml.Value) -> bool { entry.get_bool("enabled") != .Some(false) }

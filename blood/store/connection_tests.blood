@@ -32,18 +32,27 @@ test "a lock that another process keeps is reported as busy" {
     }
 }
 
-test "only its owner can open the archive" {
+test "only its owner can open the archive, even after others could" {
     provide { std.sys.Host, sqlite.Native } {
         let s = test_session(prompt_row("hello"))?
         defer close_session(move s)
         ingest(s)?
-        for (path, mode) in [
-            (std.path.join(s.store.sessions_dir, ".."), 0o700u32),
-            (s.store.sessions_dir.clone(), 0o700),
-            (s.store.registry_path.clone(), 0o600),
-            (archive_path(s.store, s.key), 0o600),
-        ] {
-            assert std.sys.Fs.stat(path)?.mode & 0o777 == mode
+        let state_dir = std.path.parent(s.store.registry_path)?
+        let files: Vec<str> = []
+        for database in [s.store.registry_path.clone(), archive_path(s.store, s.key)] {
+            for suffix in ["", "-wal", "-shm"] { files.push("$database$suffix") }
+        }
+        for mode in ["600", "644", "000"] {
+            let changed = std.sys.command("chmod")
+            changed.args = [mode.clone()]
+            for file in files { changed.args.push(file.clone()) }
+            let _ = std.sys.Process.run(changed)?
+            let store = ArchiveStore.open(state_dir)?
+            store.up_to_date_archive(s.key, s.transcript_path)?.close()
+            for dir in [state_dir.clone(), s.store.sessions_dir.clone()] {
+                assert std.sys.Fs.stat(dir)?.mode & 0o777 == 0o700
+            }
+            for file in files { assert std.sys.Fs.stat(file)?.mode & 0o777 == 0o600 }
         }
     }
 }

@@ -113,6 +113,8 @@ pub enum EventPayload {
 pub struct Facts {
     pub model: Option<String>,
     pub usage: Option<ReplyUsage>,
+    /// What the context holds now, when the row reports it without a reply.
+    pub context_tokens: Option<u64>,
     pub context_window: Option<u64>,
     pub confirmations: Vec<ToolConfirmation>,
 }
@@ -136,8 +138,8 @@ pub enum ToolOutcome {
 pub fn parser_version(harness: Harness) -> u32 {
     match harness {
         Harness::Claude => 5,
-        Harness::Codex => 4,
-        Harness::Agy => 4,
+        Harness::Codex => 5,
+        Harness::Agy => 5,
     }
 }
 
@@ -583,6 +585,10 @@ mod tests {
         let id = "01a2b3c4-d5e6-7f80-9123-456789abcdef";
         for (name, thread_id) in [
             (format!("rollout-2026-12-16T10-00-00-{id}.jsonl"), Some(id)),
+            (
+                format!("rollout-2026-12-16T10-00-00-{id}_{}.jsonl", id.replace('a', "b")),
+                Some(id),
+            ),
             ("rollout-2026-12-16-thread-abc.jsonl".into(), None),
             (format!("rollout-{}.jsonl", id.replace('a', "x")), None),
             ("rollout.jsonl".into(), None),

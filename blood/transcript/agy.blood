@@ -76,7 +76,8 @@ priv fn parse_reply(row: std.json.DocNode, move payload: EventPayload, content: 
 priv fn agy_usage(row: std.json.DocNode, step: Option<u64>) -> Option<domain.ReplyUsage> {
     if row.get("input_tokens") is .None && row.get("cache_read_tokens") is .None { return .None }
     .Some(domain.ReplyUsage {
-        reply_id: "${step?}",
+        // A rewind takes the steps back, so a later reply can have the step of an earlier one.
+        reply_id: str_at(row, "response_id") ?? "${step?}",
         usage: domain.UsageSnapshot.from_agy(
             tokens_at(row, "input_tokens"),
             tokens_at(row, "cache_read_tokens"),

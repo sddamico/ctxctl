@@ -395,7 +395,7 @@ priv fn optional_u64(
 
 /// Stores what differs from the row before. Most rows of a reply only repeat its usage.
 priv fn Writer.record(mut w: Writer, move facts: transcript.Facts) needs { sqlite.Native } fails { sqlite.Error } {
-    let transcript.Facts { model, usage, context_window, confirmations } = move facts
+    let transcript.Facts { model, usage, context_tokens, context_window, confirmations } = move facts
     for confirmation in confirmations {
         match confirmation.outcome {
             .Succeeded => {
@@ -424,7 +424,10 @@ priv fn Writer.record(mut w: Writer, move facts: transcript.Facts) needs { sqlit
         w.insert_model_change.run()?
     }
 
-    let .Some(reply) = usage else { return }
+    let reply = match move usage {
+        .Some(reply) => reply,
+        .None => w.latest.usage.last_with_context(context_tokens) ?? return,
+    }
     let turn = domain.Turn { model: w.latest.name.clone(), reply }
     if w.latest.usage.last is .Some(last) && last == turn { return }
     w.insert_reply.bind_u64(1, w.last_seq)?

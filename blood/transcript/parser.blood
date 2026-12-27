@@ -6,8 +6,8 @@ namespace transcript
 pub fn parser_version(harness: domain.Harness) -> u32 {
     match harness {
         .Claude => 5,
-        .Codex => 4,
-        .Agy => 4,
+        .Codex => 5,
+        .Agy => 5,
     }
 }
 
@@ -71,12 +71,14 @@ pub enum EventPayload {
 pub struct Facts {
     pub model: Option<str> = .None,
     pub usage: Option<domain.ReplyUsage> = .None,
+    /// What the context holds now, when the row reports it without a reply.
+    pub context_tokens: Option<u64> = .None,
     pub context_window: Option<u64> = .None,
     pub confirmations: Vec<ToolConfirmation> = [],
 }
 
 priv fn Facts.is_empty(f: Facts) -> bool {
-    f.model is .None && f.usage is .None && f.context_window is .None && f.confirmations.is_empty()
+    f.model is .None && f.usage is .None && f.context_tokens is .None && f.context_window is .None && f.confirmations.is_empty()
 }
 
 pub struct ToolConfirmation { pub call_id: str, pub outcome: ToolOutcome }

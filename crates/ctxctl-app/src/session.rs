@@ -203,11 +203,16 @@ impl CtxApp {
     }
 
     fn codex_rollout(&self, key: &SessionKey) -> Result<Option<PathBuf>, AppError> {
-        let is_its_own = |path: &Path| codex_key(path).as_ref() == Some(key);
+        let is_its_own = |path: &PathBuf| codex_key(path).as_ref() == Some(key);
+        // Their names start with the time, and Codex goes on in a new one after a rewind.
+        let latest = files_under(&transcripts_dir(&self.config, Harness::Codex))
+            .filter(is_its_own)
+            .max();
+        if latest.is_some() {
+            return Ok(latest);
+        }
         let known = self.store.get_session(key)?.map(|session| session.transcript_path);
-        Ok(known
-            .filter(|path| is_its_own(path) && path.exists())
-            .or_else(|| files_under(&transcripts_dir(&self.config, Harness::Codex)).find(|path| is_its_own(path))))
+        Ok(known.filter(is_its_own))
     }
 }
 
@@ -519,6 +524,24 @@ mod tests {
             rollout: day.join("rollout.jsonl"),
         };
         assert!(matches!(unnamed.bind(), Err(SessionBindingError::UnnamedRollout(_))));
+    }
+
+    #[test]
+    fn a_codex_call_goes_to_the_rollout_that_codex_went_on_in_after_a_rewind() {
+        let tmp = TempDir::new().unwrap();
+        let app = make_app(&tmp, 1_700_000_000);
+        let [thread, rewound, ..] = THREADS;
+        for name in [
+            format!("16/rollout-2026-12-16T23-00-00-{thread}.jsonl"),
+            format!("16/rollout-2026-12-16T23-59-00-{thread}_{rewound}.jsonl"),
+            format!("17/rollout-2026-12-17T00-10-00-{thread}_{rewound}.jsonl"),
+        ] {
+            let rollout = tmp.path().join("codex/sessions/2026/12").join(name);
+            fs::create_dir_all(rollout.parent().unwrap()).unwrap();
+            fs::write(&rollout, "").unwrap();
+            let session = app.bind_call(codex_call(thread)).unwrap();
+            assert_eq!(session.transcript_path(), rollout);
+        }
     }
 
     #[test]

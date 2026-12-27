@@ -108,6 +108,13 @@ impl SessionUsage {
         self.last.as_ref().map(|turn| turn.reply.usage)
     }
 
+    /// The last reply again, for a context that changed since.
+    pub fn last_with_context(&self, context_tokens: u64) -> Option<ReplyUsage> {
+        let mut reply = self.last.as_ref()?.reply.clone();
+        reply.usage.context_tokens = context_tokens;
+        Some(reply)
+    }
+
     /// What all replies add up to, with the context of the last.
     pub fn cumulative(&self) -> UsageSnapshot {
         let mut sum = UsageSnapshot::default();

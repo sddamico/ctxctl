@@ -129,6 +129,22 @@ test "a Codex call reads only the rollout of its own thread" {
     }
 }
 
+test "a Codex call goes to the rollout that Codex went on in after a rewind" {
+    provide { std.sys.Host, sqlite.Native } {
+        let t = test_app()?
+        defer close_app(move t)
+        let started = t.dir.join("codex/sessions/2026/12/16/rollout-2026-12-16T23-00-00-${THREADS[0]}.jsonl")?
+        write(started, sample("codex_sample")?)?
+        let _ = t.app.turn_started(HookIdentity.Codex { rollout: started.clone() }.bind()?)?
+        assert bound(t.app.bind_call(codex_call(THREADS[0]))?) == "codex:${THREADS[0]} $started"
+        for name in ["16/rollout-2026-12-16T23-59-00", "17/rollout-2026-12-17T00-10-00"] {
+            let rewound = t.dir.join("codex/sessions/2026/12/$name-${THREADS[0]}_${THREADS[1]}.jsonl")?
+            write(rewound, "")?
+            assert bound(t.app.bind_call(codex_call(THREADS[0]))?) == "codex:${THREADS[0]} $rewound"
+        }
+    }
+}
+
 test "a Codex call goes to the rollout that its last hook named" {
     provide { std.sys.Host, sqlite.Native } {
         let t = test_app()?
@@ -153,6 +169,8 @@ test "a transcript is found through a link, and a link to nothing is no transcri
         write(t.dir.join("elsewhere/$rollout")?, "")?
         std.sys.Fs.make_dir_all(t.dir.join("codex/sessions")?)?
         std.sys.Fs.symlink(t.dir.join("elsewhere")?, t.dir.join("codex/sessions/2026")?)?
+        // Links that lead back up, which must not be followed for ever.
+        for name in ["one", "two", "three"] { std.sys.Fs.symlink("..", t.dir.join("elsewhere/$name")?)? }
         assert bound(t.app.bind_call(codex_call(THREADS[0]))?)
             == "codex:${THREADS[0]} ${t.dir.join("codex/sessions/2026/$rollout")?}"
 

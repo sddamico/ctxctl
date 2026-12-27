@@ -73,10 +73,13 @@ pub(crate) fn parse_row(row: &Map<String, Value>) -> ParseOutcome {
 
 fn parse_reply(row: &Map<String, Value>, step_index: Option<u64>, content: String) -> (ParsedEvent, Facts) {
     let has_usage = row.contains_key("input_tokens") || row.contains_key("cache_read_tokens");
-    let usage = step_index.filter(|_| has_usage).map(|step| {
+    // A rewind takes the steps back, so a later reply can have the step of an earlier one.
+    let response_id = row.get("response_id").and_then(Value::as_str).map(str::to_string);
+    let reply_id = response_id.or_else(|| step_index.map(|step| step.to_string()));
+    let usage = reply_id.filter(|_| has_usage).map(|reply_id| {
         let tokens = |field: &str| row.get(field).and_then(Value::as_u64).unwrap_or(0);
         ReplyUsage {
-            reply_id: step.to_string(),
+            reply_id,
             usage: UsageSnapshot::from_agy(
                 tokens("input_tokens"),
                 tokens("cache_read_tokens"),

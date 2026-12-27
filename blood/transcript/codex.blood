@@ -40,10 +40,11 @@ priv const BOOKKEEPING_COMPLETED_ITEMS: [str; 9] = [
 
 priv const BOOKKEEPING_RESPONSE_ITEMS: [str; 3] = ["additional_tools", "configuration_update", "reasoning"]
 
-/// The thread ID that ends a rollout's name, `rollout-<timestamp>-<uuid>.jsonl`.
+/// The thread ID in a rollout's name, `rollout-<timestamp>-<uuid>.jsonl`. After a rewind Codex goes on in a new
+/// rollout, `rollout-<timestamp>-<uuid>_<another>.jsonl`.
 pub fn codex_thread_id(rollout: str) -> Option<str> {
     let name = (try std.path.file_name_in(.Posix, rollout)).ok()?
-    let segments = name.replace(".jsonl", "").split("-")
+    let segments = name.replace(".jsonl", "").split("_")[0].split("-")
     if segments.len() < 5 { return .None }
     let uuid = std.text.join(segments.slice(segments.len() - 5, segments.len()), "-")
     let is_uuid = uuid.len() == 36 && uuid.skip_bytes(0, { b => std.text.is_ascii_hexdigit(b) || b == '-' }) == 36
@@ -79,23 +80,21 @@ priv fn parse_event_msg(payload: Option<std.json.DocNode>) -> ParseOutcome {
 
 priv fn parse_token_count(count: std.json.DocNode) -> ParseOutcome {
     let .Some(info) = count.get("info") else { return .Bookkeeping }
-    facts_only(Facts {
-        usage: codex_usage(info),
-        context_window: info.get("model_context_window").and_then { move window => window.as_u64() },
-    })
-}
-
-/// Codex sometimes repeats a count. The session total only moves when the model replies.
-priv fn codex_usage(info: std.json.DocNode) -> Option<domain.ReplyUsage> {
-    let last = info.get("last_token_usage")?
-    .Some(domain.ReplyUsage {
-        reply_id: json_text(info.get("total_token_usage")?),
-        usage: domain.UsageSnapshot.from_codex(
-            tokens_at(last, "input_tokens"),
-            tokens_at(last, "cached_input_tokens"),
-            tokens_at(last, "output_tokens"),
-        ),
-    })
+    let facts = Facts { context_window: info.get("model_context_window").and_then { move window => window.as_u64() } }
+    let .Some(last) = info.get("last_token_usage") else { return facts_only(facts) }
+    let usage = domain.UsageSnapshot.from_codex(
+        tokens_at(last, "input_tokens"),
+        tokens_at(last, "cached_input_tokens"),
+        tokens_at(last, "output_tokens"),
+    )
+    if usage == (domain.UsageSnapshot {}) {
+        // After a compaction there is no reply yet, only an estimate of what is left.
+        facts.context_tokens = last.get("total_tokens").and_then { move total => total.as_u64() }
+    } else if info.get("total_token_usage") is .Some(total) {
+        // Codex sometimes repeats a count. The session total only moves when the model replies.
+        facts.usage = .Some(domain.ReplyUsage { reply_id: json_text(total), usage })
+    }
+    facts_only(facts)
 }
 
 /// Codex runs its tools from inside a script, so the call itself doesn't say what ran.
@@ -136,11 +135,17 @@ priv fn file_change_effects(item: std.json.DocNode, status: domain.EffectStatus)
 
 priv fn executed_effects(item: std.json.DocNode, status: domain.EffectStatus) -> Vec<domain.ToolEffect> {
     let given = str_at(item, "cwd") ?? ""
-    let cwd = if given.starts_with("file://") { given[7..].clone() } else { given }
+    let cwd = if (try std.text.strip_prefix(given, "file://")) is .Ok(encoded) { percent_decoded(encoded) } else { given }
     if files_read(item, cwd) is .Some(paths) { return [.Read { path: path.clone(), status } for path in paths] }
     // `[shell, "-lc", script]`
     let script = item.get("command").and_then { move command => command.at(2) }.and_then { move part => part.as_str() }
     if script is .Some(text) { command_effects(text, .Some(cwd), status) } else { [] }
+}
+
+priv fn percent_decoded(encoded: str) -> str {
+    let decoded = ""
+    std.enc.push_percent_decode_lossy(mut decoded, encoded)
+    decoded
 }
 
 /// The files that a command reads, when Codex says that it does nothing else.

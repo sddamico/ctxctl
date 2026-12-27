@@ -2,7 +2,7 @@
   "versions": {
     "REDACTOR_VERSION": 7,
     "SCHEMA_VERSION": 5,
-    "parser_version(agy)": 4
+    "parser_version(agy)": 5
   },
   "cases": [
     {
@@ -60,7 +60,9 @@
         "{\"step_index\":45,\"source\":\"SYSTEM\",\"type\":\"EPHEMERAL_MESSAGE\",\"content\":\"unknown\"}\n",
         "{\"content\":\"no type\"}\n",
         "{\"step_index\":43,\"source\":\"SYSTEM\",\"type\":\"ERROR_MESSAGE\",\"status\":\"DONE\",\"content\":\"Error: The stream was interrupted.\",\"error\":\"The stream was interrupted.\"}\n",
-        "{\"step_index\":44,\"source\":\"SYSTEM\",\"type\":\"ERROR_MESSAGE\",\"status\":\"DONE\",\"content\":\"\",\"error\":\"\"}\n"
+        "{\"step_index\":44,\"source\":\"SYSTEM\",\"type\":\"ERROR_MESSAGE\",\"status\":\"DONE\",\"content\":\"\",\"error\":\"\"}\n",
+        "{\"step_index\":46,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"response_id\":\"resp-a\",\"input_tokens\":700,\"output_tokens\":5,\"content\":\"rewound\"}\n",
+        "{\"step_index\":46,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"response_id\":\"resp-b\",\"input_tokens\":800,\"output_tokens\":6,\"content\":\"said instead\"}\n"
       ],
       "output": {
         "events": [
@@ -660,6 +662,30 @@
             "source_len": 159,
             "source_offset": 5908,
             "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 2,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "assistant",
+            "redacted_char_len": 7,
+            "seq": 42,
+            "source_len": 140,
+            "source_offset": 6167,
+            "tool_name": null
+          },
+          {
+            "effect_json": [],
+            "est_tokens": 3,
+            "is_compaction_boundary": 0,
+            "payload_kind": "text",
+            "provenance": "assistant",
+            "redacted_char_len": 12,
+            "seq": 43,
+            "source_len": 145,
+            "source_offset": 6308,
+            "tool_name": null
           }
         ],
         "model_changes": [
@@ -737,6 +763,58 @@
               "input_tokens": 600,
               "output_tokens": 0
             }
+          },
+          {
+            "earlier_json": [
+              {
+                "model": "gemini-4-neon-high",
+                "usage": {
+                  "cache_read_tokens": 2500,
+                  "cache_write_tokens": 0,
+                  "context_tokens": 600,
+                  "input_tokens": 700,
+                  "output_tokens": 30
+                }
+              }
+            ],
+            "id": 4,
+            "model": "gemini-4-neon-high",
+            "reply_id": "resp-a",
+            "seq": 42,
+            "turn": 4,
+            "usage_json": {
+              "cache_read_tokens": 0,
+              "cache_write_tokens": 0,
+              "context_tokens": 700,
+              "input_tokens": 700,
+              "output_tokens": 5
+            }
+          },
+          {
+            "earlier_json": [
+              {
+                "model": "gemini-4-neon-high",
+                "usage": {
+                  "cache_read_tokens": 2500,
+                  "cache_write_tokens": 0,
+                  "context_tokens": 700,
+                  "input_tokens": 1400,
+                  "output_tokens": 35
+                }
+              }
+            ],
+            "id": 5,
+            "model": "gemini-4-neon-high",
+            "reply_id": "resp-b",
+            "seq": 43,
+            "turn": 5,
+            "usage_json": {
+              "cache_read_tokens": 0,
+              "cache_write_tokens": 0,
+              "context_tokens": 800,
+              "input_tokens": 800,
+              "output_tokens": 6
+            }
           }
         ],
         "schema": [
@@ -751,10 +829,10 @@
         ],
         "session": [
           {
-            "byte_offset": 6167,
+            "byte_offset": 6454,
             "id": 1,
-            "last_seq": 41,
-            "pre_offset_hash": "8aa1b9ecaa6f5c32"
+            "last_seq": 43,
+            "pre_offset_hash": "5148bfabd63a19f4"
           }
         ],
         "skipped_rows": [
@@ -917,6 +995,8 @@
           "4": "hololewho",
           "40": " shcutshot sut ",
           "41": " in st th wa: tam as e seamed.errhe intm wnteor:pter: rearorrrorrurups istrtedterthetreuptwas",
+          "42": "ewoounrewundwou",
+          "43": " inaidd ieadid insnstsaistetea",
           "6": " sono o sourrcesouurc",
           "7": " anan ansn answswewer",
           "8": " a  caa cachcacchely nlyonly a",
@@ -959,6 +1039,8 @@
           "4": "whole",
           "40": "cut sho",
           "41": "error the stream was interrupted",
+          "42": "rewound",
+          "43": "said instead",
           "5": "ok",
           "6": "no source",
           "7": "an answer",

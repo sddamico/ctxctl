@@ -118,6 +118,14 @@ pub fn SessionUsage.last(s: SessionUsage) -> Option<UsageSnapshot> {
     if s.last is .Some(turn) { .Some(turn.reply.usage) } else { .None }
 }
 
+/// The last reply again, for a context that changed since.
+pub fn SessionUsage.last_with_context(s: SessionUsage, context_tokens: Option<u64>) -> Option<ReplyUsage> {
+    let .Some(turn) = s.last else { return .None }
+    let reply = turn.reply.clone()
+    reply.usage.context_tokens = context_tokens?
+    .Some(reply)
+}
+
 /// What all replies add up to, with the context of the last.
 pub fn SessionUsage.cumulative(s: SessionUsage) -> UsageSnapshot {
     let sum = UsageSnapshot {}

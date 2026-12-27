@@ -52,3 +52,5 @@
 {"content":"no type"}
 {"step_index":43,"source":"SYSTEM","type":"ERROR_MESSAGE","status":"DONE","content":"Error: The stream was interrupted.","error":"The stream was interrupted."}
 {"step_index":44,"source":"SYSTEM","type":"ERROR_MESSAGE","status":"DONE","content":"","error":""}
+{"step_index":46,"source":"MODEL","type":"PLANNER_RESPONSE","response_id":"resp-a","input_tokens":700,"output_tokens":5,"content":"rewound"}
+{"step_index":46,"source":"MODEL","type":"PLANNER_RESPONSE","response_id":"resp-b","input_tokens":800,"output_tokens":6,"content":"said instead"}

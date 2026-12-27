@@ -82,3 +82,6 @@
 {"type":"event_msg","payload":{"type":"new_event"}}
 {"type":"response_item","payload":{"type":"new_item"}}
 {"type":"new_row"}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":5000,"cached_input_tokens":2000,"output_tokens":60,"total_tokens":5060},"total_token_usage":{"input_tokens":8000,"cached_input_tokens":3300,"output_tokens":150}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":0,"cached_input_tokens":0,"output_tokens":0,"total_tokens":700},"total_token_usage":{"input_tokens":8000,"cached_input_tokens":3300,"output_tokens":150}}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","status":"completed","command":["/bin/zsh","-lc","cat a.rs"],"cwd":"file:///my%20app/caf%C3%A9/100%/%zz","parsed_cmd":[{"type":"read","path":"a.rs"}]}}}

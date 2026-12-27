@@ -1,6 +1,6 @@
 {
   "versions": {
-    "parser_version(agy)": 4
+    "parser_version(agy)": 5
   },
   "cases": [
     {
@@ -1047,6 +1047,58 @@
     {
       "input": "{\"step_index\":44,\"source\":\"SYSTEM\",\"type\":\"ERROR_MESSAGE\",\"status\":\"DONE\",\"content\":\"\",\"error\":\"\"}",
       "output": null
+    },
+    {
+      "input": "{\"step_index\":46,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"response_id\":\"resp-a\",\"input_tokens\":700,\"output_tokens\":5,\"content\":\"rewound\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "rewound",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "rewound"
+        },
+        "provenance": "assistant",
+        "tool_name": null,
+        "usage": {
+          "reply": "resp-a",
+          "tokens": {
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "context_tokens": 700,
+            "input_tokens": 700,
+            "output_tokens": 5
+          }
+        }
+      }
+    },
+    {
+      "input": "{\"step_index\":46,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"response_id\":\"resp-b\",\"input_tokens\":800,\"output_tokens\":6,\"content\":\"said instead\"}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "said instead",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "said instead"
+        },
+        "provenance": "assistant",
+        "tool_name": null,
+        "usage": {
+          "reply": "resp-b",
+          "tokens": {
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "context_tokens": 800,
+            "input_tokens": 800,
+            "output_tokens": 6
+          }
+        }
+      }
     },
     {
       "input": "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"2026-12-16T01:00:00Z\",\"content\":\"Inspect src/main.rs for panic paths\"}",

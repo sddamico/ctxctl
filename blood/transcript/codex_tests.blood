@@ -1,8 +1,10 @@
 namespace transcript
 
-test "a rollout's name ends with its thread" {
+test "a rollout's name has its thread" {
     let thread = "0199c2f1-1e4a-7d02-9b11-2f60a7c4e5d8"
-    assert codex_thread_id("/s/2026/12/rollout-2026-12-01T10-11-12-$thread.jsonl") == .Some(thread)
+    assert codex_thread_id("/s/2026/12/rollout-2026-12-01T10-11-12-$thread.jsonl") == .Some(thread.clone())
+    let after_rewind = "0199c2f1-77aa-7d02-9b11-2f60a7c4e5d8"
+    assert codex_thread_id("/s/2026/12/rollout-2026-12-01T10-20-00-${thread}_$after_rewind.jsonl") == .Some(thread)
     for other in ["notes.jsonl", "rollout-2026-12-01T10-11-12.jsonl", "rollout-0199c2f1-1e4a-7d02-9b11-2f60a7c4e5dz.jsonl", ""] {
         assert codex_thread_id(other) == .None
     }

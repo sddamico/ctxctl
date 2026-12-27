@@ -337,7 +337,12 @@ impl LatestFacts {
                 .execute(params![seq, model, context_window])?;
             (self.model, self.context_window) = (model, context_window);
         }
-        let Some(reply) = facts.usage else { return Ok(()) };
+        let Some(reply) = facts
+            .usage
+            .or_else(|| self.usage.last_with_context(facts.context_tokens?))
+        else {
+            return Ok(());
+        };
         let turn = Turn {
             model: redact_name(self.model.clone()),
             reply,

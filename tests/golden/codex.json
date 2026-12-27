@@ -1,6 +1,6 @@
 {
   "versions": {
-    "parser_version(codex)": 4
+    "parser_version(codex)": 5
   },
   "cases": [
     {
@@ -528,21 +528,7 @@
     },
     {
       "input": "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"last_token_usage\":{},\"total_token_usage\":{}}}}",
-      "output": {
-        "confirmations": [],
-        "context_window": null,
-        "model": null,
-        "usage": {
-          "reply": "{}",
-          "tokens": {
-            "cache_read_tokens": 0,
-            "cache_write_tokens": 0,
-            "context_tokens": 0,
-            "input_tokens": 0,
-            "output_tokens": 0
-          }
-        }
-      }
+      "output": null
     },
     {
       "input": "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"model_context_window\":258400}}}",
@@ -1329,6 +1315,59 @@
       "input": "{\"type\":\"new_row\"}",
       "output": {
         "unrecognized": "new_row"
+      }
+    },
+    {
+      "input": "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"last_token_usage\":{\"input_tokens\":5000,\"cached_input_tokens\":2000,\"output_tokens\":60,\"total_tokens\":5060},\"total_token_usage\":{\"input_tokens\":8000,\"cached_input_tokens\":3300,\"output_tokens\":150}}}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "model": null,
+        "usage": {
+          "reply": "{\"cached_input_tokens\":3300,\"input_tokens\":8000,\"output_tokens\":150}",
+          "tokens": {
+            "cache_read_tokens": 2000,
+            "cache_write_tokens": 0,
+            "context_tokens": 5000,
+            "input_tokens": 3000,
+            "output_tokens": 60
+          }
+        }
+      }
+    },
+    {
+      "input": "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"last_token_usage\":{\"input_tokens\":0,\"cached_input_tokens\":0,\"output_tokens\":0,\"total_tokens\":700},\"total_token_usage\":{\"input_tokens\":8000,\"cached_input_tokens\":3300,\"output_tokens\":150}}}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "model": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"item\":{\"type\":\"CommandExecution\",\"status\":\"completed\",\"command\":[\"/bin/zsh\",\"-lc\",\"cat a.rs\"],\"cwd\":\"file:///my%20app/caf%C3%A9/100%/%zz\",\"parsed_cmd\":[{\"type\":\"read\",\"path\":\"a.rs\"}]}}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [
+          [
+            null,
+            {
+              "kind": "read",
+              "path": "/my app/café/100%/%zz/a.rs",
+              "status": "confirmed"
+            }
+          ]
+        ],
+        "indexed": "",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": ""
+        },
+        "provenance": "tool_result",
+        "tool_name": null,
+        "usage": null
       }
     },
     {

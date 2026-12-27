@@ -45,9 +45,11 @@ const BOOKKEEPING_COMPLETED_ITEMS: &[&str] = &[
 
 const BOOKKEEPING_RESPONSE_ITEMS: &[&str] = &["additional_tools", "configuration_update", "reasoning"];
 
-/// The thread ID that ends a rollout's name, `rollout-<timestamp>-<uuid>.jsonl`.
+/// The thread ID in a rollout's name, `rollout-<timestamp>-<uuid>.jsonl`. After a rewind Codex goes on in a new
+/// rollout, `rollout-<timestamp>-<uuid>_<another>.jsonl`.
 pub fn codex_thread_id(rollout: &Path) -> Option<String> {
-    let segments: Vec<&str> = rollout.file_stem()?.to_str()?.split('-').collect();
+    let name = rollout.file_stem()?.to_str()?;
+    let segments: Vec<&str> = name.split('_').next()?.split('-').collect();
     let uuid = segments.get(segments.len().checked_sub(5)?..)?.join("-");
     (uuid.len() == 36 && uuid.chars().all(|c| c.is_ascii_hexdigit() || c == '-')).then_some(uuid)
 }
@@ -98,22 +100,21 @@ fn parse_event_msg(payload: Option<&Map<String, Value>>) -> ParseOutcome {
 
 fn parse_token_count(count: &Map<String, Value>) -> ParseOutcome {
     let info = |field: &str| count.get("info")?.get(field);
-    // Codex sometimes repeats a count. The session total only moves when the model replies.
-    let usage = info("last_token_usage")
-        .zip(info("total_token_usage"))
-        .map(|(last, total)| {
-            let tokens = |field: &str| last.get(field).and_then(Value::as_u64).unwrap_or(0);
-            ReplyUsage {
-                reply_id: total.to_string(),
-                usage: UsageSnapshot::from_codex(
-                    tokens("input_tokens"),
-                    tokens("cached_input_tokens"),
-                    tokens("output_tokens"),
-                ),
-            }
-        });
+    let last = |field: &str| info("last_token_usage")?.get(field)?.as_u64();
+    let usage = UsageSnapshot::from_codex(
+        last("input_tokens").unwrap_or(0),
+        last("cached_input_tokens").unwrap_or(0),
+        last("output_tokens").unwrap_or(0),
+    );
+    // After a compaction there is no reply yet, only an estimate of what is left.
+    let has_reply = usage != UsageSnapshot::default();
     ParseOutcome::from(Facts {
-        usage,
+        // Codex sometimes repeats a count. The session total only moves when the model replies.
+        usage: info("total_token_usage").filter(|_| has_reply).map(|total| ReplyUsage {
+            reply_id: total.to_string(),
+            usage,
+        }),
+        context_tokens: last("total_tokens").filter(|_| !has_reply),
         context_window: info("model_context_window").and_then(Value::as_u64),
         ..Facts::default()
     })
@@ -168,9 +169,32 @@ fn file_change_effects(item: &Value, status: EffectStatus) -> Vec<ToolEffect> {
         .collect()
 }
 
+/// Anything that isn't an escape stays as it is.
+fn percent_decoded(encoded: &str) -> String {
+    let mut parts = encoded.split('%');
+    let mut decoded: Vec<u8> = parts.next().unwrap_or("").into();
+    for part in parts {
+        let escaped = part.get(..2).filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()));
+        match escaped.and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
+            Some(byte) => {
+                decoded.push(byte);
+                decoded.extend(part.bytes().skip(2));
+            }
+            None => {
+                decoded.push(b'%');
+                decoded.extend(part.bytes());
+            }
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
 fn executed_effects(item: &Value, status: EffectStatus) -> Vec<ToolEffect> {
     let cwd = item.get("cwd").and_then(Value::as_str).unwrap_or("");
-    let cwd = Path::new(cwd.strip_prefix("file://").unwrap_or(cwd));
+    let cwd = cwd
+        .strip_prefix("file://")
+        .map_or_else(|| cwd.to_string(), percent_decoded);
+    let cwd = Path::new(&cwd);
     let read_path = |cmd: &Value| {
         let path = cmd.get("path").and_then(Value::as_str)?;
         (cmd.get("type").and_then(Value::as_str) == Some("read")).then(|| cwd.join(path).to_string_lossy().into_owned())

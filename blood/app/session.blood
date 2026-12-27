@@ -135,25 +135,16 @@ priv fn CtxApp.codex_rollout(
     app: CtxApp,
     thread_id: str,
 ) -> Option<str> needs { store.Storage } fails { sqlite.Error } {
-    if app.archives.session(.Codex { thread_id: thread_id.clone() })? is .Some(known) {
-        if is_rollout_of(known.transcript_path, thread_id) && is_there(known.transcript_path) {
-            return .Some(known.transcript_path.clone())
-        }
+    let rollouts = transcripts_under(std.path.join(app.config.codex_home, "sessions"), MAX_DIRS_DEEP).filter { path => is_rollout_of(path, thread_id) }
+    // Their names start with the time, and Codex goes on in a new one after a rewind. A link can lead to the same
+    // one by a longer way.
+    rollouts.sort_by { a, b =>
+        let by_time = std.path.file_name_view(a).cmp(std.path.file_name_view(b))
+        if by_time == .Equal { b.len().cmp(a.len()) } else { by_time }
     }
-    find_rollout(std.path.join(app.config.codex_home, "sessions"), thread_id)
-}
-
-/// Codex keeps its rollouts in a directory for each day.
-priv fn find_rollout(dir: str, thread_id: str) -> Option<str> needs { std.sys.Fs } {
-    for entry in std.sys.Fs.list(dir) ?? [] {
-        let path = std.path.join(dir, entry.name)
-        if is_directory(path, entry) {
-            if find_rollout(path, thread_id) is .Some(rollout) { return .Some(rollout) }
-        } else if is_rollout_of(path, thread_id) {
-            return .Some(path)
-        }
-    }
-    .None
+    if rollouts.try_pop() is .Some(latest) { return .Some(latest) }
+    let known = app.archives.session(.Codex { thread_id: thread_id.clone() })?
+    known.map { move session => session.transcript_path }.filter { path => is_rollout_of(path, thread_id) }
 }
 
 priv fn is_rollout_of(path: str, thread_id: str) -> bool {
@@ -189,10 +180,10 @@ pub struct LocalTranscript { pub key: domain.SessionKey, pub path: str }
 /// Every transcript on this machine whose session can be told from where it is.
 pub fn local_transcripts(config: Config) -> Vec<LocalTranscript> needs { std.sys.Fs } {
     let found: Vec<LocalTranscript> = []
-    for path in transcripts_under(std.path.join(config.claude_config_dir, "projects")) {
+    for path in transcripts_under(std.path.join(config.claude_config_dir, "projects"), MAX_DIRS_DEEP) {
         if claude_key(path) is .Some(key) { found.push(LocalTranscript { key, path: "${path}" }) }
     }
-    for path in transcripts_under(std.path.join(config.codex_home, "sessions")) {
+    for path in transcripts_under(std.path.join(config.codex_home, "sessions"), MAX_DIRS_DEEP) {
         if transcript.codex_thread_id(path) is .Some(thread_id) {
             found.push(LocalTranscript { key: .Codex { thread_id }, path: "${path}" })
         }
@@ -205,11 +196,18 @@ pub fn local_transcripts(config: Config) -> Vec<LocalTranscript> needs { std.sys
     found
 }
 
-priv fn transcripts_under(dir: str) -> Vec<str> needs { std.sys.Fs } {
+/// Claude Code nests its transcripts the deepest, 5 directories down. A limit ends links that lead back up.
+priv const MAX_DIRS_DEEP: u64 = 8
+
+priv fn transcripts_under(dir: str, dirs_deep: u64) -> Vec<str> needs { std.sys.Fs } {
     let found: Vec<str> = []
     for entry in std.sys.Fs.list(dir) ?? [] {
         let path = std.path.join(dir, entry.name)
-        if is_directory(path, entry) { found.append_move(transcripts_under(path)) } else if path.ends_with(".jsonl") { found.push(path) }
+        if is_directory(path, entry) {
+            if dirs_deep > 0 { found.append_move(transcripts_under(path, dirs_deep - 1)) }
+        } else if path.ends_with(".jsonl") {
+            found.push(path)
+        }
     }
     found
 }

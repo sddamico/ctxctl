@@ -78,6 +78,12 @@ impl Machine {
         for dir in ["home", "work", "bin"] {
             fs::create_dir(root.path().join(dir)).unwrap();
         }
+        // Codex also reads the instructions of every directory above, up to the root of the checkout.
+        let made = Command::new("git")
+            .args(["init", "--quiet"])
+            .arg(root.path().join("work"))
+            .status();
+        assert!(made.unwrap().success());
         std::os::unix::fs::symlink(crate::binary::ctxctl(), root.path().join("bin/ctxctl")).unwrap();
         Self { root, bin: find(bin) }
     }

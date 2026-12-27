@@ -63,6 +63,11 @@ pub fn Machine.new(harness: str) -> Machine needs { World } fails { std.sys.IoEr
     let root = std.r#test.TempDir.new_in(target, "harness")?
     errdefer root.close_quiet()
     for dir in ["home", "work", "bin"] { std.sys.Fs.make_dir_all("${root.path()}/$dir")? }
+    // Codex also reads the instructions of every directory above, up to the root of the checkout.
+    let checkout = std.sys.command("git")
+    checkout.args = ["init", "--quiet", "${root.path()}/work"]
+    let made = std.sys.Process.run_status(checkout)?
+    std.test.assert_msg(made.status == (std.sys.Exit.Code { code: 0 }), made.stderr)
     std.sys.Fs.symlink(ctxctl_under_test(), "${root.path()}/bin/ctxctl")?
     Machine { root, bin: installed(harness)? }
 }

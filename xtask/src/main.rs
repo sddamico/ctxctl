@@ -365,4 +365,16 @@ mod tests {
             .collect();
         assert_eq!(gone, [""; 0], "AGENTS.md names these, and no code has them");
     }
+
+    #[test]
+    fn codex_reads_the_whole_guide() {
+        // Codex's default `project_doc_max_bytes`. It drops the rest without a word.
+        const READ_BYTES: usize = 32 * 1024;
+        let guide = Path::new(env!("CARGO_MANIFEST_DIR")).join("../AGENTS.md");
+        let bytes = fs::read(guide).unwrap().len();
+        assert!(
+            bytes <= READ_BYTES,
+            "AGENTS.md has {bytes} bytes, and Codex reads {READ_BYTES}"
+        );
+    }
 }

@@ -100,3 +100,55 @@ test "agy's meter can be turned off, and no other harness's" {
         assert CtxApp.open(config)?.turn_started(claude_session("s1", path)?)? is .Some(_)
     }
 }
+
+priv fn append(path: str, rows: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Append)?
+    defer std.sys.close_quiet(move file)
+    std.sys.Fs.write_all(file, rows)?
+}
+
+/// Prompts that no two of have a word in common, which leave a log of about 2 MB.
+priv fn long_session() -> str {
+    let rows = std.bytes.Bytes.new()
+    for row in 0u64..200 {
+        rows.push_str("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"")
+        for word in 0u64..200 { rows.push_str(" ${std.hash.fnv1a("$row.$word")}") }
+        rows.push_str("\"}}\n")
+    }
+    rows.into_str_lossy()
+}
+
+test "a hook starts a process to empty a long log" {
+    provide { std.sys.Host, sqlite.Native } {
+        let dir = test_dir()?
+        defer dir.close_quiet()
+        // A process that opens a pipe to write waits until it is read, and the other way around.
+        let (program, asked) = (dir.join("ctxctl")?, dir.join("asked")?)
+        let pipe = std.sys.command("mkfifo")
+        pipe.args = [asked.clone()]
+        let _ = std.sys.Process.run(pipe)?
+        write(program, "#!/bin/sh\necho \"$$@\" > $asked\n")?
+        chmod(program, 0o700)?
+        let config = test_config(dir.path())
+        config.program = .Some(program)
+        let app = CtxApp.open(config)?
+        for id in ["short", "long"] {
+            let path = dir.join("$id.jsonl")?
+            write(path, sample("claude_sample")?)?
+            assert app.turn_started(claude_session(id, path)?)? is .Some(_)
+        }
+        // A harness appends. Another file would make a new archive, which empties the log at once.
+        let path = dir.join("long.jsonl")?
+        append(path, long_session())?
+        let _ = app.turn_started(claude_session("long", path)?)?
+        assert std.sys.Fs.read_text(asked)? == "empty-logs claude:long\n"
+
+        let key: domain.SessionKey = .Claude { session_id: "long", agent_id: .None }
+        app.empty_logs(key)?
+        let .Some(archive) = app.archives.archive_of(key)? else { fail std.NotFound {} }
+        defer archive.close()
+        assert !archive.has_long_log()
+        // It holds only what started it.
+        assert std.sys.Fs.stat(dir.join("state/registry.db-wal")?)?.len < 10_000
+    }
+}

@@ -60,6 +60,23 @@ pub fn SessionArchive.close(move archive: SessionArchive) needs { sqlite.Native 
     registry.close()
 }
 
+/// Whether it is time for `empty_logs`.
+pub fn SessionArchive.has_long_log(archive: SessionArchive) -> bool needs { sqlite.Native } {
+    std.num.max(archive.conn.log_bytes(), archive.registry.log_bytes()) > LONG_LOG_BYTES
+}
+
+/// Empties the logs of the session's archive and of the registry, unless another connection is reading them.
+pub fn ArchiveStore.empty_logs(
+    store: ArchiveStore,
+    key: domain.SessionKey,
+) needs { Storage } fails { std.sys.IoError, sqlite.Error } {
+    let .Some(archive) = store.archive_of(key)? else { return }
+    defer archive.close()
+    let emptied = try archive.conn.empty_log_aside()
+    archive.registry.empty_log_aside()?
+    emptied?
+}
+
 /// `.None` for a session that was never registered, or whose first rows no ingest has committed yet.
 pub fn ArchiveStore.archive_of(
     store: ArchiveStore,

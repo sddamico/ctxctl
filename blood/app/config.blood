@@ -3,6 +3,8 @@ namespace app
 
 pub struct Config {
     pub state_dir: str,
+    /// How this program was started, for a hook that starts it again.
+    priv program: Option<str>,
     // The harnesses' directories stay in this package, which alone knows what is in them.
     priv claude_config_dir: str,
     priv codex_home: str,
@@ -24,7 +26,9 @@ pub fn Config.from_env() -> Config needs { std.sys.Env, std.sys.Fs } {
     let claude_config_dir = std.sys.Env.var_non_empty("CLAUDE_CONFIG_DIR") ?? std.path.join(home, ".claude")
     let codex_home = std.sys.Env.var_non_empty("CODEX_HOME") ?? std.path.join(home, ".codex")
     let agy_data_dir = std.sys.Env.var_non_empty("ANTIGRAVITY_APP_DATA_DIR") ?? std.path.join(home, ".gemini/antigravity-cli")
+    let program: Option<str> = if std.os.argv0_bytes() is .Some(name) { (try name.to_str()).ok() } else { .None }
     Config {
+        program,
         state_dir: std.sys.Env.var_non_empty("CTXCTL_STATE_DIR") ?? std.path.join(state_home, "ctxctl"),
         context_limits: context_limits_from_env(claude_config_dir, codex_home),
         claude_config_dir,

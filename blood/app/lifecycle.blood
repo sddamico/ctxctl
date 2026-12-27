@@ -18,12 +18,12 @@ pub struct SessionStarted {
 pub fn CtxApp.turn_started(
     app: CtxApp,
     move session: BoundSession,
-) -> Option<domain.MeterSnapshot> needs { store.Storage } fails { ArchiveError } {
+) -> Option<domain.MeterSnapshot> needs { store.Storage, std.sys.Process } fails { ArchiveError } {
     let BoundSession { key, transcript_path, reported_window } = move session
     if key.harness() == .Agy && !app.config.agy_meter { return .None }
     try {
         let archive = app.archives.up_to_date_archive(key, transcript_path)?
-        defer archive.close()
+        defer app.close_after_turn(archive, key)
         let recorded = archive.recorded_usage()?
         if reported_window is .Some(window) { archive.record_reported_window(window)? }
         let .Some(last) = recorded.usage.last() else { return .None }
@@ -41,6 +41,38 @@ pub fn CtxApp.turn_started(
     } catch {
         // A harness can run a session's first hooks before it writes the transcript.
         domain.TranscriptNotFound { .. } => .None
+        std.sys.IoError { path, kind } => fail .File { path, kind }
+        e => fail sqlite_error(e)
+    }
+}
+
+/// Emptying a log syncs the disk, which takes seconds when that is busy. The harness waits for a hook, so a process
+/// of its own does it, with `CtxApp.empty_logs`.
+priv fn CtxApp.close_after_turn(
+    app: CtxApp,
+    move archive: store.SessionArchive,
+    key: domain.SessionKey,
+) needs { sqlite.Native, std.sys.Process } {
+    let has_long_log = archive.has_long_log()
+    archive.close()
+    let .Some(program) = app.config.program else { return }
+    if !has_long_log { return }
+    let command = std.sys.command(program)
+    command.args = ["empty-logs", key.canonical_id()]
+    let options = std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: false, detached: true,
+    }
+    // If it can't start, the logs grow until a connection that closes empties them.
+    let started = std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => return }
+    match started.detach() {
+        .Ok(_) => {}
+        // Only on Windows.
+        .Err(std.sys.IoDetachError { child, .. }) => child.abort(),
+    }
+}
+
+pub fn CtxApp.empty_logs(app: CtxApp, key: domain.SessionKey) needs { store.Storage } fails { ArchiveError } {
+    app.archives.empty_logs(key) catch {
         std.sys.IoError { path, kind } => fail .File { path, kind }
         e => fail sqlite_error(e)
     }

@@ -7,6 +7,7 @@ priv linear struct TestApp { dir: std.r#test.TempDir, app: CtxApp }
 priv fn test_config(dir: str) -> Config {
     Config {
         state_dir: std.path.join(dir, "state"),
+        program: .None,
         claude_config_dir: std.path.join(dir, "claude"),
         codex_home: std.path.join(dir, "codex"),
         agy_data_dir: std.path.join(dir, "agy"),

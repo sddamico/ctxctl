@@ -1,8 +1,13 @@
 namespace harness
 
-/// What a run of the `ctxctl` under test prints when it reads `input`.
-priv fn piped(home: str, move args: Vec<str>, input: str) -> str needs { World } fails { std.sys.IoError } {
-    let command = std.sys.command(ctxctl_under_test())
+/// What `program` prints when it reads `input`.
+priv fn piped(
+    program: str,
+    home: str,
+    move args: Vec<str>,
+    input: str,
+) -> str needs { World } fails { std.sys.IoError } {
+    let command = std.sys.command(program)
     command.args = args
     command.env = .Some(["HOME=$home", "PATH=/usr/bin:/bin"])
     let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
@@ -27,12 +32,44 @@ test "the built ctxctl answers hooks and tool calls" {
         defer dir.close_quiet()
         let transcript = std.path.resolve("../tests/fixtures/transcripts/claude_sample.jsonl")?
         let session = "\"session_id\":\"s1\",\"transcript_path\":${quoted(transcript)}"
-        let bound = piped(dir.path(), ["hook", "claude", "pre-tool-use"], "{$session,\"tool_use_id\":\"toolu_1\"}")?
+        let bound = piped(ctxctl_under_test(), dir.path(), ["hook", "claude", "pre-tool-use"], "{$session,\"tool_use_id\":\"toolu_1\"}")?
         assert bound == "{}\n"
-        expect_in(piped(dir.path(), ["hook", "claude", "post-tool-batch"], "{$session}")?, "[ctx] turn")
+        expect_in(piped(ctxctl_under_test(), dir.path(), ["hook", "claude", "post-tool-batch"], "{$session}")?, "[ctx] turn")
 
         let params = "{\"name\":\"context_inspect\",\"arguments\":{},\"_meta\":{\"claudecode/toolUseId\":\"toolu_1\"}}"
         let call = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":$params}\n"
-        expect_in(piped(dir.path(), ["mcp"], call)?, "\"isError\":false")
+        expect_in(piped(ctxctl_under_test(), dir.path(), ["mcp"], call)?, "\"isError\":false")
+    }
+}
+
+@tag("binary")
+test "a hook of the built ctxctl has a long log emptied" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("ctxctl")?
+        defer dir.close_quiet()
+        let (transcript, program, ended) = (dir.join("s1.jsonl")?, dir.join("ctxctl")?, dir.join("ended")?)
+        let rows = std.bytes.Bytes.new()
+        for row in 0u64..200 {
+            rows.push_str("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"")
+            for word in 0u64..200 { rows.push_str(" ${std.hash.fnv1a("$row.$word")}") }
+            rows.push_str("\"}}\n")
+        }
+        std.sys.write_text(transcript, rows.into_str_lossy())?
+        // Runs a hook under this file's name, so that the hook starts this file again. That time it says how the run
+        // ended, in a pipe that can't be read before.
+        let real = ctxctl_under_test()
+        let script = "#!/bin/bash\n[ $$1 = hook ] && exec -a $program $real $$@\n$real $$@\necho $$? $$@ > $ended\n"
+        std.sys.write_text(program, script)?
+        let prepare = std.sys.command("sh")
+        prepare.args = ["-c", "mkfifo $ended && chmod +x $program"]
+        let _ = std.sys.Process.run(prepare)?
+
+        let input = "{\"session_id\":\"s1\",\"transcript_path\":${quoted(transcript)}}"
+        let _ = piped(program, dir.path(), ["hook", "claude", "post-tool-batch"], input)?
+        assert std.sys.Fs.read_text(ended)? == "0 empty-logs claude:s1\n"
+        let sessions = "${dir.path()}/.local/state/ctxctl/sessions"
+        for file in std.sys.Fs.list(sessions)? {
+            if file.name.ends_with("-wal") { assert std.sys.Fs.stat("$sessions/${file.name}")?.len < 10_000 }
+        }
     }
 }

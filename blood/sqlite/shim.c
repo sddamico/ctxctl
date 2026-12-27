@@ -41,6 +41,11 @@ uint64_t ctxctl_sqlite_log_bytes(uint64_t db) {
     return (uint64_t)bytes;
 }
 
+/* Leaves the log as it is, and holds up no other connection. */
+int32_t ctxctl_sqlite_copy_log(uint64_t db) {
+    return sqlite3_wal_checkpoint_v2(DB(db), NULL, SQLITE_CHECKPOINT_PASSIVE, NULL, NULL);
+}
+
 int32_t ctxctl_sqlite_empty_log(uint64_t db) {
     return sqlite3_wal_checkpoint_v2(DB(db), NULL, SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL);
 }

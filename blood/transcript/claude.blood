@@ -230,7 +230,10 @@ priv fn tagged(text: str, tag: str) -> Option<str> {
 }
 
 priv fn origin_of(envelope: std.json.DocNode) -> Option<str> {
-    envelope.get("origin").and_then { move origin => str_at(origin, "kind") }
+    let origin = envelope.get("origin").and_then { move origin => str_at(origin, "kind") }
+    if origin is .Some(_) { return origin }
+    // Claude Code gives none with the notification that the user stopped a task.
+    str_at(envelope, "commandMode").filter { mode => mode == "task-notification" }
 }
 
 priv fn is_compact_summary(envelope: std.json.DocNode) -> bool {

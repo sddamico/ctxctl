@@ -1969,6 +1969,45 @@
       }
     },
     {
+      "input": "{\"type\":\"attachment\",\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"<task-notification>\\n<task-id>task4</task-id>\\n<tool-use-id>bg4</tool-use-id>\\n<status>killed</status>\\n<summary>Background command \\\"make\\\" was stopped</summary>\\n</task-notification>\",\"commandMode\":\"task-notification\",\"rowSource\":\"harness\"}}",
+      "output": {
+        "confirmations": [
+          [
+            "bg4",
+            true
+          ]
+        ],
+        "context_window": null,
+        "effects": [],
+        "indexed": "<task-notification>\n<task-id>task4</task-id>\n<tool-use-id>bg4</tool-use-id>\n<status>killed</status>\n<summary>Background command \"make\" was stopped</summary>\n</task-notification>",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "<task-notification>\n<task-id>task4</task-id>\n<tool-use-id>bg4</tool-use-id>\n<status>killed</status>\n<summary>Background command \"make\" was stopped</summary>\n</task-notification>"
+        },
+        "provenance": "reminder",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
+      "input": "{\"type\":\"attachment\",\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"no origin\",\"commandMode\":\"prompt\"}}",
+      "output": {
+        "confirmations": [],
+        "context_window": null,
+        "effects": [],
+        "indexed": "no origin",
+        "is_compaction_boundary": false,
+        "model": null,
+        "payload": {
+          "text": "no origin"
+        },
+        "provenance": "unattributed",
+        "tool_name": null,
+        "usage": null
+      }
+    },
+    {
       "input": "{\"parentUuid\": null, \"isSidechain\": false, \"type\": \"user\", \"uuid\": \"u1\", \"timestamp\": \"2026-12-20T10:00:01Z\", \"userType\": \"external\", \"entrypoint\": \"sdk-cli\", \"cwd\": \"/repo\", \"sessionId\": \"6f0d2c1a-0000-4000-8000-000000000001\", \"version\": \"2.1.357\", \"message\": {\"role\": \"user\", \"content\": \"fix the login test\"}, \"promptSource\": \"sdk\", \"turnOrigin\": \"sdk\", \"rowSource\": \"local\"}",
       "output": {
         "confirmations": [],

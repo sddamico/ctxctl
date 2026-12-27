@@ -175,7 +175,12 @@ fn parse_message(envelope: &Map<String, Value>, content: Option<&Value>) -> Opti
     let origin_kind = envelope
         .get("origin")
         .and_then(|o| o.get("kind"))
-        .and_then(Value::as_str);
+        .and_then(Value::as_str)
+        .or_else(|| {
+            // Claude Code gives no origin with the notification that the user stopped a task.
+            let mode = envelope.get("commandMode").and_then(Value::as_str);
+            mode.filter(|mode| *mode == TASK_NOTIFICATION)
+        });
     let prompt_source = envelope.get("promptSource").and_then(Value::as_str);
 
     let mut texts = Vec::new();

@@ -124,7 +124,7 @@ ctxctl doctor agy
 
 State lives under `$CTXCTL_STATE_DIR` (defaults to `$XDG_STATE_HOME/ctxctl` or `~/.local/state/ctxctl`) with `0700` directory permissions and `0600` SQLite files.
 
-`ctxctl` stores no second copy of transcripts. A session's archive holds contentless FTS5 indexes, the byte offsets of its events, its `ArtifactTrail` (redacted), the names of its tools and models, its token usage, and the types of the rows that `ctxctl` couldn't read. `registry.db` holds each session's ID, transcript path and `WorkspaceSnapshot`s. `context_search` and `context_read` re-read exact spans from the source transcript and run the redactor before returning text. Run `ctxctl purge --session <id>` or `ctxctl purge --all` to delete the session's database (every `sessions/<hash>*` file) and the session's rows in `registry.db`.
+`ctxctl` stores no second copy of transcripts. A session's archive holds contentless FTS5 indexes, the byte offsets of its events, its `ArtifactTrail` (redacted), the names of its tools and models and the IDs of its replies and tool calls (as the transcript has them), its token usage, and the types of the rows that `ctxctl` couldn't read. `registry.db` holds each session's ID, transcript path and `WorkspaceSnapshot`s. `context_search` and `context_read` re-read exact spans from the source transcript and run the redactor before returning text. Run `ctxctl purge --session <id>` or `ctxctl purge --all` to delete the session's database (every `sessions/<hash>*` file) and the session's rows in `registry.db`.
 
 ## Development
 

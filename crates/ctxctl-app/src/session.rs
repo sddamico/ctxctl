@@ -204,15 +204,13 @@ impl CtxApp {
 
     fn codex_rollout(&self, key: &SessionKey) -> Result<Option<PathBuf>, AppError> {
         let is_its_own = |path: &PathBuf| codex_key(path).as_ref() == Some(key);
-        // Their names start with the time, and Codex goes on in a new one after a rewind.
-        let latest = files_under(&transcripts_dir(&self.config, Harness::Codex))
-            .filter(is_its_own)
-            .max();
-        if latest.is_some() {
-            return Ok(latest);
-        }
         let known = self.store.get_session(key)?.map(|session| session.transcript_path);
-        Ok(known.filter(is_its_own))
+        // Their names start with the time, and Codex goes on in a new one after a rewind. Of two paths to the same
+        // one, the last counts, which is the one that the hooks name.
+        Ok(files_under(&transcripts_dir(&self.config, Harness::Codex))
+            .chain(known.filter(|path| path.exists()))
+            .filter(is_its_own)
+            .max_by(|a, b| a.file_name().cmp(&b.file_name())))
     }
 }
 

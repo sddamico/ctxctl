@@ -14,10 +14,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # Not a newer Ubuntu, whose musl for x86-64 needs a CPU with AVX2.
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-musl
+            oldest_cpu: qemu-x86_64-static -cpu qemu64
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
+            oldest_cpu: qemu-aarch64-static -cpu cortex-a53
           - os: macos-15
             target: aarch64-apple-darwin
     runs-on: ${{ matrix.os }}
@@ -41,11 +44,15 @@ jobs:
       # Only running the code finds a trap, so each run tries other inputs. Runs the property tests only.
       - run: blood test --release --skip-tag binary --seeds "$((GITHUB_RUN_NUMBER * 20)):20"
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --yes musl-dev
+        run: sudo apt-get update && sudo apt-get install --yes musl-dev qemu-user-static
       # `scripts/release-blood` publishes this binary, so it has to start on older CPUs too.
       - run: blood build ctxctl.main --release --target ${{ matrix.target }} -o "$CTXCTL_TEST_BINARY"
         env:
           BLOOD_CPU: generic
+      - if: matrix.oldest_cpu
+        run: ${{ matrix.oldest_cpu }} "$CTXCTL_TEST_BINARY" inspect
+        env:
+          CTXCTL_STATE_DIR: ${{ runner.temp }}/oldest-cpu
       - run: blood test harness --tag binary --skip-tag harness
       - uses: actions/upload-artifact@v7
         with:

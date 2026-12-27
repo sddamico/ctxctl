@@ -37,6 +37,20 @@ test "a snapshot says what is checked out" {
     }
 }
 
+test "a secret in the name of a branch or a file is hidden" {
+    provide { std.sys.Host } {
+        let dir = test_dir()?
+        defer dir.close_quiet()
+        check_out(dir.path())?
+        let secret = "ghp_fakefakefakefake"
+        run_git(dir.path(), ["checkout", "-b", "use-$secret"])?
+        write(dir.join(secret)?, "")?
+        let .Dirty { branch, changed_paths, .. } = observe_workspace(dir.path()) else { fail std.NotFound {} }
+        assert branch == .Some("use-${domain.REDACTED_MARKER}")
+        assert changed_paths == [domain.REDACTED_MARKER.clone()]
+    }
+}
+
 test "a checkout that git can't read is unavailable" {
     provide { std.sys.Host } {
         for file in ["index", "config"] {

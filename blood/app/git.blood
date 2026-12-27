@@ -44,7 +44,7 @@ priv fn observe(
 
     let commit = head_commit(cwd)?
     let branch: Option<str> = .None
-    if commit is .Some(_) { branch = .Some(git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"])?.trim()) }
+    if commit is .Some(_) { branch = .Some(redacted(git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"])?)) }
     let head = commit ?? "unborn"
 
     let changed_paths: Vec<str> = []
@@ -53,7 +53,7 @@ priv fn observe(
         // Two columns of status and a space come before the path.
         if line.len() <= 3 { continue }
         changed_count += 1
-        if changed_paths.len() < MAX_LISTED_PATHS { changed_paths.push(line[3..].trim()) }
+        if changed_paths.len() < MAX_LISTED_PATHS { changed_paths.push(redacted(line[3..])) }
     }
     if branch == .Some("HEAD") {
         .Detached { head, dirty: changed_count > 0 }
@@ -63,6 +63,9 @@ priv fn observe(
         .Dirty { branch, head, changed_paths, changed_count: .Some(changed_count) }
     }
 }
+
+/// The name of a branch or a file, which can hold a secret like any other text.
+priv fn redacted(name: str) -> str { domain.redact(name.trim()).into_str() }
 
 /// `.None` if there is no commit yet.
 priv fn head_commit(cwd: str) -> Option<str> needs { std.sys.Env, std.sys.Process } fails { GitFailure } {

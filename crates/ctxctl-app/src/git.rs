@@ -42,7 +42,7 @@ fn observe(cwd: &Path) -> Result<WorkspaceSnapshot, GitFailure> {
     let (head, branch) = match git_stdout(cwd, &["rev-parse", "--quiet", "--verify", "--short", "HEAD"]) {
         Ok(head) => {
             let branch = git_stdout(cwd, &["rev-parse", "--abbrev-ref", "HEAD"])?;
-            (head.trim().to_string(), Some(branch.trim().to_string()))
+            (head.trim().to_string(), Some(redacted(&branch)))
         }
         // With `--quiet --verify`, this only means that there is no commit yet.
         Err(GitFailure::Failed { exit_code: Some(1), .. }) => ("unborn".to_string(), None),
@@ -63,13 +63,14 @@ fn observe(cwd: &Path) -> Result<WorkspaceSnapshot, GitFailure> {
             branch,
             head,
             changed_count: Some(changed.len()),
-            changed_paths: changed
-                .into_iter()
-                .take(MAX_LISTED_PATHS)
-                .map(|path| path.trim().to_string())
-                .collect(),
+            changed_paths: changed.into_iter().take(MAX_LISTED_PATHS).map(redacted).collect(),
         }
     })
+}
+
+/// The name of a branch or a file, which can hold a secret like any other text.
+fn redacted(name: &str) -> String {
+    Redactor.redact(name.trim()).into_inner()
 }
 
 #[derive(Debug, Error)]
@@ -117,6 +118,7 @@ fn git_stdout(cwd: &Path, args: &[&'static str]) -> Result<String, GitFailure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ctxctl_domain::REDACTED_MARKER;
     use std::fs;
     use tempfile::TempDir;
 
@@ -161,6 +163,22 @@ mod tests {
             observe_workspace(repo.path()),
             WorkspaceSnapshot::Detached { head, dirty: true }
         );
+    }
+
+    #[test]
+    fn a_secret_in_the_name_of_a_branch_or_a_file_is_hidden() {
+        let repo = checkout();
+        let secret = "ghp_fakefakefakefake";
+        git(repo.path(), &["checkout", "-b", &format!("use-{secret}")]);
+        fs::write(repo.path().join(secret), "").unwrap();
+        let WorkspaceSnapshot::Dirty {
+            branch, changed_paths, ..
+        } = observe_workspace(repo.path())
+        else {
+            panic!("expected a dirty checkout");
+        };
+        assert_eq!(branch, Some(format!("use-{REDACTED_MARKER}")));
+        assert_eq!(changed_paths, [REDACTED_MARKER]);
     }
 
     #[test]

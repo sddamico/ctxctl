@@ -169,7 +169,8 @@ Don't reopen these without new evidence. The numbers are in [docs/phase2-eval-re
 Schemas and `_meta` keys come from live captures in [docs/phase0-verification.md](docs/phase0-verification.md). Harnesses change between versions, so capture real output before relying on a new field, and add a scrubbed fixture: transcripts in `tests/fixtures/transcripts/`, where the `versions` test reads every file, and hook payloads in `tests/fixtures/`.
 
 - No harness reports the compaction limit in force. `ContextLimits` reads the settings files, and a flag such as `--autocompact` or `-c` can override them unseen, so always show where a limit was read
-- Claude Code writes an empty `tool_result` when an `Edit` or `Write` succeeds. It still confirms the effect
+- Claude Code writes an empty `tool_result` when an `Edit` or `Write` succeeds. It still confirms the effect. The result of a command in the background only says that it started, and its `task-notification` says how it ended
+- Claude Code adds what a `PreCompact` hook prints to the prompt for the summary, so ours prints nothing. `/clear` starts a new session, whose archive is empty
 - Claude Code's hooks in a subagent carry its `agent_id` but the main session's `transcript_path`. `HookIdentity::bind` finds the subagent's own transcript, `<session>/subagents/agent-<agent_id>.jsonl` beside the main one. The first hooks can run before that file exists, so report nothing rather than read the main session's
 - Claude Code gives the window of the model in use to `PreToolUse` and `PostToolBatch`, and to no other hook that we register. A subagent's hooks give the subagent's. The model's name there can end in `[1m]`, and the transcript's has a date or a gateway's own name, so compare them with `ModelCatalog::is_same_model`
 - Codex starts MCP servers with an empty env; forward variables through `env_vars` in its plugin manifest
@@ -181,13 +182,13 @@ Schemas and `_meta` keys come from live captures in [docs/phase0-verification.md
 - Claude Code records a prompt sent while the model works only as a `queued_command` attachment, and one that waits for the turn to end only as a `user` row
 - `claude -p` gives its prompt no `origin`; `promptSource: "sdk"` marks it. As with `codex exec`, a prompt that a program sends this way is `Human` too
 - Claude Code marks rows for tools run inside its `REPL` with the model `<synthetic>` and zero usage. Their edits are real; their usage isn't
-- What a `REPL` script prints reaches the model in one of two ways, and never both: as the result of the `Poll` tool, or as a `poll_events` attachment, whose `kinds` and `envelopes` are parallel lists. After a `Poll`, the attachment's lists are empty. Archive each `repl-eval`, and leave out `repl-status`, which only says how long a script has been running. The copies of both in `api-request-blob` rows are bookkeeping
+- What a `REPL` script prints reaches the model in one of two ways, and never both: as the result of the `Poll` tool, or as a `poll_events` attachment, whose `kinds` and `envelopes` are parallel lists. Archive each `repl-eval`, and leave out `repl-status`, which only says how long a script has been running. The copies of both in `api-request-blob` rows are bookkeeping
 - `agy` tool results carry no call ID. They take the steps right after the reply that made the calls, in order
 - `agy` marks a tool's step `DONE`, `ERROR` or `INVALID` when it ends. A command it moves to the background gets one `RUNNING` row and no other, so its effects stay `Attempted`. How it ended is only in the text of a later `SYSTEM_MESSAGE`, which the parser doesn't read
 - `agy` doesn't record the directory a command ran in, so a relative path that the shell writes to is left out of its trail unless the command first runs `cd` to an absolute path
 - `agy` 1.6.3 saves an MCP result over 10,240 bytes to a file and gives the agent only its path. Codex 0.179.0 truncates one over 40,000 bytes, and Claude Code 2.1.357 saves one over 50,000 characters to a file. All three count the decoded text, not its JSON-RPC escapes
 - `ctxctl doctor` reads where each harness records its plugins. Claude Code has `enabledPlugins` in its settings and what it installed in `plugins/installed_plugins.json`. Codex has `plugins` in `config.toml`, and a hook runs only once `hooks.state` has its `trusted_hash`. `agy` has a directory for each plugin in `~/.gemini/config/plugins`, wherever its data directory is, and `config.json` beside that turns one off
-- An `agy` prompt starts an updater that replaces the installed binary, unless `AGY_CLI_DISABLE_AUTO_UPDATE` is set. Claude Code and Codex left theirs alone in the harness tests
+- An `agy` prompt starts an updater that replaces the installed binary, unless `AGY_CLI_DISABLE_AUTO_UPDATE` is set
 - `agy` records compaction as `type: "CHECKPOINT"` and has no compaction hook, so nothing is injected after it. Prefer `transcript_full.jsonl`, since `transcript.jsonl` truncates fields
 
 ## Harness tests

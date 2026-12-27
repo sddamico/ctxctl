@@ -56,3 +56,35 @@ test "only its owner can open the archive, even after others could" {
         }
     }
 }
+
+test "text that a commit erased leaves the files as soon as no connection is in the way" {
+    provide { std.sys.Host, sqlite.Native } {
+        let dir = std.r#test.TempDir.with_prefix("ctxctl-store")?
+        defer dir.close_quiet()
+        let path = dir.join("a.db")?
+        let conn = open_connection(path)?
+        defer conn.close()
+        conn.run_script("PRAGMA secure_delete = ON; CREATE TABLE t (text TEXT); INSERT INTO t VALUES ('walruses')")?
+        {
+            let reader = open_connection(path)?
+            defer reader.close()
+            let rows = reader.prepare("SELECT text FROM t")?
+            defer rows.finalize()
+            assert rows.step()?
+            begin_write(conn)?
+            conn.run_script("DELETE FROM t")?
+            mark_erased(conn)?
+            commit(conn)?
+            drop_erased(conn)?
+            assert holds(std.sys.Fs.read("$path-wal")?, "walruses")
+        }
+        open_connection(path)?.close()
+        assert !holds(std.sys.Fs.read("$path-wal")?, "walruses")
+        assert !holds(std.sys.Fs.read(path)?, "walruses")
+        // The log isn't empty, because the commit that starts one syncs the disk, and the next writer shouldn't.
+        let len = std.sys.Fs.stat("$path-wal")?.len
+        assert len > 0
+        open_connection(path)?.close()
+        assert std.sys.Fs.stat("$path-wal")?.len == len
+    }
+}

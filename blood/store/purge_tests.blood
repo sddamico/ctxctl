@@ -13,13 +13,14 @@ priv fn rows_left(s: TestSession) -> u64 needs { Storage } fails { sqlite.Error 
     rows
 }
 
-@derive(Copy)
-priv enum Purge { Session, All }
+@derive(Copy, std.Enum)
+priv enum Purge { Session, Old, All }
 
 /// Returns how many sessions it deleted.
 priv fn purge(s: TestSession, what: Purge) -> u64 needs { Storage } fails { std.sys.IoError, sqlite.Error } {
     match what {
         .Session => if s.store.purge_session(s.key.canonical_id())? { 1 } else { 0 },
+        .Old => s.store.purge_older_than(0)?,
         .All => s.store.purge_all()?,
     }
 }
@@ -31,7 +32,7 @@ priv fn registry_holds(s: TestSession, text: str) -> bool needs { std.sys.Fs } f
 
 test "a purge leaves nothing of the session behind, in the registry's files either" {
     provide { std.sys.Host, sqlite.Native } {
-        for what in [Purge.Session, .All] {
+        for what in Purge.values() {
             let s = test_session(prompt_row("hello"))?
             defer close_session(move s)
             fill(s)?
@@ -46,9 +47,30 @@ test "a purge leaves nothing of the session behind, in the registry's files eith
     }
 }
 
+test "a purge is done although another process reads the registry" {
+    // The purge waits for the reader on the clock of the test.
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test, sqlite.Native } {
+        for what in Purge.values() {
+            let s = test_session(prompt_row("hello"))?
+            defer close_session(move s)
+            fill(s)?
+            {
+                let reader = open_registry(s.store)?
+                defer reader.close()
+                let rows = reader.prepare("SELECT canonical_id FROM sessions")?
+                defer rows.finalize()
+                assert rows.step()?
+                assert purge(s, what)? == 1
+            }
+            assert s.store.sessions()?.is_empty()
+            assert !registry_holds(s, "secret-plan")?
+        }
+    }
+}
+
 test "a purge that fails to delete the archive can run again" {
     provide { std.sys.Host, sqlite.Native } {
-        for what in [Purge.Session, .All] {
+        for what in Purge.values() {
             let s = test_session(prompt_row("hello"))?
             defer close_session(move s)
             fill(s)?

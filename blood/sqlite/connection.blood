@@ -97,20 +97,13 @@ pub fn Connection.keep_log(mut conn: Connection, most_bytes: u64) needs { Native
 /// How large the log is, once the connection has read the database.
 pub fn Connection.log_bytes(conn: Connection) -> u64 needs { Native } { Native.log_bytes(conn.db) }
 
+/// Copies what it can of the log to the database and syncs the disk, while other connections go on.
+pub fn Connection.copy_log(conn: Connection) needs { Native } fails { Error } { conn.check(Native.copy_log(conn.db))? }
+
 /// Moves the log to the database and empties it, so what a commit erased is in neither file. It waits for
-/// other connections to finish reading.
+/// other connections to finish reading, but not for one that is copying the log.
 pub fn Connection.empty_log(conn: Connection) needs { Native } fails { Error } {
     conn.check(Native.empty_log(conn.db))?
-}
-
-/// As `empty_log`, but no other connection waits while this one syncs the disk, and it fails if one is reading.
-pub fn Connection.empty_log_aside(conn: Connection) needs { Native } fails { Error } {
-    conn.check(Native.copy_log(conn.db))?
-    conn.set_busy_timeout(0)?
-    conn.empty_log()?
-    // Any change will do. The first commit to a log syncs its header, so that a crash can't leave new rows among those
-    // of an older log. This one is empty, so start it here without the sync that the next writer would wait for.
-    conn.run_script("PRAGMA synchronous = OFF; PRAGMA application_id = 0")?
 }
 
 /// Runs statements that take no parameters, and drops the rows they return.

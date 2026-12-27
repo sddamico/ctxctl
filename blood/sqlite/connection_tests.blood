@@ -138,30 +138,3 @@ test "a connection that closes doesn't wait for one that reads" {
         assert std.sys.Fs.stat(log)?.len == 0
     }
 }
-
-test "a log is emptied aside unless a connection is reading it" {
-    provide { std.sys.Host, Native } {
-        let dir = std.r#test.TempDir.with_prefix("sqlite-aside")?
-        defer dir.close()?
-        let (path, log) = (dir.join("a.db")?, dir.join("a.db-wal")?)
-        let conn = open_with_log(path)?
-        defer conn.close()
-        conn.run_script("INSERT INTO t VALUES (zeroblob(100000))")?
-        {
-            let reader = open_with_log(path)?
-            defer reader.close()
-            let rows = reader.prepare("SELECT b FROM t")?
-            defer rows.finalize()
-            assert rows.step()?
-            assert (try conn.empty_log_aside()) == .Err(.Busy)
-            assert conn.log_bytes() > 100_000
-        }
-        conn.empty_log_aside()?
-        // Not empty, because the commit that starts a log syncs the disk, and the next writer shouldn't.
-        assert conn.log_bytes() > 0 && conn.log_bytes() < 10_000
-        assert std.sys.Fs.stat(log)?.len == conn.log_bytes()
-        let rows = conn.prepare("SELECT length(b) FROM t")?
-        defer rows.finalize()
-        assert rows.step()? && rows.u64(0)? == 100_000
-    }
-}

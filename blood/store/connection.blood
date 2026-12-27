@@ -19,19 +19,49 @@ priv fn open_connection(path: str) -> sqlite.Connection needs { std.sys.Clock, s
     errdefer conn.close()
     conn.set_busy_timeout(BUSY_TIMEOUT_MS)?
     conn.keep_log(KEPT_LOG_BYTES)?
-    switch_to_wal(conn)?
+    // Connections that switch a new file to WAL together block each other.
+    when_free() { try conn.run_script("PRAGMA journal_mode = WAL") }?
     conn.run_script("PRAGMA synchronous = NORMAL")?
+    drop_erased(conn)?
     conn
 }
 
-/// Connections that switch a new file to WAL together block each other, and SQLite then returns
-/// `SQLITE_BUSY` at once, without waiting for the busy timeout.
-priv fn switch_to_wal(conn: sqlite.Connection) needs { std.sys.Clock, sqlite.Native } fails { sqlite.Error } {
+/// Tries again while SQLite returns `SQLITE_BUSY` at once, without waiting for the busy timeout.
+priv fn when_free(attempt: || -> Result<(), sqlite.Error>) needs { std.sys.Clock } fails { sqlite.Error } {
     let deadline = std.sys.Clock.now() + BUSY_TIMEOUT_MS.to_u64() * 1_000_000
-    while (try conn.run_script("PRAGMA journal_mode = WAL")) is .Err(e) {
+    while attempt() is .Err(e) {
         if !(e is .Busy) || std.sys.Clock.now() >= deadline { fail e }
         std.sys.Clock.sleep(std.time.millis(1))
     }
+}
+
+/// Notes in the transaction that erases text that the log and the file hold it until the log is emptied. So if
+/// that fails or never runs, the next connection to open the file does it.
+priv fn mark_erased(conn: sqlite.Connection) needs { sqlite.Native } fails { sqlite.Error } {
+    conn.run_script("PRAGMA application_id = 1")?
+}
+
+/// Empties the log if it still holds text that a commit erased, unless another connection is in the way.
+priv fn drop_erased(conn: sqlite.Connection) needs { sqlite.Native } fails { sqlite.Error } {
+    let mark = conn.prepare("PRAGMA application_id")?
+    let is_marked = try { mark.step()? && mark.u64(0)? != 0 }
+    mark.finalize()
+    if !is_marked? { return }
+    if (try empty_log(conn)) is .Err(e) && !(e is .Busy) { fail e }
+}
+
+/// Fails at once if another connection is reading or writing.
+priv fn empty_log(conn: sqlite.Connection) needs { sqlite.Native } fails { sqlite.Error } {
+    conn.set_busy_timeout(0)?
+    let emptied = try {
+        conn.empty_log()?
+        // This also takes the mark back. The first commit to a log syncs its header, so that a crash can't leave new
+        // rows among those of an older log. This one is empty, so start it here without the sync that the next writer
+        // would wait for.
+        conn.run_script("PRAGMA synchronous = OFF; PRAGMA application_id = 0; PRAGMA synchronous = NORMAL")?
+    }
+    conn.set_busy_timeout(BUSY_TIMEOUT_MS)?
+    emptied?
 }
 
 /// Locks the file before the first read, so what the transaction reads stays true until it commits.

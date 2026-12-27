@@ -72,9 +72,15 @@ pub fn ArchiveStore.empty_logs(
 ) needs { Storage } fails { std.sys.IoError, sqlite.Error } {
     let .Some(archive) = store.archive_of(key)? else { return }
     defer archive.close()
-    let emptied = try archive.conn.empty_log_aside()
-    archive.registry.empty_log_aside()?
+    let emptied = try empty_log_aside(archive.conn)
+    empty_log_aside(archive.registry)?
     emptied?
+}
+
+/// As `empty_log`, but no other connection waits while this one syncs the disk.
+priv fn empty_log_aside(conn: sqlite.Connection) needs { sqlite.Native } fails { sqlite.Error } {
+    conn.copy_log()?
+    empty_log(conn)?
 }
 
 /// `.None` for a session that was never registered, or whose first rows no ingest has committed yet.

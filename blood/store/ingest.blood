@@ -84,7 +84,7 @@ priv fn ingest_all(
         let chunk = store.ingest_chunk(conn, registry, file, mut parser, key, transcript_path, chunk_bytes)?
         if rebuilt is .None {
             rebuilt = chunk.outcome.rebuilt
-            if rebuilt is .Some(_) { conn.empty_log()? }
+            drop_erased(conn)?
         }
         new_events += chunk.outcome.new_events
         if chunk.reached_the_end { return IngestOutcome { rebuilt, new_events, ..chunk.outcome } }
@@ -123,6 +123,7 @@ priv fn ArchiveStore.ingest_chunk(
             last_seq = checkpoint.last_seq
         } else {
             conn.run_script(ERASE_ARCHIVE)?
+            mark_erased(conn)?
             conn.run_script(CREATE_ARCHIVE)?
         }
     }

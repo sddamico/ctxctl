@@ -229,7 +229,11 @@ test "a rebuild that fails keeps the old archive and runs again" {
         ingest(s)?
         write_rows(s, prompt_row("HELLO"))?
         // A directory opens like a file and fails when it is read, after the old archive is dropped.
-        assert (try { s.store.ingest_session(s.key, s.dir.path())?; false } catch { std.sys.IoError { .. } => true, _ => ? })
+        let unreadable = try { s.store.ingest_session(s.key, s.dir.path())?; "" } catch {
+            std.sys.IoError { path, .. } => path
+            _ => ?
+        }
+        assert unreadable == s.dir.path()
         {
             let archive = archive_of(s)?
             defer archive.close()

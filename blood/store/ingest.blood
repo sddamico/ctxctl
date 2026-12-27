@@ -58,7 +58,11 @@ priv fn ingest_in_chunks(
     errdefer conn.close()
     let registry = open_registry(store)?
     errdefer registry.close()
-    let outcome = ingest_all(store, conn, registry, file, key, transcript_path, chunk_bytes)?
+    let outcome = ingest_all(store, conn, registry, file, key, transcript_path, chunk_bytes) catch {
+        // An error about an open file doesn't know its path.
+        std.sys.IoError { path: "", kind } => fail std.sys.IoError { path: "$transcript_path", kind }
+        e => fail e
+    }
     // Only another process that purged it just now leaves none.
     let .Some(session) = session_in(registry, key)? else { fail sqlite.Error.Busy }
     (SessionArchive { session, conn, registry }, outcome)

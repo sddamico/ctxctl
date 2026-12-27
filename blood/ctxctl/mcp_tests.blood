@@ -196,6 +196,23 @@ test "what models send is accepted" {
     }
 }
 
+test "an argument that is null counts as left out" {
+    provide { std.sys.Host, sqlite.Native } {
+        let t = test_app()?
+        defer close_app(move t)
+        let binding = pinned(t, ["the port is 5150"], .Claude)?
+        for (tool, needed, optional) in [
+            ("context_inspect", "", "\"detail\":null,\"limit\":null"),
+            ("context_search", "\"query\":\"port\"", ",\"mode\":null,\"provenance\":null,\"limit\":null"),
+            ("context_read", "\"event_seq\":1", ",\"cursor\":null,\"max_chars\":null"),
+        ] {
+            let left_out = told(t.ctx, binding, tool, "{$needed}", "")?
+            assert left_out.text.contains("5150")
+            assert told(t.ctx, binding, tool, "{$needed$optional}", "")?.text == left_out.text
+        }
+    }
+}
+
 test "a search that names no mode looks for the exact text" {
     provide { std.sys.Host, sqlite.Native } {
         let t = test_app()?

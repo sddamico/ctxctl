@@ -145,6 +145,24 @@ test "a Codex call goes to the rollout that its last hook named" {
     }
 }
 
+test "a transcript is found through a link, and a link to nothing is no transcript" {
+    provide { std.sys.Host, sqlite.Native } {
+        let t = test_app()?
+        defer close_app(move t)
+        let rollout = "12/16/rollout-2026-12-16T10-00-00-${THREADS[0]}.jsonl"
+        write(t.dir.join("elsewhere/$rollout")?, "")?
+        std.sys.Fs.make_dir_all(t.dir.join("codex/sessions")?)?
+        std.sys.Fs.symlink(t.dir.join("elsewhere")?, t.dir.join("codex/sessions/2026")?)?
+        assert bound(t.app.bind_call(codex_call(THREADS[0]))?)
+            == "codex:${THREADS[0]} ${t.dir.join("codex/sessions/2026/$rollout")?}"
+
+        let logs = t.dir.join("agy/brain/c1/.system_generated/logs")?
+        write("$logs/transcript.jsonl", "")?
+        std.sys.Fs.symlink("$logs/gone.jsonl", "$logs/transcript_full.jsonl")?
+        assert bound(t.app.bind_call(agy_call("c1", .Some(t.dir.join("agy/brain/c1")?)))?) == "agy:c1 $logs/transcript.jsonl"
+    }
+}
+
 test "an agy hook and call read the same transcript" {
     provide { std.sys.Host, sqlite.Native } {
         let t = test_app()?

@@ -140,6 +140,7 @@ priv fn named<T: std.FromName>(arguments: std.json.Value, name: str) -> Option<T
 
 priv fn provenances(arguments: std.json.Value) -> Option<Vec<domain.Provenance>> {
     let listed = arguments.get_view("provenance")?
+    if listed.is_null() { return .None }
     let provenances: Vec<domain.Provenance> = []
     for at in 0..listed.len() { provenances.push(domain.Provenance.from_name(listed.at_view(at)?.as_str()?)?) }
     .Some(provenances)

@@ -147,7 +147,7 @@ priv fn CtxApp.codex_rollout(
 priv fn find_rollout(dir: str, thread_id: str) -> Option<str> needs { std.sys.Fs } {
     for entry in std.sys.Fs.list(dir) ?? [] {
         let path = std.path.join(dir, entry.name)
-        if entry.kind == .Dir {
+        if is_directory(path, entry) {
             if find_rollout(path, thread_id) is .Some(rollout) { return .Some(rollout) }
         } else if is_rollout_of(path, thread_id) {
             return .Some(path)
@@ -168,7 +168,20 @@ priv fn agy_transcript(artifacts_dir: str) -> str needs { std.sys.Fs } {
 }
 
 /// Whether there is a file or directory that ctxctl can see at `path`.
-priv fn is_there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } { kind_of(path) is .Some(_) }
+
+/// Whether `entry`, which is at `path`, is a directory or a link to one.
+priv fn is_directory(path: str, entry: std.sys.DirEntry) -> bool needs { std.sys.Fs } {
+    entry.kind == .Dir || entry.kind == .Symlink && kind_of(path) == .Some(.Dir)
+}
+
+/// What is at `path`, or where a link there leads. `.None` if ctxctl can't see anything.
+priv fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    let kind = (try std.sys.Fs.stat(path)).ok()?.kind
+    if kind != .Symlink { return .Some(kind) }
+    let target = (try std.sys.Fs.resolve(path)).ok()?
+    .Some((try std.sys.Fs.stat(target)).ok()?.kind)
+}
 
 /// A transcript that a harness keeps on this machine, whether or not ctxctl has indexed it.
 pub struct LocalTranscript { pub key: domain.SessionKey, pub path: str }
@@ -196,7 +209,7 @@ priv fn transcripts_under(dir: str) -> Vec<str> needs { std.sys.Fs } {
     let found: Vec<str> = []
     for entry in std.sys.Fs.list(dir) ?? [] {
         let path = std.path.join(dir, entry.name)
-        if entry.kind == .Dir { found.append_move(transcripts_under(path)) } else if path.ends_with(".jsonl") { found.push(path) }
+        if is_directory(path, entry) { found.append_move(transcripts_under(path)) } else if path.ends_with(".jsonl") { found.push(path) }
     }
     found
 }

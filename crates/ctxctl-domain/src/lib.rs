@@ -420,17 +420,7 @@ pub enum SessionSource {
     Other,
 }
 
-impl SessionSource {
-    /// Whether the model has just lost what the session did.
-    pub fn drops_context(self, harness: Harness) -> bool {
-        match harness {
-            Harness::Claude => matches!(self, Self::Clear | Self::Compact),
-            Harness::Codex | Harness::Agy => self == Self::Compact,
-        }
-    }
-}
-
-/// What a session gets back after its harness compacts or clears it.
+/// What a session gets back after its harness compacts it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PostCompactContext {
     pub trail: ArtifactTrail,

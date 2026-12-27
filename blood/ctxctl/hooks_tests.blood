@@ -79,7 +79,8 @@ test "agy gets the meter once at the start of a turn" {
 /// What a hook prints on stderr, once it has let the harness carry on.
 priv fn complaint(home: str, hook: str, input: [u8]) -> str needs { app.Machine } fails { std.Malformed } {
     let done = ran(home, "hook $hook", input)?
-    assert done.code == 0 && done.out == "{}\n"
+    // Claude Code would put it into the prompt for the summary.
+    assert done.code == 0 && done.out == if hook == "claude pre-compact" { "" } else { "{}\n" }
     done.err
 }
 

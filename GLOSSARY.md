@@ -46,7 +46,7 @@
 
 **Meter**: the one-line `[ctx]` telemetry emitted at most once per turn through each harness's hook: `PostToolBatch` and `UserPromptSubmit` on Claude Code, `UserPromptSubmit` on Codex, and `PreInvocation` at `invocationNum == 0` on `agy` (`CTXCTL_AGY_METER=0` turns it off). It states facts and never advises compacting.
 
-**Post-Compaction Message**: what a hook tells the model after its harness compacts or clears a session: the `ArtifactTrail` and `WorkspaceSnapshot` (`PostCompactContext`), and a pointer to the archive.
+**Post-Compaction Message**: what a hook tells the model after its harness compacts a session: the `ArtifactTrail` and `WorkspaceSnapshot` (`PostCompactContext`), and a pointer to the archive.
 
 **Context Window**: the most tokens a model accepts, read from the transcript, from what the harness reports to a hook (`ReportedWindow`) or from the `ModelCatalog`, in that order. For a Claude Code model that none of them knows, it is `CLAUDE_CODE_MAX_CONTEXT_TOKENS`.
 

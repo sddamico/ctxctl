@@ -59,11 +59,3 @@ pub enum SessionSource {
     /// One that a newer harness added.
     Other,
 }
-
-/// Whether the model has just lost what the session did.
-pub fn SessionSource.drops_context(source: SessionSource, harness: Harness) -> bool {
-    match harness {
-        .Claude => source == .Clear || source == .Compact,
-        .Codex | .Agy => source == .Compact,
-    }
-}

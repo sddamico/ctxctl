@@ -128,5 +128,5 @@ pub fn ArtifactTrail.count_fitting(
     count
 }
 
-/// What a session gets back after its harness compacts or clears it.
+/// What a session gets back after its harness compacts it.
 pub struct PostCompactContext { pub trail: ArtifactTrail, pub workspace: Option<WorkspaceSnapshot> }

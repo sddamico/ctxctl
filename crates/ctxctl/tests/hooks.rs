@@ -47,7 +47,9 @@ fn ctxctl_with(env: &[(&str, &OsStr)], state_dir: &Path, args: &[&str], stdin: &
 fn complaint(state_dir: &Path, hook: [&str; 2], stdin: &[u8]) -> String {
     let out = ctxctl(state_dir, &["hook", hook[0], hook[1]], stdin);
     assert!(out.status.success(), "{hook:?}: {}", out.status);
-    assert_eq!(out.stdout, b"{}\n", "{hook:?}");
+    // Claude Code would put it into the prompt for the summary.
+    let answer = if hook == ["claude", "pre-compact"] { "" } else { "{}\n" };
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), answer, "{hook:?}");
     String::from_utf8(out.stderr).unwrap()
 }
 

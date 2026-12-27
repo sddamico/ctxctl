@@ -101,7 +101,8 @@ pub fn CtxApp.session_started(
     let failures: Vec<StepFailure> = []
     let workspace: Option<domain.WorkspaceSnapshot> = .None
     if cwd is .Some(dir) { workspace = .Some(app.capture_workspace(key, transcript_path, dir, mut failures)) }
-    if !source.drops_context(key.harness()) { return SessionStarted { lost_context: .None, failures } }
+    // `/clear` starts a session of its own, whose archive has nothing of what the user cleared.
+    if source != .Compact { return SessionStarted { lost_context: .None, failures } }
 
     // What the archive already holds is worth handing back even if the rest can't be indexed.
     app.index(key, transcript_path, mut failures)

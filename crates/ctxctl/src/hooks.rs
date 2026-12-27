@@ -138,6 +138,13 @@ impl CodexSession {
 /// Answers a hook. It returns nothing, because a hook must not fail the harness: what goes wrong is
 /// reported on stderr and the harness gets an empty answer.
 pub fn run_hook(app: Result<CtxApp, String>, target: HookHarness) {
+    // Claude Code puts what this hook prints into the prompt for the summary.
+    let is_silent = matches!(
+        target,
+        HookHarness::Claude {
+            event: ClaudeHookEvent::PreCompact
+        }
+    );
     let mut input = Vec::new();
     let read = succeeded("read the hook's input", io::stdin().lock().read_to_end(&mut input));
     let app = app.inspect_err(|err| eprintln!("ctxctl: {err}")).ok();
@@ -146,7 +153,9 @@ pub fn run_hook(app: Result<CtxApp, String>, target: HookHarness) {
         HookHarness::Codex { event } => handle_codex(&app, event, &input),
         HookHarness::Agy { event } => handle_agy(&app, event, &input),
     });
-    println!("{}", answer.unwrap_or_else(|| json!({})));
+    if !is_silent {
+        println!("{}", answer.unwrap_or_else(|| json!({})));
+    }
 }
 
 fn handle_claude(app: &CtxApp, event: ClaudeHookEvent, input: &[u8]) -> Option<Value> {

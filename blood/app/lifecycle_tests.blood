@@ -1,16 +1,17 @@
 namespace app
 
-test "only a session that lost its context gets its files back" {
+test "only a session that was compacted gets its files back" {
     provide { std.sys.Host, sqlite.Native } {
         let t = test_app()?
         defer close_app(move t)
         let claude = claude_hook("s1", .None, t.dir.join("s1.jsonl")?)
         let codex = HookIdentity.Codex { rollout: t.dir.join("rollout-2026-12-16T10-00-00-${THREADS[0]}.jsonl")? }
         for source in [domain.SessionSource.Startup, .Resume, .Clear, .Compact, .Other] {
-            let started = t.app.session_started(claude.clone().bind()?, source, .None)
-            assert started.failures.is_empty()
-            assert started.lost_context is .Some(_) == (source == .Clear || source == .Compact)
-            assert t.app.session_started(codex.clone().bind()?, source, .None).lost_context is .Some(_) == (source == .Compact)
+            for identity in [claude.clone(), codex.clone()] {
+                let started = t.app.session_started(identity.clone().bind()?, source, .None)
+                assert started.failures.is_empty()
+                assert started.lost_context is .Some(_) == (source == .Compact)
+            }
         }
     }
 }

@@ -102,7 +102,10 @@ priv struct AgySystemMessage { system_message: str }
 priv const NO_ANSWER: str = "{}"
 
 priv fn run_hook(move config: app.Config, harness: HookHarness) needs { app.Machine, std.sys.Stdio } {
-    send(hook_answer(config, harness) ?? NO_ANSWER)
+    let answer = hook_answer(config, harness) ?? NO_ANSWER
+    // Claude Code puts what this hook prints into the prompt for the summary.
+    if harness is .Claude(.PreCompact) { return }
+    send(answer)
 }
 
 priv fn send(answer: str) needs { std.sys.Stdio } {

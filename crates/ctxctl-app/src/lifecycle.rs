@@ -76,7 +76,8 @@ impl CtxApp {
             workspace = Some(snapshot);
             failures.extend(failure);
         }
-        if !source.drops_context(session.key().harness()) {
+        // `/clear` starts a session of its own, whose archive has nothing of what the user cleared.
+        if source != SessionSource::Compact {
             return SessionStarted {
                 lost_context: None,
                 failures,
@@ -143,7 +144,7 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn only_a_session_that_lost_its_context_gets_its_files_back() {
+    fn only_a_session_that_was_compacted_gets_its_files_back() {
         use SessionSource::{Clear, Compact, Other, Resume, Startup};
 
         let tmp = TempDir::new().unwrap();
@@ -156,14 +157,13 @@ mod tests {
             };
             identity.bind().unwrap()
         };
-        let harnesses: [(&dyn Fn() -> BoundSession, &[SessionSource]); 2] =
-            [(&claude, &[Compact, Clear]), (&codex, &[Compact])];
-        for (session, lost_after) in harnesses {
+        let harnesses: [&dyn Fn() -> BoundSession; 2] = [&claude, &codex];
+        for session in harnesses {
             for source in [Startup, Resume, Clear, Compact, Other] {
                 let started = app.session_started(session(), source, None);
                 assert_eq!(
                     started.lost_context.is_some(),
-                    lost_after.contains(&source),
+                    source == Compact,
                     "{:?} {source:?}",
                     session()
                 );

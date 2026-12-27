@@ -36,7 +36,7 @@ Every retrieved snippet and event slice is redacted on read and wrapped in `<arc
 
 #### Claude Code
 
-`PreToolUse` binds `tool_use_id -> (session_id, agent_id, transcript_path)` so concurrent sessions and in-process teammates sharing one `cwd` stay isolated. `PostToolBatch` and `UserPromptSubmit` emit the `[ctx]` meter at most once per turn. `PreCompact` indexes the session and captures its `WorkspaceSnapshot`, and `SessionStart` (`compact` / `clear`) injects the `ArtifactTrail`, `WorkspaceSnapshot`, and archive lookup pointer.
+`PreToolUse` binds `tool_use_id -> (session_id, agent_id, transcript_path)` so concurrent sessions and in-process teammates sharing one `cwd` stay isolated. `PostToolBatch` and `UserPromptSubmit` emit the `[ctx]` meter at most once per turn. `PreCompact` indexes the session and captures its `WorkspaceSnapshot`, and `SessionStart` (`compact`) injects the `ArtifactTrail`, `WorkspaceSnapshot`, and archive lookup pointer.
 
 #### Codex
 

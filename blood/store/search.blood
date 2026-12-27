@@ -8,38 +8,31 @@ priv struct Candidate {
     redacted_char_len: u64,
 }
 
-/// How many more matches the word index is asked for than there may be hits, because some are left out.
-priv const CANDIDATES_PER_HIT: u64 = 4
-
 /// The best matches first.
 pub fn SessionArchive.search(
     archive: SessionArchive,
     query: domain.SearchQuery,
 ) -> domain.SearchResults needs { std.sys.Fs, sqlite.Native } fails { domain.SearchError, sqlite.Error } {
     let results = domain.SearchResults {}
-    let (index, order, matching, most) = match query.mode {
-        .Fts => {
-            let most = std.num.max(query.limit, 1).saturating_mul(CANDIDATES_PER_HIT)
-            ("events_fts", "bm25(events_fts)", words_of(query.query), most)
-        }
+    let (index, order, matching) = match query.mode {
+        .Fts => ("events_fts", "bm25(events_fts)", words_of(query.query)),
         .Literal => {
             if query.query.char_count() < domain.LITERAL_MIN_CHARS { fail .LiteralQueryTooShort }
-            // Any number of events can have the query's trigrams and not the query.
-            ("events_trigram", "events_trigram.rowid DESC", trigrams_of(query.query), std.u64.MAX)
+            ("events_trigram", "events_trigram.rowid DESC", trigrams_of(query.query))
         }
     }
     if matching.is_empty() { return results }
-    // `CROSS JOIN` makes SQLite search the index first.
+    // `CROSS JOIN` makes SQLite search the index first. There is no `LIMIT`, because any number of matches can
+    // be left out below.
     let candidates = archive.conn.prepare(
         """
         SELECT seq, source_offset, source_len, provenance, tool_name, redacted_char_len
         FROM $index CROSS JOIN events ON seq = $index.rowid
-        WHERE $index MATCH ?1 ORDER BY $order LIMIT ?2
+        WHERE $index MATCH ?1 ORDER BY $order
         """
     )?
     defer candidates.finalize()
     candidates.bind_text(1, matching)?
-    candidates.bind_u64(2, sql_limit(most))?
 
     while results.hits.len() < query.limit && candidates.step()? {
         let candidate = Candidate.read(candidates)?

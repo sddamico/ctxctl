@@ -69,30 +69,21 @@ impl SessionArchive {
             return Err(SearchError::LiteralQueryTooShort { min_chars }.into());
         }
         let mut results = SearchResults::default();
-        let (index, order, matching, most) = match query.mode {
-            SearchMode::Fts => {
-                let most = query.limit.max(1).saturating_mul(4);
-                ("events_fts", "bm25(events_fts)", sanitize_fts_query(&query.query), most)
-            }
-            // Any number of events can have the query's trigrams and not the query.
-            SearchMode::Literal => (
-                "events_trigram",
-                "events_trigram.rowid DESC",
-                trigrams_of(&query.query),
-                usize::MAX,
-            ),
+        let (index, order, matching) = match query.mode {
+            SearchMode::Fts => ("events_fts", "bm25(events_fts)", sanitize_fts_query(&query.query)),
+            SearchMode::Literal => ("events_trigram", "events_trigram.rowid DESC", trigrams_of(&query.query)),
         };
         let Some(matching) = matching else {
             return Ok(results);
         };
         // `CROSS JOIN` makes SQLite search the index first. The index has no view that ends at the
-        // cutoff, but `events` is one.
+        // cutoff, but `events` is one. There is no `LIMIT`, because any number of matches can be left out below.
         let mut stmt = self.conn.prepare(&format!(
             "SELECT seq, source_offset, source_len, provenance, tool_name, redacted_char_len
              FROM {index} CROSS JOIN events ON seq = {index}.rowid
-             WHERE {index} MATCH ?1 ORDER BY {order} LIMIT ?2"
+             WHERE {index} MATCH ?1 ORDER BY {order}"
         ))?;
-        let candidates = stmt.query_map(params![matching, sql_limit(most)], |r| {
+        let candidates = stmt.query_map([matching], |r| {
             Ok((
                 r.get::<_, u64>(0)?,
                 r.get::<_, u64>(1)?,
@@ -585,6 +576,23 @@ mod tests {
         }
         for text in ["production", "staging production", "?!"] {
             assert_eq!(search(&store, &key, &query(text, SearchMode::Fts)), [], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_search_gets_past_better_matches_that_others_wrote() {
+        let tmp = TempDir::new().unwrap();
+        let prompt = prompt_row("ask someone before you deploy this to production on a friday");
+        let reply = json!({"type": "assistant", "message": {"role": "assistant", "content": "deploy"}});
+        let transcript = format!("{prompt}{}", format!("{reply}\n").repeat(60));
+        let (store, key) = ingested(&tmp, "session", &transcript);
+        for mode in [SearchMode::Literal, SearchMode::Fts] {
+            let from_human = SearchQuery {
+                provenance: Some(vec![Provenance::Human]),
+                limit: 1,
+                ..query("deploy", mode)
+            };
+            assert_eq!(search(&store, &key, &from_human).len(), 1, "{mode:?}");
         }
     }
 

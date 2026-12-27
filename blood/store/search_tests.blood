@@ -30,6 +30,19 @@ test "a literal search gets past events that only have its trigrams" {
     }
 }
 
+test "a search gets past better matches that others wrote" {
+    provide { std.sys.Host, sqlite.Native } {
+        let prompt = prompt_row("ask someone before you deploy this to production on a friday")
+        let s = test_session("$prompt${reply_row("deploy").repeat(60)}")?
+        defer close_session(move s)
+        ingest(s)?
+        for mode in domain.SearchMode.values() {
+            let from_human = domain.SearchQuery { query: "deploy", mode, provenance: .Some([.Human]), limit: 1 }
+            assert found(search_in(s, from_human)?) == "1"
+        }
+    }
+}
+
 test "a literal text may hold a quote or a NUL" {
     provide { std.sys.Host, sqlite.Native } {
         let s = test_session("${prompt_row("say \"hi\" twice")}${prompt_row("PATH=/bin\0HOME=/root")}")?

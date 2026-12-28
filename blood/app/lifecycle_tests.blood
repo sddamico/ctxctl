@@ -37,6 +37,27 @@ test "a session gets its files back when nothing new can be recorded" {
     }
 }
 
+test "an index that another process is still making doesn't pass for the whole session" {
+    provide { std.sys.Host, sqlite.Native } {
+        let t = test_app()?
+        defer close_app(move t)
+        let path = t.dir.join("s1.jsonl")?
+        write(path, sample("claude_sample")?)?
+        assert t.app.before_compaction(claude_session(t.app, "s1", path)?, .None).is_empty()
+
+        let sessions = t.dir.join("state/sessions")?
+        let archives = [file.name.clone() for file in std.sys.Fs.list(sessions)? if file.name.ends_with(".db")]
+        assert archives.len() == 1
+        let other = sqlite.Connection.open("$sessions/${archives[0]}")?
+        defer other.close()
+        other.run_script("BEGIN IMMEDIATE")?
+        let failures: Vec<StepFailure> = []
+        let key = domain.SessionKey.Claude { session_id: "s1", agent_id: .None }
+        assert !index_until(t.app, std.sys.Clock.now(), key, store.Transcript { path }, mut failures)
+        assert [failure.why.clone() for failure in failures] == [ArchiveError.Busy]
+    }
+}
+
 test "sessions that share a checkout keep trails of their own" {
     provide { std.sys.Host, sqlite.Native } {
         let t = test_app()?

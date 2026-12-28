@@ -94,8 +94,9 @@ pub fn CtxApp.before_compaction(
     let deadline = std.sys.Clock.now() + BEFORE_COMPACTION_TIME
     let BoundSession { key, transcript, .. } = move session
     let failures: Vec<StepFailure> = []
-    let _ = app.index(key, transcript, deadline, mut failures)
+    // First, because git has no deadline.
     if cwd is .Some(dir) { let _ = app.capture_workspace(key, transcript.path, dir, mut failures) }
+    let _ = index_until(app, deadline, key, transcript, mut failures)
     failures
 }
 
@@ -115,7 +116,7 @@ pub fn CtxApp.session_started(
 
     // What the archive already holds is worth handing back even if the rest can't be indexed. But the first part of a
     // long session would pass for all of it.
-    if !app.index(key, transcript, deadline, mut failures) { return SessionStarted { lost_context: .None, failures } }
+    if !index_until(app, deadline, key, transcript, mut failures) { return SessionStarted { lost_context: .None, failures } }
     if workspace is .None {
         workspace = app.archives.latest_workspace_snapshot(key) catch {
             e => { failures.push(StepFailure { step: .CaptureWorkspace, why: sqlite_error(e) }); .None }
@@ -127,17 +128,19 @@ pub fn CtxApp.session_started(
     SessionStarted { lost_context: .Some(domain.PostCompactContext { trail, workspace }), failures }
 }
 
-/// Whether it ended before `deadline`. A session with no transcript yet has nothing to index.
-priv fn CtxApp.index(
+/// Indexes until `deadline`, and says whether that was all that can be indexed now. It wasn't if time ran out, or if
+/// another process was at it. A session with no transcript yet has nothing to index.
+priv fn index_until(
     app: CtxApp,
+    deadline: u64,
     key: domain.SessionKey,
     transcript: store.Transcript,
-    deadline: u64,
     mut failures: Vec<StepFailure>,
 ) -> bool needs { store.Storage } {
     let outcome = app.archives.ingest_session(key, transcript, .Some(deadline)) catch {
         domain.TranscriptNotFound { .. } => return true
         std.sys.IoError { path, kind } => { failures.push(StepFailure { step: .Index, why: .File { path, kind } }); return true }
+        sqlite.Error.Busy => { failures.push(StepFailure { step: .Index, why: .Busy }); return false }
         e => { failures.push(StepFailure { step: .Index, why: sqlite_error(e) }); return true }
     }
     !outcome.ran_out_of_time

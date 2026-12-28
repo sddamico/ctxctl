@@ -80,9 +80,22 @@ priv const HASHED_BYTES: u64 = 512
 priv fn hash_before(files: TranscriptFiles, offset: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     if offset == 0 { return "0" }
     let hashed = std.bytes.Bytes.new()
-    let _ = read_transcript(files, 0, std.num.min(offset, HASHED_BYTES), mut hashed)?
-    if offset > HASHED_BYTES {
-        let _ = read_transcript(files, offset - HASHED_BYTES, HASHED_BYTES, mut hashed)?
-    }
+    read_range(files, 0, std.num.min(offset, HASHED_BYTES), mut hashed)?
+    if offset > HASHED_BYTES { read_range(files, offset - HASHED_BYTES, offset, mut hashed)? }
     as_hex(std.hash.fnv1a(hashed))
+}
+
+/// Appends what the transcript has from `start` to `end`, through as many files as that takes.
+priv fn read_range(
+    files: TranscriptFiles,
+    start: u64,
+    end: u64,
+    mut into: std.bytes.Bytes,
+) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at = start
+    while at < end {
+        let read = read_transcript(files, at, end - at, mut into)?
+        if read == 0 { return }
+        at += read
+    }
 }

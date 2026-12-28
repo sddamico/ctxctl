@@ -79,6 +79,25 @@ test "a transcript in several files is read as one" {
     }
 }
 
+test "a transcript in several files is read again when one of them is replaced or gone" {
+    provide { std.sys.Host, sqlite.Native } {
+        let s = test_session("")?
+        defer close_session(move s)
+        let transcript = Transcript { path: s.dir.join("c")?, earlier: [s.dir.join("a")?, s.dir.join("b")?] }
+        for (name, said) in [("a", "one"), ("b", "two"), ("c", "three")] { std.sys.write_text(s.dir.join(name)?, prompt_row(said))? }
+        assert s.store.ingest_session(s.key, transcript, .None)?.new_events == 3
+
+        // The last file is shorter than what a checkpoint hashes.
+        std.sys.write_text(s.dir.join("c")?, prompt_row("seven"))?
+        let replaced = s.store.ingest_session(s.key, transcript, .None)?
+        assert replaced.rebuilt == .Some(.TranscriptRewritten) && replaced.new_events == 3
+
+        std.sys.Fs.remove(s.dir.join("a")?)?
+        let without_first = s.store.ingest_session(s.key, transcript, .None)?
+        assert without_first.rebuilt == .Some(.TranscriptReplaced) && without_first.new_events == 2
+    }
+}
+
 test "an ingest that runs out of time leaves the rest to the next one" {
     provide { std.sys.Host, sqlite.Native } {
         let s = test_session(std.text.join([prompt_row("row $row") for row in 0..20], ""))?

@@ -43,10 +43,7 @@ priv fn mark_erased(conn: sqlite.Connection) needs { sqlite.Native } fails { sql
 
 /// Empties the log if it still holds text that a commit erased, unless another connection is in the way.
 priv fn drop_erased(conn: sqlite.Connection) needs { sqlite.Native } fails { sqlite.Error } {
-    let mark = conn.prepare("PRAGMA application_id")?
-    let is_marked = try { mark.step()? && mark.u64(0)? != 0 }
-    mark.finalize()
-    if !is_marked? { return }
+    if pragma(conn, "application_id")? == 0 { return }
     if (try empty_log(conn)) is .Err(e) && !(e is .Busy) { fail e }
 }
 
@@ -54,14 +51,33 @@ priv fn drop_erased(conn: sqlite.Connection) needs { sqlite.Native } fails { sql
 priv fn empty_log(conn: sqlite.Connection) needs { sqlite.Native } fails { sqlite.Error } {
     conn.set_busy_timeout(0)?
     let emptied = try {
+        let before = pragma(conn, "data_version")?
         conn.empty_log()?
-        // This also takes the mark back. The first commit to a log syncs its header, so that a crash can't leave new
-        // rows among those of an older log. This one is empty, so start it here without the sync that the next writer
-        // would wait for.
-        conn.run_script("PRAGMA synchronous = OFF; PRAGMA application_id = 0; PRAGMA synchronous = NORMAL")?
+        start_log(conn, before)?
     }
     conn.set_busy_timeout(BUSY_TIMEOUT_MS)?
     emptied?
+}
+
+/// Takes the mark back in the first commit to an empty log. That one syncs the log's header, so that a crash can't
+/// leave new rows among those of an older log. This log has no older rows, so do it here without the sync that the
+/// next writer would wait for.
+priv fn start_log(conn: sqlite.Connection, before: u64) needs { sqlite.Native } fails { sqlite.Error } {
+    conn.run_script("PRAGMA synchronous = OFF")?
+    let started = try {
+        begin_write(conn)?
+        // It changes when another connection commits, which may have erased more and left its own mark.
+        if pragma(conn, "data_version")? == before { conn.run_script("PRAGMA application_id = 0")? }
+        commit(conn)?
+    }
+    conn.run_script("PRAGMA synchronous = NORMAL")?
+    started?
+}
+
+priv fn pragma(conn: sqlite.Connection, name: str) -> u64 needs { sqlite.Native } fails { sqlite.Error } {
+    let query = conn.prepare("PRAGMA $name")?
+    defer query.finalize()
+    if query.step()? { query.u64(0)? } else { 0 }
 }
 
 /// Locks the file before the first read, so what the transaction reads stays true until it commits.

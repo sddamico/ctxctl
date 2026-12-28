@@ -88,3 +88,27 @@ test "text that a commit erased leaves the files as soon as no connection is in 
         assert std.sys.Fs.stat("$path-wal")?.len == len
     }
 }
+
+test "a connection that emptied the log takes back no mark that another one has set since" {
+    provide { std.sys.Host, sqlite.Native } {
+        let dir = std.r#test.TempDir.with_prefix("ctxctl-store")?
+        defer dir.close_quiet()
+        let path = dir.join("a.db")?
+        let conn = open_connection(path)?
+        defer conn.close()
+        let other = open_connection(path)?
+        defer other.close()
+        conn.set_busy_timeout(0)?
+
+        let before = pragma(conn, "data_version")?
+        begin_write(other)?
+        mark_erased(other)?
+        assert (try start_log(conn, before)) == .Err(.Busy)
+        assert pragma(conn, "synchronous")? == 1
+        commit(other)?
+        start_log(conn, before)?
+        assert pragma(conn, "application_id")? == 1
+        drop_erased(conn)?
+        assert pragma(conn, "application_id")? == 0
+    }
+}

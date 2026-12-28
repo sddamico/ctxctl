@@ -196,7 +196,7 @@ fn reported_facts(db: &Connection) -> Result<Map<String, Value>, String> {
 /// Reads whatever columns the build has, since the two can differ.
 fn rows(db: &Connection, sql: &str) -> Result<Vec<Map<String, Value>>, String> {
     let mut statement = db.prepare(sql).map_err(|e| e.to_string())?;
-    let columns: Vec<String> = statement.column_names().into_iter().map(String::from).collect();
+    let columns: Vec<String> = statement.column_names().map(String::from).collect();
     let read = |row: &Row<'_>| {
         columns
             .iter()

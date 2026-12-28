@@ -307,7 +307,7 @@ fn schema(archive: &Connection) -> Vec<String> {
 /// The rows, with whatever columns they have.
 fn select(archive: &Connection, sql: &str) -> Vec<Map<String, Value>> {
     let mut statement = archive.prepare(sql).unwrap();
-    let columns: Vec<String> = statement.column_names().into_iter().map(String::from).collect();
+    let columns: Vec<String> = statement.column_names().map(String::from).collect();
     let rows = statement.query_map([], |row| {
         let value = |(at, column): (usize, &String)| Ok((column.clone(), to_json(row.get_ref(at)?)));
         columns.iter().enumerate().map(value).collect()

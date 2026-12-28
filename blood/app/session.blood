@@ -78,7 +78,7 @@ pub fn CtxApp.bind_hook(
         .Codex { rollout } => {
             let .Some(thread_id) = transcript.codex_thread_id(rollout) else { fail UnnamedRollout { rollout } }
             // Only one from after a rewind has others before it.
-            let earlier: Vec<str> = if transcript.follows_rewind(rollout) { app.rollouts_of(thread_id, .Some(rollout.clone())) } else { [] }
+            let earlier: Vec<str> = if transcript.codex_rewind_id(rollout) is .Some(_) { app.rollouts_of(thread_id, .Some(rollout.clone())) } else { [] }
             BoundSession { key: .Codex { thread_id }, transcript: store.Transcript { path: rollout, earlier }, reported_window: .None }
         }
         .Agy { conversation_id, artifacts_dir } => {
@@ -146,18 +146,18 @@ priv fn CtxApp.codex_transcript(
         .map { move session => store.Transcript { path: session.transcript_path } }
 }
 
-/// The thread's rollouts, the oldest first. Each has its own name, which starts with the time.
+/// The thread's rollouts, the oldest first.
 priv fn CtxApp.rollouts_of(app: CtxApp, thread_id: str, before: Option<str>) -> Vec<str> needs { std.sys.Fs } {
-    let by_name = std.BTreeMap.new<str, str>()
+    let by_age = std.BTreeMap.new<Option<str>, str>()
     for path in transcripts_under(std.path.join(app.config.codex_home, "sessions"), MAX_DIRS_DEEP) {
-        let .Some(name) = std.path.file_name_view(path) else { continue }
         if !is_rollout_of(path, thread_id) { continue }
-        if before is .Some(later) && std.path.file_name_view(later) <= .Some(name) { continue }
+        let rewind = transcript.codex_rewind_id(path)
+        if before is .Some(later) && transcript.codex_rewind_id(later) <= rewind { continue }
         // A link can lead to the same one by a longer way.
-        if by_name.get_view(name) is .Some(known) && known.len() <= path.len() { continue }
-        by_name.insert("${name}", path.clone())
+        if by_age.get_view(rewind) is .Some(known) && known.len() <= path.len() { continue }
+        by_age.insert(rewind, path.clone())
     }
-    by_name.entries_cloned().map { entry => entry.1.clone() }
+    by_age.entries_cloned().map { entry => entry.1.clone() }
 }
 
 priv fn is_rollout_of(path: str, thread_id: str) -> bool {

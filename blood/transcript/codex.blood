@@ -51,8 +51,12 @@ pub fn codex_thread_id(rollout: str) -> Option<str> {
     if is_uuid { .Some(uuid) } else { .None }
 }
 
-/// Whether Codex began this rollout when the user rewound the session.
-pub fn follows_rewind(rollout: str) -> bool { (std.path.file_name_view(rollout) ?? "").contains("_") }
+/// The ID that Codex gave a rollout after a rewind. It sorts them by age, because it starts with the time in UTC, and
+/// the time in the name is local. A thread's first rollout has none.
+pub fn codex_rewind_id(rollout: str) -> Option<str> {
+    let name = (try std.path.file_name_in(.Posix, rollout)).ok()?
+    .Some((try std.text.split_once(name.replace(".jsonl", ""), "_")).ok()?.after)
+}
 
 priv fn parse_codex_row(row: std.json.DocNode) -> ParseOutcome {
     let payload = object_at(row, "payload")

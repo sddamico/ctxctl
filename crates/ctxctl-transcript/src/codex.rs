@@ -54,6 +54,12 @@ pub fn codex_thread_id(rollout: &Path) -> Option<String> {
     (uuid.len() == 36 && uuid.chars().all(|c| c.is_ascii_hexdigit() || c == '-')).then_some(uuid)
 }
 
+/// The ID that Codex gave a rollout after a rewind. It sorts them by age, because it starts with the time in UTC, and
+/// the time in the name is local. A thread's first rollout has none.
+pub fn codex_rewind_id(rollout: &Path) -> Option<&str> {
+    Some(rollout.file_stem()?.to_str()?.split_once('_')?.1)
+}
+
 /// The directory in a rollout's first row, which describes its session. It isn't redacted.
 pub fn codex_session_cwd(first_row: &str) -> Option<String> {
     let row: Value = serde_json::from_str(first_row).ok()?;

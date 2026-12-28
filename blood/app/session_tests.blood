@@ -140,8 +140,9 @@ test "a Codex session that was rewound has all of its rollouts" {
         let _ = t.app.turn_started(t.app.bind_hook(.Codex { rollout: started.clone() })?)?
         assert bound(t.app.bind_call(codex_call(THREADS[0]))?) == "codex:${THREADS[0]} $started"
         let all_of_them = " $started"
-        for name in ["16/rollout-2026-12-16T23-59-00", "17/rollout-2026-12-17T00-10-00"] {
-            let rewound = t.dir.join("codex/sessions/2026/12/$name-${THREADS[0]}_${THREADS[1]}.jsonl")?
+        // The last one in a time zone further west.
+        for (name, id) in [("17/rollout-2026-12-17T00-10-00", THREADS[1]), ("16/rollout-2026-12-16T21-20-00", THREADS[2])] {
+            let rewound = t.dir.join("codex/sessions/2026/12/$name-${THREADS[0]}_$id.jsonl")?
             write(rewound, "")?
             all_of_them = "$all_of_them $rewound"
             assert bound(t.app.bind_call(codex_call(THREADS[0]))?) == "codex:${THREADS[0]}$all_of_them"

@@ -281,16 +281,23 @@ priv fn parse_tokens(setting: str) -> Option<u64> {
     } else {
         (value, 1.0)
     }
-    // No harness takes an exponent, a sign or part of a token.
-    let is_plain = number.skip_bytes(0, { b => std.text.is_ascii_digit(b) || b == '.' }) == number.len()
-    if !is_plain || unit == 1.0 && number.contains(".") { return .None }
     let tokens = (try std.num.parse_f64(number)).ok()? * unit
     if tokens >= 1.0 && tokens < std.f64.INFINITY { .Some(tokens.to_u64()) } else { .None }
 }
 
+/// Reads what `agy` takes: digits with no sign or exponent, and with a fraction only before a unit. Claude Code
+/// takes those too.
 priv fn parse_compact_at(setting: str) -> Option<CompactAt> {
     let value = setting.trim()
+    let has_unit = ["k", "K", "m", "M", "%"].any { unit => value.ends_with(unit) }
+    let number = if has_unit { value[..value.len() - 1].clone() } else { value.clone() }
+    let parts = number.split(".")
+    if parts.len() > (if has_unit { 2 } else { 1 }) || !parts.all({ part => is_digits(part) }) { return .None }
     if !value.ends_with("%") { return .Some(.Tokens { tokens: parse_tokens(value)? }) }
     let percent = (try std.num.parse_f64(value[..value.len() - 1])).ok()?
     if percent > 0.0 && percent <= 100.0 { .Some(.PercentOfWindow { percent }) } else { .None }
+}
+
+priv fn is_digits(text: str) -> bool {
+    !text.is_empty() && text.skip_bytes(0, { b => std.text.is_ascii_digit(b) }) == text.len()
 }

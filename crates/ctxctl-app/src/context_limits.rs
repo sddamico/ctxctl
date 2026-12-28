@@ -287,17 +287,21 @@ fn parse_tokens(value: &str) -> Option<u64> {
     } else {
         (value, 1.0)
     };
-    // No harness takes an exponent, a sign or part of a token.
-    let is_plain = number.bytes().all(|b| b.is_ascii_digit() || b == b'.');
-    if !is_plain || (value == number && number.contains('.')) {
-        return None;
-    }
     let tokens = number.parse::<f64>().ok()? * unit;
     (tokens.is_finite() && tokens >= 1.0).then(|| whole_tokens(tokens))
 }
 
+/// Reads what `agy` takes: digits with no sign or exponent, and with a fraction only before a unit. Claude Code
+/// takes those too.
 fn parse_compact_at(value: &str) -> Option<CompactAt> {
-    match value.trim().strip_suffix('%') {
+    let value = value.trim();
+    let number = value.strip_suffix(['k', 'K', 'm', 'M', '%']).unwrap_or(value);
+    let parts: Vec<&str> = number.split('.').collect();
+    let is_digits = |part: &&str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    if parts.len() > if number == value { 1 } else { 2 } || !parts.iter().all(is_digits) {
+        return None;
+    }
+    match value.strip_suffix('%') {
         Some(percent) => percent
             .parse()
             .ok()
@@ -325,16 +329,20 @@ mod tests {
             ("", None),
             ("inf", None),
             ("many", None),
-            ("1e5", None),
-            ("+100000", None),
-            ("100000.5", None),
         ];
         for (value, tokens) in cases {
             assert_eq!(parse_tokens(value), tokens, "{value:?}");
+            assert_eq!(parse_compact_at(value), tokens.map(CompactAt::Tokens), "{value:?}");
+        }
+        for only_claude in ["2e5", "+200000", "200000.5", "200000.", ".2m", "200.k"] {
+            assert_eq!(parse_tokens(only_claude), Some(200_000), "{only_claude:?}");
+            assert_eq!(parse_compact_at(only_claude), None, "{only_claude:?}");
+        }
+        for ignored in ["120%", "0%", "+10%", "1e1%", "10.%", ".5%"] {
+            assert_eq!(parse_compact_at(ignored), None, "{ignored:?}");
         }
         assert_eq!(parse_compact_at("80%"), Some(CompactAt::PercentOfWindow(80.0)));
-        assert_eq!(parse_compact_at("800K"), Some(CompactAt::Tokens(800_000)));
-        assert_eq!(parse_compact_at("120%"), None);
+        assert_eq!(parse_compact_at("12.5%"), Some(CompactAt::PercentOfWindow(12.5)));
     }
 
     const OPUS: Option<&str> = Some("claude-opus-5-6");

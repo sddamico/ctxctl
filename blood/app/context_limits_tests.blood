@@ -12,15 +12,19 @@ test "token counts read as the harnesses read them" {
         ("", .None),
         ("inf", .None),
         ("many", .None),
-        ("1e5", .None),
-        ("+100000", .None),
-        ("100000.5", .None),
     ] {
         assert parse_tokens(value) == tokens
+        assert parse_compact_at(value) == tokens.map({ move tokens => CompactAt.Tokens { tokens } })
+    }
+    for only_claude in ["2e5", "+200000", "200000.5", "200000.", ".2m", "200.k"] {
+        assert parse_tokens(only_claude) == .Some(200_000)
+        assert parse_compact_at(only_claude) == .None
+    }
+    for ignored in ["120%", "0%", "+10%", "1e1%", "10.%", ".5%"] {
+        assert parse_compact_at(ignored) == .None
     }
     assert parse_compact_at("80%") == .Some(.PercentOfWindow { percent: 80.0 })
-    assert parse_compact_at("800K") == .Some(.Tokens { tokens: 800_000 })
-    assert parse_compact_at("0%") == .None && parse_compact_at("120%") == .None
+    assert parse_compact_at("12.5%") == .Some(.PercentOfWindow { percent: 12.5 })
 }
 
 /// Claude Code's settings files, highest precedence first, holding `contents`.

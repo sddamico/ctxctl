@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use ctxctl_domain::{Harness, ReadCutoff, RedactedName, ReportedWindow, SessionBindingError, SessionKey};
 use ctxctl_store::codex_cwd;
-use ctxctl_transcript::codex_thread_id;
+use ctxctl_transcript::{codex_rewind_id, codex_thread_id};
 
 use crate::{AppConfig, AppError, CtxApp};
 
@@ -205,12 +205,12 @@ impl CtxApp {
     fn codex_rollout(&self, key: &SessionKey) -> Result<Option<PathBuf>, AppError> {
         let is_its_own = |path: &PathBuf| codex_key(path).as_ref() == Some(key);
         let known = self.store.get_session(key)?.map(|session| session.transcript_path);
-        // Their names start with the time, and Codex goes on in a new one after a rewind. Of two paths to the same
-        // one, the last counts, which is the one that the hooks name.
+        // Codex goes on in a new one after a rewind. Of two paths to the same one, the last counts, which is the one
+        // that the hooks name.
         Ok(files_under(&transcripts_dir(&self.config, Harness::Codex))
             .chain(known.filter(|path| path.exists()))
             .filter(is_its_own)
-            .max_by(|a, b| a.file_name().cmp(&b.file_name())))
+            .max_by(|a, b| codex_rewind_id(a).cmp(&codex_rewind_id(b))))
     }
 }
 
@@ -528,11 +528,12 @@ mod tests {
     fn a_codex_call_goes_to_the_rollout_that_codex_went_on_in_after_a_rewind() {
         let tmp = TempDir::new().unwrap();
         let app = make_app(&tmp, 1_700_000_000);
-        let [thread, rewound, ..] = THREADS;
+        let [thread, rewound, rewound_again, ..] = THREADS;
         for name in [
             format!("16/rollout-2026-12-16T23-00-00-{thread}.jsonl"),
-            format!("16/rollout-2026-12-16T23-59-00-{thread}_{rewound}.jsonl"),
             format!("17/rollout-2026-12-17T00-10-00-{thread}_{rewound}.jsonl"),
+            // In a time zone further west.
+            format!("16/rollout-2026-12-16T21-20-00-{thread}_{rewound_again}.jsonl"),
         ] {
             let rollout = tmp.path().join("codex/sessions/2026/12").join(name);
             fs::create_dir_all(rollout.parent().unwrap()).unwrap();

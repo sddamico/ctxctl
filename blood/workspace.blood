@@ -1,5 +1,5 @@
 Workspace {
-    toolchain: "0.0.23"
+    toolchain: "0.0.26"
     members: ["planted", "domain", "transcript", "golden", "sqlite", "store", "render", "app", "ctxctl", "compare", "harness"]
     // What the HTTP server in the harness tests brings along.
     grants: [

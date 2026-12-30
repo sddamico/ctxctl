@@ -57,7 +57,7 @@ Review has to catch the rest: a rule in a handler, a handler that binds its sess
 
 ## The rewrite in Blood
 
-`blood/` is ctxctl's rewrite in [Blood](https://github.com/anomalyco/blood), tracked in `ctxctl-0vh`. We still release the Rust build. Until Blood replaces it, the Rust gets fixes only.
+`blood/` is ctxctl's rewrite in [Blood](https://github.com/anomalyco/blood), tracked in `ctxctl-0vh`. Releases are its build. The Rust code goes soon, and gets fixes only.
 
 - **Both builds share archives**: they use one `registry.db` and the same versions, so Blood must make the archive that Rust makes. Its tests read the same `tests/golden/` and `tests/fixtures/`, and either build records the same bytes in `tests/golden/`. A fix that raises a version goes into both builds in one commit
 - **One package per crate**, under the crate's name without `ctxctl-`. Beside them are `sqlite`, the binding to SQLite, `planted`, which writes secrets into texts for the property tests, `golden`, which checks and records `tests/golden/`, `compare`, which does what `xtask compare` does and may read the SQLite files of two builds for the same reason, and `harness`, whose tests run a built `ctxctl` and have the tag `binary`. `caps` in `package.blood` says what a package may do, and `domain` and `transcript` may do nothing
@@ -66,7 +66,7 @@ Review has to catch the rest: a rule in a handler, a handler that binds its sess
 - **A trap can't be caught**: an index out of bounds or an overflow ends the process with exit code 101. That doesn't block a harness, as only exit code 2 does, but the hook then says nothing. The compiler doesn't point out code that can trap, so give a new parser or rule a property test. A plain run tries the same 8 seeds each time, and CI tries 20 others in every run
 - **Open each database once per use case**: opening one takes longer than most reads. `up_to_date_archive` gives a `SessionArchive`, which holds the session's archive and the registry, so put a method on it instead of opening either again
 - **Hooks don't sync the disk**: it took most of their time. So a connection leaves the `-wal` file, and a hook that finds one over 1 MB starts `ctxctl empty-logs`, which the harness doesn't wait for. A connection empties one over 4 MB itself. A commit that erases text has to call `mark_erased`, as a purge and a rebuild do, so that the next connection empties the log if this one can't. A power cut can lose the latest commits, which the next ingest reads again
-- **The files under `plugin/` have no generator in Blood**: `ctxctl/plugin_tests.blood` checks that they name this version and only commands that the build has. Until Blood replaces Rust, `xtask` still writes them
+- **The files under `plugin/` have no generator in Blood**: `ctxctl/plugin_tests.blood` checks that they name this version and only commands that the build has. `xtask` still writes them
 - **CI builds what a release publishes**: each target is built and tested on a machine of its own kind, because Blood can't build for macOS on Linux. `scripts/release-blood` attaches those binaries. The Linux ones are static, and all are built for older CPUs with `BLOOD_CPU=generic`
 - **A hook stops before its harness stops it**: it indexes for `TURN_TIME`, or a longer limit beside it, then commits and says nothing. The next one goes on
 - **Pin the compiler**: Blood has breaking changes in most releases. `workspace.blood` and `blood/mise.toml` name the version, and an upgrade is a commit of its own
@@ -238,9 +238,9 @@ cargo run -p xtask -- layers           # writes each crate's clippy.toml
 ## Releasing
 
 1. Compare the last release with this checkout: `cargo run --release -p xtask -- compare <old ctxctl>`. It indexes every local transcript and every input in `tests/golden/` with both, prints each kind of difference with the private text masked, and fails when an archive would change but no version was raised. Every difference needs a reason
-2. Bump `version` in the workspace `Cargo.toml` and the pin in `README.md`, then run `cargo run -p xtask -- plugins`. `plugins --check` fails while the two differ
+2. Bump `version` in `Cargo.toml`, `VERSION` in `blood/ctxctl/main.blood` and the pin in `README.md`, then run `cargo run -p xtask -- plugins`. `plugins --check` fails while the two differ
 3. Commit as `Release vX.Y.Z`, tag it, and push both
-4. Once the `CI` and `Harness tests` workflows pass on that commit, run `scripts/release-binaries`
+4. Once all workflows pass on that commit, run `scripts/release-blood`
 
 ## Issue tracking
 

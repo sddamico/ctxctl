@@ -75,14 +75,14 @@ No harness tells its hooks, MCP servers or transcripts which limit is in force, 
 
 ### 1. Install the binary
 
-With [mise](https://mise.jdx.dev/) (prebuilt release binaries for macOS and Linux, arm64 and x86_64):
+With [mise](https://mise.jdx.dev/) (prebuilt release binaries for Linux, arm64 and x86_64, and for Macs with Apple silicon):
 
 ```toml
 # ~/.config/mise/config.toml
-"github:sddamico/ctxctl" = "0.1.17"
+"github:sddamico/ctxctl" = "0.1.18"
 ```
 
-Or from source with Cargo:
+Or from source with Cargo, which is the only way on an Intel Mac. This builds the older Rust version of `ctxctl`:
 
 ```bash
 cargo install --git https://github.com/sddamico/ctxctl ctxctl

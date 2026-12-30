@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Attaches the binaries that the Blood workflow built and tested for the tagged
 # commit to the GitHub release of the tag HEAD carries, creating the release if
-# it doesn't exist yet. Run it after pushing the tag and waiting for the
+# it doesn't exist yet. Run it after pushing the tag and waiting for every
 # workflow to pass. Needs an authenticated gh.
-# It replaces release-binaries when Blood replaces the Rust build.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

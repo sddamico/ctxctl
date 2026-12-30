@@ -1,4 +1,4 @@
-# Apart from CI, because a release of the Rust build doesn't wait for this.
+# Apart from CI, which covers the Rust code.
 name: Blood
 on:
   push:

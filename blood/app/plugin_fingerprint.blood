@@ -1,0 +1,45 @@
+/// What Codex remembers a plugin by when the user trusts its hooks. It stops running them once any
+/// file of the plugin changes, so each update of ctxctl ends the trust.
+namespace app
+
+/// The `trusted_content_hash` that Codex would store for the plugin installed in `root`, as its
+/// `plugin_fingerprint.rs` makes it. It has no command that prints it.
+pub fn plugin_fingerprint(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let hash = std.crypto.Sha256.new()
+    hash.update("codex-plugin-bundle-v1")
+    add_dir(root, "", mut hash)?
+    let hex = std.bytes.of_str("sha256:")
+    for byte in hash.finish() { hex.push_hex(byte.to_u64(), 2, .Lower) }
+    hex.to_str() ?? ""
+}
+
+/// Adds a directory and then everything in it, by name.
+priv fn add_dir(root: str, relative: str, mut hash: std.crypto.Sha256) needs { std.sys.Fs } fails { std.sys.IoError } {
+    add_sized(relative, mut hash)
+    hash.update("directory")
+    for entry in std.sys.Fs.list("$root/$relative")? {
+        if is_generated(entry.name) { continue }
+        let path = std.path.join(relative, entry.name)
+        match entry.kind {
+            .Dir => add_dir(root, path, mut hash)?
+            .File => {
+                add_sized(path, mut hash)
+                hash.update("file")
+                add_sized(std.sys.Fs.read("$root/$path")?, mut hash)
+            }
+            // Codex refuses these, and runs no hook of the plugin.
+            .Symlink | .Other => fail std.sys.IoError { kind: .Invalid, path }
+        }
+    }
+}
+
+priv fn is_generated(name: str) -> bool {
+    name == "__pycache__" || name == ".venv" || name.ends_with(".pyc") || name.ends_with(".egg-info")
+}
+
+priv fn add_sized(bytes: [u8], mut hash: std.crypto.Sha256) {
+    let len: std.bytes.Bytes = std.bytes.Bytes.new()
+    len.push_u64_le(bytes.len())
+    hash.update(len.view_of())
+    hash.update(bytes)
+}

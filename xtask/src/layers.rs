@@ -104,6 +104,7 @@ const LAYERS: &[Layer] = &[
             "ctxctl-store",
             "ctxctl-transcript",
             "serde_json",
+            "sha2",
             "thiserror",
             "toml",
         ],

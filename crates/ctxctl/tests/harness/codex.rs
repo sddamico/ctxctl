@@ -1,5 +1,6 @@
 use std::fs;
-use std::process::Command;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
@@ -137,4 +138,30 @@ impl LimitFiles for Codex {
         machine.write_project(".codex/config.toml", &limit(project));
         "project config.toml"
     }
+}
+
+/// What Codex says of ctxctl's hooks. It drops a request that it hasn't answered when its input ends.
+pub fn hooks(machine: &Machine) -> Vec<Value> {
+    let mut cmd = machine.command();
+    cmd.arg("app-server")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut server = cmd.spawn().unwrap();
+    let mut stdin = server.stdin.take().unwrap();
+    for request in [
+        json!({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "test", "version": "0"}}}),
+        json!({"method": "initialized"}),
+        json!({"id": 2, "method": "hooks/list", "params": {"cwds": ["/"]}}),
+    ] {
+        writeln!(stdin, "{request}").unwrap();
+    }
+    let answer = BufReader::new(server.stdout.take().unwrap())
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap())
+        .find(|message| message["id"] == 2)
+        .unwrap();
+    drop(stdin);
+    server.wait().unwrap();
+    answer["result"]["data"][0]["hooks"].as_array().unwrap().clone()
 }

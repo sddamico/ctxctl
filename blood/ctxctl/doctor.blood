@@ -66,7 +66,11 @@ priv fn described(finding: app.Finding) -> str {
         .OnlyCodexServer { path } => {
             "$path sets up ctxctl's MCP server without its plugin, which adds the context meter: $INSTALL"
         }
-        .CodexHooksTrusted => {
+        .CodexHooksTrusted => "you trusted ctxctl's hooks in Codex as they are now",
+        .CodexHooksChanged => {
+            "Codex does not run ctxctl's hooks, because the plugin changed since you trusted them: run `/hooks` in Codex to trust them again"
+        }
+        .CodexHooksUnverified => {
             "you trusted ctxctl's hooks in Codex: `/hooks` there shows whether an update changed them since"
         }
         .CodexHooksNotRun { events } => {

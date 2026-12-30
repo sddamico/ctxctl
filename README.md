@@ -106,6 +106,8 @@ codex plugin marketplace add https://github.com/sddamico/ctxctl.git
 codex plugin add ctxctl@ctxctl
 ```
 
+Then run `/hooks` in Codex and trust ctxctl's two hooks. Do it again after each update of the plugin: Codex skips the hooks of a plugin that changed since you trusted them. `ctxctl doctor codex` says when that happened.
+
 #### Antigravity (`agy`)
 
 ```bash

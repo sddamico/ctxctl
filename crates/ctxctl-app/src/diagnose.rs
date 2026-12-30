@@ -11,6 +11,7 @@ use ctxctl_domain::Harness;
 use serde_json::Value;
 
 use crate::AppConfig;
+use crate::plugin_fingerprint::plugin_fingerprint;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Severity {
@@ -86,8 +87,12 @@ pub enum Finding {
     OnlyCodexServer {
         path: PathBuf,
     },
-    /// The user trusted every hook of the plugin. The hooks can have changed since.
+    /// The user trusted every hook of the plugin as it is installed now.
     CodexHooksTrusted,
+    /// The user trusted every hook of the plugin. Whether it changed since can't be told.
+    CodexHooksUnverified,
+    /// The plugin changed since the user trusted its hooks, so Codex doesn't run them.
+    CodexHooksChanged,
     /// Codex doesn't run a hook that the user hasn't trusted or has turned off.
     CodexHooksNotRun {
         events: Vec<&'static str>,
@@ -108,12 +113,16 @@ impl Finding {
             | Self::NoBaseUrl
             | Self::PluginOn { .. }
             | Self::CodexHooksTrusted => Severity::Ok,
-            Self::NoArchive { .. } | Self::ToolSearch { .. } | Self::OnlyCodexServer { .. } => Severity::Info,
+            Self::NoArchive { .. }
+            | Self::ToolSearch { .. }
+            | Self::OnlyCodexServer { .. }
+            | Self::CodexHooksUnverified => Severity::Info,
             Self::ConfigUnreadable { .. }
             | Self::BaseUrl { .. }
             | Self::PluginOff { .. }
             | Self::PluginNotInstalled { .. }
             | Self::NoPlugin { .. }
+            | Self::CodexHooksChanged
             | Self::CodexHooksNotRun { .. } => Severity::Warn,
             Self::ArchiveExposed { .. }
             | Self::ArchiveUnreadable { .. }
@@ -299,19 +308,42 @@ fn codex(config: &AppConfig) -> Vec<Finding> {
         return vec![Finding::PluginOff { plugin, path }];
     }
     let hooks = table("hooks").and_then(|hooks| hooks.get("state"));
-    let runs = |event: &str| {
+    let hook = |event: &str| {
         #[expect(clippy::disallowed_macros, reason = "it is a key in Codex's config")]
         let key = format!("{plugin}:codex/hooks.json:{event}:0:0");
-        let hook = hooks.and_then(|hooks| hooks.get(key));
-        hook.is_some_and(|hook| hook.get("trusted_hash").is_some() && is_on(hook))
+        hooks.and_then(|hooks| hooks.get(key))
     };
+    let runs = |event: &str| hook(event).is_some_and(|hook| hook.get("trusted_hash").is_some() && is_on(hook));
     let events: Vec<_> = CODEX_HOOKS.into_iter().filter(|event| !runs(event)).collect();
-    let hooks = if events.is_empty() {
-        Finding::CodexHooksTrusted
-    } else {
+    // An older Codex stored no hash of the plugin.
+    let trusted: Option<Vec<_>> = CODEX_HOOKS
+        .into_iter()
+        .map(|event| hook(event)?.get("trusted_content_hash")?.as_str())
+        .collect();
+    let hooks = if !events.is_empty() {
         Finding::CodexHooksNotRun { events }
+    } else if let (Some(trusted), Some(installed)) = (trusted, installed_codex_plugin(&config.codex_home, &plugin)) {
+        if trusted.iter().all(|hash| *hash == installed) {
+            Finding::CodexHooksTrusted
+        } else {
+            Finding::CodexHooksChanged
+        }
+    } else {
+        Finding::CodexHooksUnverified
     };
     vec![Finding::PluginOn { plugin, path }, hooks]
+}
+
+/// The fingerprint of the installed plugin, unless Codex could be using one of several versions.
+fn installed_codex_plugin(codex_home: &Path, plugin: &str) -> Option<String> {
+    let (name, marketplace) = plugin.split_once('@')?;
+    let versions = codex_home.join("plugins/cache").join(marketplace).join(name);
+    let mut versions = fs::read_dir(versions).ok()?;
+    let version = versions.next()?.ok()?;
+    if versions.next().is_some() {
+        return None;
+    }
+    plugin_fingerprint(&version.path()).ok()
 }
 
 fn agy(config: &AppConfig) -> Vec<Finding> {
@@ -558,7 +590,7 @@ mod tests {
             ),
             (
                 enabled.to_string() + &trusted(start) + &trusted(prompt),
-                vec![on(), Finding::CodexHooksTrusted],
+                vec![on(), Finding::CodexHooksUnverified],
             ),
         ] {
             write(&path, &content);
@@ -570,6 +602,53 @@ mod tests {
         assert_eq!(unreadable(&findings), Some(path.as_path()));
         assert!(!format!("{findings:?}").contains("hunter2"));
     }
+
+    /// What Codex 0.179.0 gave for the files of `PLUGIN` in `hooks/list`.
+    const TRUSTED: &str = "sha256:569c603ef63b69f12678a6ddc303906dc722853699d9178e672c6cca3376f20e";
+
+    #[test]
+    fn codex_stops_trusting_the_hooks_when_a_file_of_the_plugin_changes() {
+        let tmp = TempDir::new().unwrap();
+        let config = AppConfig::rooted_at(tmp.path());
+        let hooks = CODEX_HOOKS.map(|event| {
+            format!(
+                "[hooks.state.\"ctxctl@ctxctl:codex/hooks.json:{event}:0:0\"]\ntrusted_hash = \"sha256:0\"\n\
+                 trusted_content_hash = \"{TRUSTED}\"\n"
+            )
+        });
+        let settings = "[plugins.\"ctxctl@ctxctl\"]\n".to_string() + &hooks.concat();
+        write(&config.codex_home.join("config.toml"), &settings);
+        let versions = config.codex_home.join("plugins/cache/ctxctl/ctxctl");
+        let found = || codex(&config).pop().unwrap();
+        assert_eq!(found(), Finding::CodexHooksUnverified);
+
+        let plugin = versions.join("1.0.0");
+        for (name, content) in PLUGIN {
+            write(&plugin.join(name), content);
+        }
+        assert_eq!(found(), Finding::CodexHooksTrusted);
+        write(&plugin.join("skills/__pycache__/a"), "Codex leaves this out");
+        assert_eq!(found(), Finding::CodexHooksTrusted);
+        write(&plugin.join("skills/b.md"), "changed");
+        assert_eq!(found(), Finding::CodexHooksChanged);
+        write(&versions.join("1.0.1/a"), "");
+        assert_eq!(found(), Finding::CodexHooksUnverified);
+    }
+
+    /// Its names tell the order of whole paths from that of a directory's entries.
+    const PLUGIN: [(&str, &str); 5] = [
+        (
+            ".codex-plugin/plugin.json",
+            "{\"name\":\"ctxctl\",\"version\":\"1.0.0\",\"hooks\":\"./codex/hooks.json\"}",
+        ),
+        (
+            "codex/hooks.json",
+            "{\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"true\"}]}]}}",
+        ),
+        ("skills/b.md", "b"),
+        ("skills-more", "é"),
+        ("skills.md", ""),
+    ];
 
     #[test]
     fn the_hooks_that_codex_must_trust_are_the_plugin_s() {

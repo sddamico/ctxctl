@@ -159,7 +159,7 @@ test "Codex has the plugin only where its config says so" {
         write(path, "$enabled${hooks[0]}enabled = false\n${hooks[1]}")?
         assert check_codex(dir.path()) == [on.clone(), .CodexHooksNotRun { events: ["session_start"] }]
         write(path, "$enabled${hooks[0]}${hooks[1]}")?
-        assert check_codex(dir.path()) == [on, .CodexHooksTrusted]
+        assert check_codex(dir.path()) == [on, .CodexHooksUnverified]
         write(path, "api_key = \"hunter2\" oops")?
         assert check_codex(dir.path()) == [.ConfigUnreadable { path: path.clone(), why: .Malformed { line: 1, column: 21 } }]
         // Codex doesn't start with a file that isn't UTF-8, not even if only a comment isn't.
@@ -168,6 +168,42 @@ test "Codex has the plugin only where its config says so" {
         latin1.push('\n')
         std.sys.Fs.write(path, latin1)?
         assert check_codex(dir.path()) == [.ConfigUnreadable { path, why: .Malformed { line: 3, column: 7 } }]
+    }
+}
+
+/// What Codex 0.179.0 gave for the files of `PLUGIN` in `hooks/list`.
+priv const TRUSTED: str = "sha256:569c603ef63b69f12678a6ddc303906dc722853699d9178e672c6cca3376f20e"
+
+/// Its names tell the order of whole paths from that of a directory's entries.
+priv const PLUGIN: [(str, str); 5] = [
+    (".codex-plugin/plugin.json", "{\"name\":\"ctxctl\",\"version\":\"1.0.0\",\"hooks\":\"./codex/hooks.json\"}"),
+    ("codex/hooks.json", "{\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"true\"}]}]}}"),
+    ("skills/b.md", "b"),
+    ("skills-more", "é"),
+    ("skills.md", ""),
+]
+
+test "Codex stops trusting the hooks when a file of the plugin changes" {
+    provide { std.sys.Host } {
+        let dir = test_dir()?
+        defer dir.close_quiet()
+        let settings = "[plugins.\"ctxctl@ctxctl\"]\n"
+        for event in CODEX_HOOKS {
+            settings.push("[hooks.state.\"ctxctl@ctxctl:codex/hooks.json:$event:0:0\"]\n")
+            settings.push("trusted_hash = \"sha256:0\"\ntrusted_content_hash = \"$TRUSTED\"\n")
+        }
+        write(dir.join("config.toml")?, settings)?
+        assert check_codex(dir.path())[1] == .CodexHooksUnverified
+
+        let versions = dir.join("plugins/cache/ctxctl/ctxctl")?
+        for (name, content) in PLUGIN { write("$versions/1.0.0/$name", content)? }
+        assert check_codex(dir.path())[1] == .CodexHooksTrusted
+        write("$versions/1.0.0/skills/__pycache__/a", "Codex leaves this out")?
+        assert check_codex(dir.path())[1] == .CodexHooksTrusted
+        write("$versions/1.0.0/skills/b.md", "changed")?
+        assert check_codex(dir.path())[1] == .CodexHooksChanged
+        write("$versions/1.0.1/a", "")?
+        assert check_codex(dir.path())[1] == .CodexHooksUnverified
     }
 }
 

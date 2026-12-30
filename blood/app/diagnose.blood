@@ -37,8 +37,12 @@ pub enum Finding {
     NoPlugin { harness: domain.Harness },
     /// Codex's config has ctxctl's MCP server without the plugin that brings the hooks.
     OnlyCodexServer { path: str },
-    /// The user trusted every hook of the plugin. The hooks can have changed since.
+    /// The user trusted every hook of the plugin as it is installed now.
     CodexHooksTrusted,
+    /// The user trusted every hook of the plugin. Whether it changed since can't be told.
+    CodexHooksUnverified,
+    /// The plugin changed since the user trusted its hooks, so Codex doesn't run them.
+    CodexHooksChanged,
     /// Codex doesn't run a hook that the user hasn't trusted or has turned off.
     CodexHooksNotRun { events: Vec<str> },
 }
@@ -49,12 +53,13 @@ pub enum SetIn { Environment, File { path: str } }
 pub fn Finding.severity(finding: Finding) -> Severity {
     match finding {
         .ArchivePrivate { .. } | .HarnessRuns { .. } | .NoBaseUrl | .PluginOn { .. } | .CodexHooksTrusted => .Ok,
-        .NoArchive { .. } | .ToolSearch { .. } | .OnlyCodexServer { .. } => .Info,
+        .NoArchive { .. } | .ToolSearch { .. } | .OnlyCodexServer { .. } | .CodexHooksUnverified => .Info,
         .ConfigUnreadable { .. }
         | .BaseUrl { .. }
         | .PluginOff { .. }
         | .PluginNotInstalled { .. }
         | .NoPlugin { .. }
+        | .CodexHooksChanged
         | .CodexHooksNotRun { .. } => .Warn,
         .ArchiveExposed { .. }
         | .ArchiveUnreadable { .. }
@@ -246,14 +251,34 @@ priv fn check_codex(codex_home: str) -> Vec<Finding> needs { std.sys.Fs } {
     if !is_on { return [.PluginOff { plugin, path }] }
     let hooks = toml.Value.select(settings, ["hooks", "state"]) ?? .Table { entries: [] }
     let not_run: Vec<str> = []
+    let trusted: Vec<str> = []
     for event in CODEX_HOOKS {
         let hook = hooks.get("$plugin:codex/hooks.json:$event:0:0") ?? .Table { entries: [] }
         if hook.get("trusted_hash") is .None || !is_enabled(hook) { not_run.push(event.clone()) }
+        // An older Codex stored no hash of the plugin.
+        if hook.get_str("trusted_content_hash") is .Some(hash) { trusted.push(hash) }
     }
-    [
-        .PluginOn { plugin, path },
-        if not_run.is_empty() { .CodexHooksTrusted } else { .CodexHooksNotRun { events: not_run } },
-    ]
+    let state: Finding = if !not_run.is_empty() {
+        .CodexHooksNotRun { events: not_run }
+    } else if trusted.len() < CODEX_HOOKS.len() {
+        .CodexHooksUnverified
+    } else {
+        match installed_codex_plugin(codex_home, plugin) {
+            .None => .CodexHooksUnverified,
+            .Some(installed) => if trusted.all({ hash => hash == installed }) { .CodexHooksTrusted } else { .CodexHooksChanged },
+        }
+    }
+    [.PluginOn { plugin, path }, state]
+}
+
+/// The fingerprint of the installed plugin, unless Codex could be using one of several versions.
+priv fn installed_codex_plugin(codex_home: str, plugin: str) -> Option<str> needs { std.sys.Fs } {
+    let id = plugin.split("@")
+    if id.len() != 2 { return .None }
+    let versions = "$codex_home/plugins/cache/${id[1]}/${id[0]}"
+    let found = (try std.sys.Fs.list(versions)).ok()?
+    if found.len() != 1 { return .None }
+    (try plugin_fingerprint(std.path.join(versions, found[0].name))).ok()
 }
 
 priv fn codex_plugin(settings: toml.Value, path: str) -> Option<PluginSwitch> {

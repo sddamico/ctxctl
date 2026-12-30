@@ -2,11 +2,14 @@ namespace app
 
 /// Text that this package puts together. The first two are git's own words for why it gave nothing, and
 /// the rest are paths, keys and variables. What a user or an agent reads is worded in `ctxctl` and `render`.
-priv const ALLOWED: [str; 6] = [
+priv const ALLOWED: [str; 9] = [
     "git.blood: git $$command failed: $$said",
     "git.blood: git invocation failed: $$kind",
     "git.blood: $$name=$$value",
     "diagnose.blood: $$plugin:codex/hooks.json:$$event:0:0",
+    "diagnose.blood: $$codex_home/plugins/cache/$${id[1]}/$${id[0]}",
+    "plugin_fingerprint.blood: $$root/$$relative",
+    "plugin_fingerprint.blood: $$root/$$path",
     "session.blood: $$session_dir/subagents/agent-$$agent.jsonl",
     "session.blood: brain/$$conversation_id",
 ]

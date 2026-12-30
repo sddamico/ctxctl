@@ -108,6 +108,14 @@ test "Codex: doctor finds the plugin that the harness installed" {
 
 @tag("binary", "harness")
 @timeout(ms: 180000)
+test "Codex: doctor agrees with it on whether the hooks are trusted" {
+    provide { std.sys.Host } {
+        doctor_and_codex_agree_on_whether_the_hooks_are_trusted()?
+    }
+}
+
+@tag("binary", "harness")
+@timeout(ms: 180000)
 test "Codex: a crash doesn't stop the conversation" {
     provide { std.sys.Host } {
         // How a panic in the Rust build and a trap in the Blood one end, and then a signal.

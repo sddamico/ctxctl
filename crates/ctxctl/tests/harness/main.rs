@@ -487,6 +487,12 @@ fn after_compaction_the_archive_keeps_earlier_turns(harness: &'static dyn Harnes
 fn doctor_finds_the_plugin_that_the_harness_installed(harness: &'static dyn Harness) {
     let session = Session::new(harness);
     harness.install_in_settings(&session.machine);
+    let report = doctor(harness, &session);
+    let is_on = |line: &str| line.contains("[ok] the ctxctl") && line.contains("plugin is on");
+    assert!(report.lines().any(is_on), "{report}");
+}
+
+fn doctor(harness: &dyn Harness, session: &Session) -> String {
     let out = Command::new(binary::ctxctl())
         .args(["doctor", harness.bin()])
         .env_clear()
@@ -494,9 +500,42 @@ fn doctor_finds_the_plugin_that_the_harness_installed(harness: &'static dyn Harn
         .current_dir(session.machine.project())
         .output()
         .unwrap();
-    let report = String::from_utf8(out.stdout).unwrap();
-    let is_on = |line: &str| line.contains("[ok] the ctxctl") && line.contains("plugin is on");
-    assert!(report.lines().any(is_on), "{report}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// Codex has a hash of its own for the plugin, which can change in any release.
+fn doctor_and_codex_agree_on_whether_the_hooks_are_trusted(harness: &'static dyn Harness) {
+    let session = Session::new(harness);
+    let codex_home = session.machine.home().join(".codex");
+    let statuses = || {
+        let hooks = codex::hooks(&session.machine);
+        hooks
+            .iter()
+            .map(|hook| hook["trustStatus"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    let mut config = fs::read_to_string(codex_home.join("config.toml")).unwrap();
+    for hook in codex::hooks(&session.machine) {
+        let (hook_hash, plugin_hash) = hook["currentHash"].as_str().unwrap().split_once('/').unwrap();
+        config += &format!(
+            "\n[hooks.state.{}]\ntrusted_hash = {hook_hash:?}\ntrusted_content_hash = {plugin_hash:?}\n",
+            hook["key"]
+        );
+    }
+    session.machine.write_home(".codex/config.toml", &config);
+    assert_eq!(statuses(), ["trusted", "trusted"]);
+    let report = doctor(harness, &session);
+    assert!(report.contains("[ok] you trusted ctxctl's hooks"), "{report}");
+
+    let mut versions = fs::read_dir(codex_home.join("plugins/cache/ctxctl/ctxctl")).unwrap();
+    fs::write(
+        versions.next().unwrap().unwrap().path().join("skills/new.md"),
+        "an update",
+    )
+    .unwrap();
+    assert_eq!(statuses(), ["modified", "modified"]);
+    let report = doctor(harness, &session);
+    assert!(report.contains("[warn] Codex does not run ctxctl's hooks"), "{report}");
 }
 
 /// Every hook and the MCP server crash here. Only exit code 2 makes a harness block a prompt or a call.
@@ -551,6 +590,7 @@ harness_tests! {
     ];
     codex_cli: crate::codex::Codex => [
         doctor_finds_the_plugin_that_the_harness_installed,
+        doctor_and_codex_agree_on_whether_the_hooks_are_trusted,
         a_crash_does_not_stop_the_conversation,
         the_trail_matches_what_the_tools_did,
         a_file_the_shell_writes_is_in_the_trail,

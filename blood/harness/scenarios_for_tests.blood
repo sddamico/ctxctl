@@ -29,12 +29,67 @@ pub fn doctor_finds_the_plugin_that_the_harness_installed<H: Harness>(
 ) needs { World } fails { std.sys.IoError } {
     let s = session(move harness)?
     defer s.close()
+    let report = doctor(s)?
+    let finds = report.lines().any { line => line.contains("[ok] the ctxctl") && line.contains("plugin is on") }
+    std.test.assert_msg(finds, report)
+}
+
+priv fn doctor<H: Harness>(s: Session<H>) -> str needs { World } fails { std.sys.IoError } {
     let doctor = std.sys.command("${s.machine.root.path()}/bin/ctxctl")
     doctor.args = ["doctor", s.model.harness.bin()]
     doctor.env = .Some(["HOME=${s.machine.home()}"])
-    let report = std.sys.Process.run_status(doctor)?.stdout
-    let finds = report.lines().any { line => line.contains("[ok] the ctxctl") && line.contains("plugin is on") }
-    std.test.assert_msg(finds, report)
+    std.sys.Process.run_status(doctor)?.stdout
+}
+
+/// Codex has a hash of its own for the plugin, which can change in any release.
+pub fn doctor_and_codex_agree_on_whether_the_hooks_are_trusted() needs { World } fails { std.sys.IoError } {
+    let s = session(Codex {})?
+    defer s.close()
+    let trust = ""
+    for hook in codex_hooks(s)? {
+        let hashes = (text_at(hook, "currentHash") ?? "").split("/")
+        std.test.assert_msg(hashes.len() == 2, std.json.encode(hook))
+        trust.push("[hooks.state.${quoted(text_at(hook, "key") ?? "")}]\n")
+        trust.push("trusted_hash = \"${hashes[0]}\"\ntrusted_content_hash = \"${hashes[1]}\"\n")
+    }
+    let config = "${s.machine.home()}/.codex/config.toml"
+    write(config, "${std.sys.Fs.read_text(config) ?? ""}\n$trust")?
+    assert [text_at(hook, "trustStatus") ?? "" for hook in codex_hooks(s)?] == ["trusted", "trusted"]
+    expect_in(doctor(s)?, "[ok] you trusted ctxctl's hooks")
+
+    let versions = "${s.machine.home()}/.codex/plugins/cache/ctxctl/ctxctl"
+    write("$versions/${std.sys.Fs.list(versions)?[0].name}/skills/new.md", "an update")?
+    assert [text_at(hook, "trustStatus") ?? "" for hook in codex_hooks(s)?] == ["modified", "modified"]
+    expect_in(doctor(s)?, "[warn] Codex does not run ctxctl's hooks")
+}
+
+/// What Codex says of ctxctl's hooks. It drops a request that it hasn't answered when its input ends.
+priv fn codex_hooks(s: Session<Codex>) -> Vec<std.json.Value> needs { World } fails { std.sys.IoError } {
+    let answers = "${s.machine.root.path()}/answers"
+    write(answers, "")?
+    let ask = s.machine.command(Invocation { args: [
+        "-c",
+        """
+        { printf '%s\n' "$$3" "$$4" "$$5"; until grep -q '"id":2' "$$2"; do sleep 0.1; done; } | "$$1" app-server > "$$2"
+        """,
+        "sh",
+        s.machine.bin.clone(),
+        answers.clone(),
+        "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"test\",\"version\":\"0\"}}}",
+        "{\"method\":\"initialized\"}",
+        "{\"id\":2,\"method\":\"hooks/list\",\"params\":{\"cwds\":[\"/\"]}}",
+    ] })
+    ask.program = "/bin/sh"
+    ask.timeout_ns = 30_000_000_000
+    let _ = std.sys.Process.run_status(ask)?
+    let text = std.sys.Fs.read_text(answers) ?? ""
+    for line in text.lines() {
+        if !line.contains("\"id\":2") { continue }
+        let result = member(parsed(line), "result")
+        for cwd in items_at(result, "data") { return items_at(cwd, "hooks") }
+    }
+    std.test.assert_msg(false, text)
+    []
 }
 
 /// Every hook and the MCP server crash here. Only exit code 2 makes a harness block a prompt or a call.

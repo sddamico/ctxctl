@@ -83,7 +83,13 @@ fn describe(finding: &Finding) -> String {
              https://github.com/sddamico/ctxctl#install",
             path.display()
         ),
-        Finding::CodexHooksTrusted => {
+        Finding::CodexHooksTrusted => "you trusted ctxctl's hooks in Codex as they are now".into(),
+        Finding::CodexHooksChanged => {
+            "Codex does not run ctxctl's hooks, because the plugin changed since you trusted \
+                                       them: run `/hooks` in Codex to trust them again"
+                .into()
+        }
+        Finding::CodexHooksUnverified => {
             "you trusted ctxctl's hooks in Codex: `/hooks` there shows whether an update changed them since".into()
         }
         Finding::CodexHooksNotRun { events } => format!(

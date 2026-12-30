@@ -17,6 +17,7 @@ mod git;
 mod history;
 mod inspect;
 mod lifecycle;
+mod plugin_fingerprint;
 mod session;
 mod versions;
 

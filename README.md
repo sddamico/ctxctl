@@ -79,7 +79,7 @@ With [mise](https://mise.jdx.dev/) (prebuilt release binaries for Linux, arm64 a
 
 ```toml
 # ~/.config/mise/config.toml
-"github:sddamico/ctxctl" = "0.1.18"
+"github:sddamico/ctxctl" = "0.1.19"
 ```
 
 Or from source with Cargo, which is the only way on an Intel Mac. This builds the older Rust version of `ctxctl`:

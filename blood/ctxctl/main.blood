@@ -2,7 +2,7 @@
 namespace ctxctl
 
 /// The version of this build. A release changes it here and in the Rust build together.
-priv const VERSION: str = "0.1.18"
+priv const VERSION: str = "0.1.19"
 
 @derive(cli.Command)
 @cli.Command(name: "ctxctl", about: "Cross-harness self-managed context tools")

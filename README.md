@@ -79,7 +79,7 @@ With [mise](https://mise.jdx.dev/) (prebuilt release binaries for Linux, arm64 a
 
 ```toml
 # ~/.config/mise/config.toml
-"github:sddamico/ctxctl" = "0.1.19"
+"github:sddamico/ctxctl" = "0.1.20"
 ```
 
 Or from source, with [Blood](https://github.com/anomalyco/blood) 0.0.30 and Clang 16 or later. Blood doesn't run on Intel Macs:

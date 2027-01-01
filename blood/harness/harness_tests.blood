@@ -325,11 +325,11 @@ test "Claude: a subagent sees its own session and never its parent's" {
         // The first request and the last are the parent's.
         let last = requests[3]
         let found = member(s.ctxctl_result(last), "hits").encode()
-        expect_in(found, "the port is 5150")
+        std.test.assert_contains("context_search", found, "the port is 5150")
         assert !found.contains("48213")
 
         let meters = std.text.join(last.text().lines().filter { line => line.contains("[ctx] turn") }, "\n")
-        expect_in(meters, "[ctx] turn 1 (last) | 40.0k/")
+        std.test.assert_contains("the meters", meters, "[ctx] turn 1 (last) | 40.0k/")
         assert !meters.contains("90.0k")
     }
 }
@@ -352,13 +352,13 @@ test "Claude: the window is the one that the harness reports for the model in us
             says("waited"),
             says("done", 91_000),
         ])?
-        expect_in(requests[3].text(), "40.0k/200.0k (20% of window)")
+        std.test.assert_contains("in the subagent", requests[3].text(), "40.0k/200.0k (20% of window)")
         assert member(s.ctxctl_result(requests[3]), "context_window").as_u64() == .Some(200_000)
-        expect_in(requests[4].text(), "90.0k/1.0M (9% of window)")
+        std.test.assert_contains("in the main session", requests[4].text(), "90.0k/1.0M (9% of window)")
 
         s.model.harness.model = small.clone()
         let after = s.prompt("two", [shell("sleep 1; echo waited", 50_000), inspect_summary(), says("done")])?
-        expect_in(after[2].text(), "50.0k/200.0k (25% of window)")
+        std.test.assert_contains("with the smaller model", after[2].text(), "50.0k/200.0k (25% of window)")
         assert member(s.ctxctl_result(after[2]), "context_window").as_u64() == .Some(200_000)
     }
 }

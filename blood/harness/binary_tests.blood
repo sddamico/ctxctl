@@ -34,11 +34,11 @@ test "the built ctxctl answers hooks and tool calls" {
         let session = "\"session_id\":\"s1\",\"transcript_path\":${quoted(transcript)}"
         let bound = piped(ctxctl_under_test(), dir.path(), ["hook", "claude", "pre-tool-use"], "{$session,\"tool_use_id\":\"toolu_1\"}")?
         assert bound == "{}\n"
-        expect_in(piped(ctxctl_under_test(), dir.path(), ["hook", "claude", "post-tool-batch"], "{$session}")?, "[ctx] turn")
+        std.test.assert_contains("the hook's output", piped(ctxctl_under_test(), dir.path(), ["hook", "claude", "post-tool-batch"], "{$session}")?, "[ctx] turn")
 
         let params = "{\"name\":\"context_inspect\",\"arguments\":{},\"_meta\":{\"claudecode/toolUseId\":\"toolu_1\"}}"
         let call = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":$params}\n"
-        expect_in(piped(ctxctl_under_test(), dir.path(), ["mcp"], call)?, "\"isError\":false")
+        std.test.assert_contains("the server's answer", piped(ctxctl_under_test(), dir.path(), ["mcp"], call)?, "\"isError\":false")
     }
 }
 

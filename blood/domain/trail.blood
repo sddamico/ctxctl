@@ -84,11 +84,7 @@ priv fn ArtifactTrail.push_latest(trail: ArtifactTrail, kind: EffectKind, most: 
 }
 
 pub fn ArtifactTrail.count(trail: ArtifactTrail, kind: EffectKind) -> u64 {
-    let count: u64 = 0
-    for effect in trail.entries {
-        if effect.kind() == kind { count += 1 }
-    }
-    count
+    trail.entries.count { effect => effect.kind() == kind }
 }
 
 /// Keep the latest entries whose `cost` adds up to at most `budget`: file changes first, then reads, then execs.

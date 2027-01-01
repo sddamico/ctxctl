@@ -114,7 +114,7 @@ pub fn Session.prompt<H: Harness>(
     }
     let (asked, scripted) = (s.model.requests.len(), s.model.script.len())
     if asked != scripted {
-        let last = if s.model.requests.get_view(asked - 1) is .Some(request) { request.text() } else { "" }
+        let last = if s.model.requests.view_of().last() is .Some(request) { request.text() } else { "" }
         std.test.fail_msg("the harness made $asked requests and the script answers $scripted: $last")
     }
     s.model.requests.slice(before, asked)
@@ -154,7 +154,7 @@ pub fn Session.ask<H: Harness>(
 /// The JSON that a request gives the model as the answer of its latest ctxctl call.
 pub fn Session.ctxctl_result<H: Harness>(s: Session<H>, request: Request) -> std.json.Value needs { std.test.Asserts } {
     let results = s.model.harness.tool_results(request)
-    let last = results.get_cloned(results.len() - 1) ?? ""
+    let last = results.view_of().last() ?? ""
     let start = last.find("{") ?? 0
     // A harness can put text of its own after the answer, and it can cut a long one.
     let end = start

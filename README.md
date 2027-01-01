@@ -6,7 +6,7 @@ When a long coding session compacts, native compaction summaries drop exact file
 
 ## Benchmark
 
-Evaluated on a frozen held-out replay set of 12 real multi-compaction coding sessions (36 deterministic probes at events `<= t_cut`, via `ctxctl-eval`) across all three supported harnesses using standard-tier models. Adding `ctxctl` to native compaction raises overall post-compaction recall by `+45.6 pp` to `+60.4 pp`:
+Evaluated on a frozen held-out replay set of 12 real multi-compaction coding sessions (36 deterministic probes at events `<= t_cut`, via `ctxctl-eval`, which is at tag `v0.1.19`) across all three supported harnesses using standard-tier models. Adding `ctxctl` to native compaction raises overall post-compaction recall by `+45.6 pp` to `+60.4 pp`:
 
 | Harness (Model) | Native Only | Native + `ctxctl` | Lift (95% CI) | Artifact Trail | Exact ID | Human Ask | Proxy Reset (`clear+lookup`) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -75,17 +75,18 @@ No harness tells its hooks, MCP servers or transcripts which limit is in force, 
 
 ### 1. Install the binary
 
-With [mise](https://mise.jdx.dev/) (prebuilt release binaries for Linux, arm64 and x86_64, and for Macs with Apple silicon):
+With [mise](https://mise.jdx.dev/) (prebuilt release binaries for Linux, arm64 and x86_64, and for Macs with Apple silicon and macOS 15 or later):
 
 ```toml
 # ~/.config/mise/config.toml
 "github:sddamico/ctxctl" = "0.1.19"
 ```
 
-Or from source with Cargo, which is the only way on an Intel Mac. This builds the older Rust version of `ctxctl`:
+Or from source, with [Blood](https://github.com/anomalyco/blood) 0.0.30 and Clang 16 or later. Blood doesn't run on Intel Macs:
 
 ```bash
-cargo install --git https://github.com/sddamico/ctxctl ctxctl
+git clone https://github.com/sddamico/ctxctl && cd ctxctl/blood
+blood build ctxctl.main --release -o ~/.local/bin/ctxctl
 ```
 
 ### 2. Install the plugin
@@ -130,12 +131,14 @@ State lives under `$CTXCTL_STATE_DIR` (defaults to `$XDG_STATE_HOME/ctxctl` or `
 
 ## Development
 
+`ctxctl` is written in [Blood](https://github.com/anomalyco/blood). In `blood/`:
+
 ```bash
-cargo fmt --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo test -p ctxctl --test harness -- --ignored   # real CLIs, scripted model; no account needed
-cargo run -p xtask -- plugins --check
+blood test --skip-tag binary && blood check && blood lint
+
+# The real CLIs with a scripted model, so no account is needed
+blood build ctxctl.main --release -o /tmp/ctxctl
+CTXCTL_TEST_BINARY=/tmp/ctxctl blood test harness --tag binary
 ```
 
 ## License

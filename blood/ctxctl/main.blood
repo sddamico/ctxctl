@@ -1,7 +1,7 @@
 /// The command line.
 namespace ctxctl
 
-/// The version of this build. A release changes it here and in the Rust build together.
+/// The version of this build. The plugin, the marketplace and the README name it too.
 priv const VERSION: str = "0.1.19"
 
 @derive(cli.Command)

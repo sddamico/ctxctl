@@ -1,4 +1,3 @@
-/// Both builds use the same archives, so this one must make those that the tests of the Rust build recorded.
 namespace store
 
 /// The rows of a table as JSON objects. Lists and usage are stored as JSON text.

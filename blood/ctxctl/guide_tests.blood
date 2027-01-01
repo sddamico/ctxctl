@@ -1,0 +1,32 @@
+namespace ctxctl
+
+test "the checks that the guide names exist" {
+    provide { std.sys.Host } {
+        let guide = std.sys.Fs.read_text("../AGENTS.md")?
+        let after = guide.find("What fails when a rule is broken")?
+        let table = guide[after..guide.find_from("\n## ", after)?].clone()
+
+        let code: Vec<str> = []
+        for package in std.sys.Fs.list(".")? {
+            if !(package.kind is .Dir) || package.name.starts_with(".") { continue }
+            for file in std.sys.Fs.list(package.name)? {
+                if file.name.ends_with("_tests.blood") { code.push(std.sys.Fs.read_text("${package.name}/${file.name}")?) }
+            }
+        }
+        // Every other part is between backticks, and only the name of a test has a space in it.
+        let parts = table.split("`")
+        let named = [parts[at].clone() for at in 0..parts.len() if at % 2 == 1 && parts[at].contains(" ")]
+        assert named.len() > 0
+        let gone = [name.clone() for name in named if !code.any({ text => text.contains("\ntest \"$name\"") })]
+        assert gone == []
+    }
+}
+
+/// Codex's default `project_doc_max_bytes`. It drops the rest without a word.
+priv const CODEX_READS_BYTES: u64 = 32 * 1024
+
+test "Codex reads the whole guide" {
+    provide { std.sys.Host } {
+        assert std.sys.Fs.read_text("../AGENTS.md")?.len() <= CODEX_READS_BYTES
+    }
+}

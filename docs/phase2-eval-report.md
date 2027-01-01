@@ -1,6 +1,6 @@
 # Phase 2 Tier 1 Replay Evaluation Report
 
-Decision record for the Stage 1 (`ProxyFree`) vs. Stage 2 (`ResetProxy`) architecture gate, evaluated on historical multi-compaction coding sessions split by project lineage into `dev` (34 sessions) and frozen single-use `held-out` (33 sessions). The raw transcript corpus and extracted replay artifacts live outside git under `$XDG_STATE_HOME/ctxctl/eval-corpus/`.
+Decision record for the Stage 1 (`ProxyFree`) vs. Stage 2 (`ResetProxy`) architecture gate, evaluated on historical multi-compaction coding sessions split by project lineage into `dev` (34 sessions) and frozen single-use `held-out` (33 sessions). The raw transcript corpus and extracted replay artifacts live outside git under `$XDG_STATE_HOME/ctxctl/eval-corpus/`. `ctxctl-eval`, which ran these evals, is Rust code that this repository had up to tag `v0.1.19`, along with a glossary of its terms.
 
 ## Methodology
 
@@ -18,7 +18,7 @@ Decision record for the Stage 1 (`ProxyFree`) vs. Stage 2 (`ResetProxy`) archite
   - `exact_identifier`: earlier-window file paths and ticket keys dropped from the native compaction summary
   - `human_ask`: distinctive targets/constraints from the session's original explicit user request
 - **Statistics**: paired session-cluster bootstrap (95% CI, resampled by session, not individual probe).
-- **Predeclared gates** (committed before opening `held-out`, now in `crates/ctxctl-eval/src/gates.rs`):
+- **Predeclared gates** (committed before opening `held-out`, now in `crates/ctxctl-eval/src/gates.rs` at tag `v0.1.19`):
   - Stage 1 (`Go`): held-out recall `>= +10 pp` over `native-compact` AND exact identifier accuracy `>= 90%`
   - Stage 2 (`Go`): `clear+lookup` beats `native+lookup` by `>= +5 pp` at `k >= 3` with 95% CI lower bound `> 0`, Artifact Trail regression `<= 2 pp`, and modeled cost `<=` baseline
 

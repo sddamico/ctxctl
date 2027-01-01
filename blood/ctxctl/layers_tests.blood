@@ -1,0 +1,117 @@
+/// What `package.blood` can't say about the layers: it lets a whole package use something, or none of it.
+namespace ctxctl
+
+/// Code that only the files whose paths start this way may have.
+priv struct Kept { code: str, by: Vec<str> }
+
+priv fn kept() -> Vec<Kept> {
+    [
+        // `ctxctl` reads and writes only standard streams, although `main` gives it everything.
+        Kept { code: "std.sys.Fs.", by: ["app/", "store/", "compare/", "golden/"] },
+        Kept { code: "std.sys.Clock.", by: ["app/lifecycle.blood", "store/"] },
+        Kept { code: "std.sys.Process.", by: ["app/diagnose.blood", "app/git.blood"] },
+        Kept { code: "std.sys.spawn", by: ["app/lifecycle.blood", "compare/session.blood"] },
+        // One server answers several sessions, so its environment says nothing about the session of a call.
+        Kept { code: "std.sys.Env.", by: ["app/config.blood", "app/context_limits.blood", "app/git.blood", "golden/"] },
+        Kept { code: "ArchiveStore", by: ["app/", "store/"] },
+        Kept { code: "Parser.new(", by: ["store/", "transcript/parser.blood"] },
+        // This one sets who can read a file, and how long to wait for a lock.
+        Kept { code: "Connection.open(", by: ["store/connection.blood", "sqlite/connection.blood", "compare/stored.blood"] },
+        Kept { code: "\"BEGIN", by: ["store/connection.blood"] },
+    ]
+}
+
+test "each layer leaves to the others what is theirs" {
+    provide { std.sys.Host } {
+        let strays: Vec<str> = []
+        for (path, text) in sources()? {
+            for line in text.lines() {
+                if line.trim().starts_with("//") { continue }
+                for rule in kept() {
+                    if line.contains(rule.code) && !rule.by.any({ start => path.starts_with(start) }) {
+                        strays.push("$path: ${line.trim()}")
+                    }
+                }
+            }
+        }
+        assert strays == []
+    }
+}
+
+test "the app names no type from below it in what its callers see" {
+    provide { std.sys.Host } {
+        let strays: Vec<str> = []
+        for (path, text) in sources()? {
+            if !path.starts_with("app/") { continue }
+            for line in public_lines(text) {
+                for below in ["store.", "transcript.", "sqlite.", "toml.", "std.json."] {
+                    if names(line.replace("store.Storage", ""), below) { strays.push("$path: $line") }
+                }
+            }
+        }
+        assert strays == []
+    }
+}
+
+test "a public signature is read to its end and no further" {
+    let source = """
+        pub struct A { pub b: store.B, priv c: store.C }
+        pub fn f(
+            d: store.D,
+        ) -> E {
+            let g = store.g()
+        }
+        priv fn h(i: store.I) {}
+        pub enum J {
+            K { l: store.L },
+        }
+        priv struct M { n: store.N }
+        """
+    let found = [line.clone() for line in public_lines(source) if names(line, "store.")]
+    assert found == ["pub struct A { pub b: store.B, ", "d: store.D,", "K { l: store.L },"]
+    assert !names("restore.x", "store.")
+}
+
+/// The lines that say what callers see: signatures, public types and public fields.
+priv fn public_lines(source: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let in_signature = false
+    let in_enum = false
+    for line in source.lines() {
+        let text = line.trim()
+        if text.starts_with("//") { continue }
+        if text.starts_with("pub fn ") { in_signature = true }
+        if text.starts_with("pub enum ") { in_enum = true }
+        if in_signature || in_enum || text.starts_with("pub ") { found.push(text.split("priv ")[0].clone()) }
+        if text.ends_with("{") || text.ends_with("}") { in_signature = false }
+        if text == "}" { in_enum = false }
+    }
+    found
+}
+
+/// Whether the line has the package's name, and not a longer word that ends like it.
+priv fn names(line: str, package: str) -> bool {
+    let parts = line.split(package)
+    for at in 1..parts.len() {
+        let before = parts[at - 1]
+        if before.is_empty() { return true }
+        let last = before.byte(before.len() - 1)
+        if !std.text.is_ascii_alnum(last) && last != '_' && last != '.' { return true }
+    }
+    false
+}
+
+/// The path and the text of every file but the tests.
+priv fn sources() -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let found: Vec<(str, str)> = []
+    for package in std.sys.Fs.list(".")? {
+        if !(package.kind is .Dir) || package.name.starts_with(".") { continue }
+        for file in std.sys.Fs.list(package.name)? {
+            if !file.name.ends_with(".blood") || file.name.ends_with("_tests.blood") { continue }
+            let path = "${package.name}/${file.name}"
+            let text = std.sys.Fs.read_text(path)?
+            found.push((path, text))
+        }
+    }
+    found
+}

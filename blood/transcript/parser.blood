@@ -96,7 +96,7 @@ pub struct Parser { priv harness: domain.Harness, priv row: std.json.Doc }
 
 pub fn Parser.new(harness: domain.Harness) -> Parser { Parser { harness, row: std.json.Doc.new() } }
 
-/// Deeper rows are invalid, as they were to the Rust build.
+/// Deeper rows are invalid. Another depth changes what a parser reads, so it raises every `parser_version`.
 priv const MAX_JSON_DEPTH: u64 = 127
 
 pub fn Parser.read(mut p: Parser, line: str) -> ParseOutcome {

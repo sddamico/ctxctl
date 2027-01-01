@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Attaches the binaries that the Blood workflow built and tested for the tagged
+# Attaches the binaries that the CI workflow built and tested for the tagged
 # commit to the GitHub release of the tag HEAD carries, creating the release if
-# it doesn't exist yet. Run it after pushing the tag and waiting for every
+# it doesn't exist yet. Run it after pushing the tag and waiting for the
 # workflow to pass. Needs an authenticated gh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -15,9 +15,9 @@ if ! grep -qxF "priv const VERSION: str = \"${tag#v}\"" blood/ctxctl/main.blood;
 fi
 
 commit=$(git rev-parse HEAD)
-run=$(gh run list --commit "$commit" --workflow Blood --status success --limit 1 --json databaseId --jq '.[0].databaseId // ""')
+run=$(gh run list --commit "$commit" --workflow CI --status success --limit 1 --json databaseId --jq '.[0].databaseId // ""')
 if [ -z "$run" ]; then
-  echo "Blood has no successful run for tagged commit $commit ($tag)" >&2
+  echo "CI has no successful run for tagged commit $commit ($tag)" >&2
   exit 1
 fi
 

@@ -2,8 +2,6 @@ namespace ctxctl
 
 test "everything that a release publishes has the version of this build" {
     provide { std.sys.Host } {
-        assert std.sys.Fs.read_text("../Cargo.toml")?.contains("\nversion = \"$VERSION\"\n")
-
         let pins = [line.clone() for line in std.sys.Fs.read_text("../README.md")?.lines() if line.starts_with("\"github:sddamico/ctxctl\" = ")]
         assert pins == ["\"github:sddamico/ctxctl\" = \"$VERSION\""]
 

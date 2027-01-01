@@ -13,7 +13,7 @@ test "Claude: doctor finds the plugin that the harness installed" {
 @timeout(ms: 180000)
 test "Claude: a crash doesn't stop the conversation" {
     provide { std.sys.Host } {
-        // How a panic in the Rust build and a trap in the Blood one end, and then a signal.
+        // How a trap ends, and then a signal.
         for crash in ["exit 101", "kill -KILL $$$$"] { a_crash_does_not_stop_the_conversation(Claude {}, crash)? }
     }
 }
@@ -118,7 +118,7 @@ test "Codex: doctor agrees with it on whether the hooks are trusted" {
 @timeout(ms: 180000)
 test "Codex: a crash doesn't stop the conversation" {
     provide { std.sys.Host } {
-        // How a panic in the Rust build and a trap in the Blood one end, and then a signal.
+        // How a trap ends, and then a signal.
         for crash in ["exit 101", "kill -KILL $$$$"] { a_crash_does_not_stop_the_conversation(Codex {}, crash)? }
     }
 }
@@ -217,7 +217,7 @@ test "Agy: doctor finds the plugin that the harness installed" {
 @timeout(ms: 180000)
 test "Agy: a crash doesn't stop the conversation" {
     provide { std.sys.Host } {
-        // How a panic in the Rust build and a trap in the Blood one end, and then a signal.
+        // How a trap ends, and then a signal.
         for crash in ["exit 101", "kill -KILL $$$$"] { a_crash_does_not_stop_the_conversation(Agy {}, crash)? }
     }
 }

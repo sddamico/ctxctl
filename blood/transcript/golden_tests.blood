@@ -1,6 +1,6 @@
 namespace transcript
 
-/// What an archive takes from a row, as the tests of the Rust build describe it.
+/// What an archive takes from a row, as `tests/golden/` describes it.
 priv fn describe(outcome: ParseOutcome) -> str {
     match outcome {
         .Event { event, facts } => "{${describe_facts(facts)},${describe_event(event)}}",

@@ -14,7 +14,7 @@ test "a canonical id names the session it came from" {
 }
 
 /// `registry.db` and the archives hold these names, and MCP and the command line take them.
-test "every name is written as the Rust build writes it" {
+test "every name is written as older archives and callers have it" {
     assert std.text.join([h.name() for h in Harness.values()], " ") == "claude codex agy"
     assert std.text.join([p.name() for p in Provenance.values()], " ")
         == "human assistant tool_result system reminder hook_injected compact_summary peer unattributed"
@@ -22,7 +22,7 @@ test "every name is written as the Rust build writes it" {
     assert std.text.join([d.name() for d in InspectDetail.values()], " ") == "summary turns largest trail"
 }
 
-test "a snapshot is stored as the Rust build stores it" {
+test "a snapshot is stored as older registries have it" {
     let snapshots: Vec<(WorkspaceSnapshot, str)> = [
         (.Clean { branch: .Some("main"), head: "abc" }, "{\"state\":\"clean\",\"branch\":\"main\",\"head\":\"abc\"}"),
         (

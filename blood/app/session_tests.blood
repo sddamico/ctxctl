@@ -63,6 +63,24 @@ test "a Claude tool call binds to the agent that made it" {
     }
 }
 
+test "a Remote Control session has its whole transcript and not the copy that its hooks name" {
+    provide { std.sys.Host, sqlite.Native } {
+        let t = test_app()?
+        defer close_app(move t)
+        let project = "${t.app.config.claude_config_dir}/projects/project"
+        let copy = "$project/s1/remote-control/s1.jsonl"
+        let agents_copy = "$project/s1/remote-control/s1/subagents/agent-a1.jsonl"
+        for path in [copy.clone(), agents_copy.clone()] { write(path, "")? }
+        assert bound(t.app.bind_hook(claude_hook("s1", .None, copy))?) == "claude:s1 $copy"
+        assert bound(t.app.bind_hook(claude_hook("s1", .Some("a1"), copy))?) == "claude:s1:a1 $agents_copy"
+
+        for path in ["$project/s1.jsonl", "$project/s1/subagents/agent-a1.jsonl"] { write(path, "")? }
+        assert bound(t.app.bind_hook(claude_hook("s1", .None, copy))?) == "claude:s1 $project/s1.jsonl"
+        assert bound(t.app.bind_hook(claude_hook("s1", .Some("a1"), copy))?)
+            == "claude:s1:a1 $project/s1/subagents/agent-a1.jsonl"
+    }
+}
+
 test "interleaved MCP calls across harnesses and teammates stay strictly isolated" {
     provide { std.sys.Host, sqlite.Native } {
         let t = test_app()?
@@ -223,6 +241,9 @@ test "each local transcript is listed with the session that a hook binds it to" 
             "$project/s1/subagents/agent-a1.jsonl",
             remote.clone(),
             "$project/s1/remote-control/s2/subagents/agent-a2.jsonl",
+            // Copies of what is in the first two.
+            "$project/s1/remote-control/s1.jsonl",
+            "$project/s1/remote-control/s1/subagents/agent-a1.jsonl",
             rollout.clone(),
             "$brain/c1/.system_generated/logs/transcript_full.jsonl",
             "$brain/c1/.system_generated/logs/transcript.jsonl",

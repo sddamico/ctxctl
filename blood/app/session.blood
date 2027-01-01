@@ -63,7 +63,7 @@ pub fn CtxApp.bind_hook(
         .Claude { session_id, agent_id: .Some(agent), main_transcript, window } if !agent.is_empty() => {
             let session_dir = std.text.strip_suffix(main_transcript, ".jsonl") ?? main_transcript
             BoundSession {
-                transcript: store.Transcript { path: "$session_dir/subagents/agent-$agent.jsonl" },
+                transcript: store.Transcript { path: whole_transcript("$session_dir/subagents/agent-$agent.jsonl") },
                 key: .Claude { session_id, agent_id: .Some(agent) },
                 reported_window: window,
             }
@@ -71,7 +71,7 @@ pub fn CtxApp.bind_hook(
         .Claude { session_id, main_transcript, window, .. } => {
             BoundSession {
                 key: .Claude { session_id, agent_id: .None },
-                transcript: store.Transcript { path: main_transcript },
+                transcript: store.Transcript { path: whole_transcript(main_transcript) },
                 reported_window: window,
             }
         }
@@ -164,6 +164,15 @@ priv fn is_rollout_of(path: str, thread_id: str) -> bool {
     path.ends_with(".jsonl") && transcript.codex_thread_id(path) == .Some(thread_id.clone())
 }
 
+/// Claude Code keeps a second transcript of a Remote Control session, `<id>/remote-control/<id>.jsonl`. After a
+/// restart its hooks name that one, which then starts just before the last compaction. It writes each row to the
+/// session's usual transcript too.
+priv fn whole_transcript(path: str) -> str needs { std.sys.Fs } {
+    let halves = std.text.rsplit_once(path, "/remote-control/") catch { NotFound {} => return path.clone() }
+    let usual = std.path.join(std.path.parent(halves.before) ?? "/", halves.after)
+    if is_there(usual) { usual } else { path.clone() }
+}
+
 /// `transcript.jsonl` truncates fields, so it is used only where agy wrote no full one.
 priv fn agy_transcript(artifacts_dir: str) -> str needs { std.sys.Fs } {
     let full = std.path.join(artifacts_dir, ".system_generated/logs/transcript_full.jsonl")
@@ -194,6 +203,7 @@ pub struct LocalTranscript { pub key: domain.SessionKey, pub path: str }
 pub fn local_transcripts(config: Config) -> Vec<LocalTranscript> needs { std.sys.Fs } {
     let found: Vec<LocalTranscript> = []
     for path in transcripts_under(std.path.join(config.claude_config_dir, "projects"), MAX_DIRS_DEEP) {
+        if whole_transcript(path) != path { continue }
         if claude_key(path) is .Some(key) { found.push(LocalTranscript { key, path: "${path}" }) }
     }
     for path in transcripts_under(std.path.join(config.codex_home, "sessions"), MAX_DIRS_DEEP) {
